@@ -92,9 +92,9 @@ onBeforeUnmount(() => {
           <AppTopbar />
           <main class="min-h-0 flex-1" :class="{
             'editor-area': $route.name === 'map-editor',
-            'overflow-hidden': $route.name === 'live',
-            'overflow-auto': $route.name !== 'live',
-            'p-3': !['live', 'map-editor'].includes($route.name),
+            'overflow-hidden': ['live', 'robots'].includes($route.name),
+            'overflow-auto': !['live', 'robots'].includes($route.name),
+            'p-3': !['live', 'robots', 'map-editor'].includes($route.name),
           }">
             <h1 class="sr-only">{{ $route.meta.title }}</h1>
             <RouterView />

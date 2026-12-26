@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { AVAILABILITY, availabilityOf } from '../lib/availability'
 
 const props = defineProps({
+  controls: { type: String, default: 'live-map-robot-list' },
   byState: { type: Object, required: true },
   alarmCount: { type: Number, default: null },
   fleetReady: { type: Boolean, default: false },
@@ -42,7 +43,7 @@ const counters = computed(() => {
       type="button"
       :aria-label="`${counter.label} (${counter.count ?? 'count unavailable'})`"
       :aria-pressed="selected === counter.key"
-      aria-controls="live-map-robot-list"
+      :aria-controls="controls"
       :disabled="counter.count == null"
       @click="emit('select', counter.key)"
     >

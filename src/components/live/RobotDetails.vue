@@ -6,7 +6,7 @@ import { availabilityOf, batteryColor } from '../../lib/availability'
 import { severityOf } from '../../lib/alarms'
 import { formatEventTime } from '../../lib/journal'
 import FleetStatusTag from '../FleetStatusTag.vue'
-import RobotDiagnostics from '../RobotDiagnostics.vue'
+import DiagnosticsPanel from '../robots/DiagnosticsPanel.vue'
 import PlaceRobotDialog from '../PlaceRobotDialog.vue'
 
 const props = defineProps({
@@ -18,6 +18,7 @@ const props = defineProps({
   stale: Boolean,
   routesStale: Boolean,
   pollError: Boolean,
+  updatesPaused: Boolean,
 })
 const alarms = useAlarmsStore()
 const active = computed(() => alarms.sorted.filter(a => a.active && a.robotId === props.robot.id))
@@ -34,12 +35,13 @@ const step = computed(() => {
   return null
 })
 const reason = computed(() => {
+  if (props.updatesPaused) return 'Fleet updates paused'
   if (props.diagnosis.kind !== 'unexplained') return props.diagnosis.title
   if (props.snapshot.status === 'loading') return 'Checking the current mission step…'
   if (props.snapshot.status === 'unavailable') return 'Current mission details unavailable'
   return props.diagnosis.title
 })
-const diagnostics = ref(false)
+const diagnostics = ref('')
 const placing = ref(false)
 </script>
 
@@ -58,7 +60,7 @@ const placing = ref(false)
     </div>
     <p class="reason" aria-live="polite">{{ reason }}</p>
     <time v-if="robot.lastStateAt" :datetime="robot.lastStateAt">{{ stale ? 'Last report' : 'Updated' }} · {{ formatEventTime(robot.lastStateAt) }}</time>
-    <div v-if="robot.availability?.reasons?.length" class="muted">{{ robot.availability.reasons[0].message || robot.availability.reasons[0].code }}</div>
+    <div v-for="(item, i) in robot.availability?.reasons" :key="i" class="muted">{{ item.message || item.code }}</div>
   </div>
 
   <section>
@@ -90,44 +92,19 @@ const placing = ref(false)
     <h3>{{ alarms.error ? 'Last known alarms' : 'Active alarms' }} · {{ alarms.hasLoaded ? active.length : '—' }}</h3>
     <p v-if="alarms.error || !alarms.hasLoaded" class="muted">{{ alarms.error ? 'Alarm updates unavailable' : 'Checking alarms…' }}</p>
     <p v-for="alarm in active.slice(0, 2)" :key="alarm.id" class="alarm" :style="{borderColor: severityOf(alarm).color}">{{ alarm.title }}</p>
-    <button v-if="active.length > 2" @click="diagnostics = true">Show all alarms</button>
+    <button v-if="active.length > 2" @click="diagnostics = 'alarms'">Show all alarms</button>
   </section>
   <div class="actions">
-    <NButton size="small" @click="diagnostics = true">Diagnostics</NButton>
-    <NButton size="small" :disabled="stale || !!robot.mission" @click="placing = true">Place on node</NButton>
+    <NButton size="small" @click="diagnostics = 'overview'">Diagnostics</NButton>
+    <slot name="actions" />
+    <NButton size="small" :disabled="stale || !!robot.mission || robot.lifecycle !== 'ACTIVE'" @click="placing = true">Place on node</NButton>
   </div>
   <PlaceRobotDialog v-model:show="placing" :robot="robot" />
-  <NModal v-model:show="diagnostics" preset="card" :title="'Diagnostics · ' + robot.id" style="width: min(520px, 94vw)" :bordered="true">
-    <div class="report">
-      <RobotDiagnostics :robot="robot" :mission-snapshot="snapshot" :poll-error="pollError" />
-      <section>
-        <div class="line"><span>Model</span><span>{{ robot.model }}</span></div>
-        <div class="line"><span>Connection</span><span>{{ robot.connection }}</span></div>
-        <div class="line"><span>Operating mode</span><span>{{ robot.operatingMode || '—' }}</span></div>
-        <p v-for="(reason,i) in robot.availability?.reasons" :key="i">{{ reason.message || reason.code }}</p>
-        <template v-if="route">
-          <h3 v-if="routesStale || stale">Last known route</h3>
-          <div class="line"><span>Nodes ahead</span><span>{{ Math.max(0, route.released.nodes.length - 1) }}</span></div>
-          <div v-if="route.nextMissionId" class="line"><span>Next mission</span><span>{{ route.nextMissionId }}</span></div>
-        </template>
-      </section>
-      <section>
-        <h3>{{ stale ? 'Last reported load' : 'Load' }}</h3>
-        <p v-if="!robot.loads.length">No load reported</p>
-        <div v-for="(load,i) in robot.loads" :key="i" class="line">
-          <span v-if="load.loadId">ID · {{ load.loadId }}</span>
-          <span v-if="load.loadType">Type · {{ load.loadType }}</span>
-          <span v-if="!load.loadId && !load.loadType">Load reported</span>
-        </div>
-      </section>
-      <section v-if="active.length || alarms.error">
-        <h3>{{ alarms.error ? 'Last known alarms' : 'Active alarms' }}</h3>
-        <p v-if="alarms.error">Alarm updates unavailable</p>
-        <p v-for="alarm in active" :key="alarm.id" class="alarm" :style="{borderColor: severityOf(alarm).color}">
-          {{ formatEventTime(alarm.createdAt) }} · {{ alarm.title }}<br>{{ alarm.detail }}
-        </p>
-      </section>
-    </div>
+  <NModal :show="!!diagnostics" preset="card" :title="'Diagnostics · ' + robot.id"
+          style="width: min(610px, 96vw)" :bordered="true" @update:show="v => !v && (diagnostics = '')">
+    <DiagnosticsPanel v-if="diagnostics" :initial-tab="diagnostics" :robot="robot" :snapshot="snapshot"
+                      :active="active" :stale="stale" :positioned="positioned" :poll-error="pollError"
+                      :updates-paused="updatesPaused" :route="route" :routes-stale="routesStale" />
   </NModal>
 </template>
 
@@ -144,6 +121,4 @@ a, button { color: var(--ui-link); white-space: nowrap; cursor: pointer; }
 a:hover { text-decoration: underline; }
 .actions { flex-wrap: wrap; padding: 14px; }
 .alarm { margin-top: 8px; padding-left: 9px; border-left: 2px solid; }
-.report { max-height: 70dvh; overflow-y: auto; overflow-wrap: anywhere; }
-.report > section { padding-inline: 3px; }
 </style>

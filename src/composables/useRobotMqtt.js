@@ -46,6 +46,13 @@ const subscriptions = new Map()
 // visualization может идти с высокой частотой — копим последнее значение
 // и применяем к стору раз в кадр.
 const pendingPose = new Map()
+// Диагностика читает только последний кадр выбранного робота по своему таймеру.
+const samples = new Map()
+export function latestVisualization(id, now = Date.now()) {
+  const sample = samples.get(id)
+  if (!sample) return null
+  return { ...sample, fresh: now - sample.at < 3000 }
+}
 let rafId = null
 
 function flushPoses() {
@@ -61,7 +68,7 @@ function schedulePose(robotId, pose) {
   if (rafId == null) rafId = requestAnimationFrame(flushPoses)
 }
 
-function handleMessage(topic, payload) {
+function handleMessage(topic, payload, packet) {
   // {interface}/{version}/{manufacturer}/{serialNumber}/{subtopic}
   const parts = topic.split('/')
   if (parts.length !== 5) return
@@ -72,7 +79,16 @@ function handleMessage(topic, payload) {
   try { msg = JSON.parse(payload.toString()) } catch { return }
 
   if (parts[4] === 'visualization') {
+    if (packet?.retain) return
     const p = msg?.mobileRobotPosition
+    const v = msg?.velocity
+    const linear = Number.isFinite(v?.vx) || Number.isFinite(v?.vy)
+    const valid = [v?.vx, v?.vy].every(n => n === undefined || Number.isFinite(n))
+    if (p || v) samples.set(robotId, {
+      at: Date.now(), mapId: p?.mapId,
+      speed: linear && valid ? Math.hypot(v.vx ?? 0, v.vy ?? 0) : null,
+      omega: Number.isFinite(v?.omega) ? v.omega : null,
+    })
     if (!p || ![p.x, p.y, p.theta].every(Number.isFinite)) return
     if (typeof p.mapId !== 'string' || !p.mapId) return
     schedulePose(robotId, {
@@ -87,6 +103,7 @@ function handleMessage(topic, payload) {
     // Не ONLINE → сразу offline, не дожидаясь опроса. Обратно в online — только по данным fms (опрос).
     const connection = msg?.connectionState
     if (connection && connection !== 'ONLINE') {
+      samples.delete(robotId)
       useRobotsStore().applyTelemetry(robotId, {
         connection,
         availability: { state: 'OFFLINE', reasons: [{ code: 'NO_CONNECTION', message: `connection: ${connection}` }] },
@@ -130,11 +147,15 @@ export function connect() {
   })
   client.on('message', handleMessage)
   client.on('error', (e) => { state.value = 'error'; lastError.value = e.message })
-  client.on('close', () => { if (state.value !== 'idle') state.value = 'closed' })
+  client.on('close', () => {
+    samples.clear()
+    if (state.value !== 'idle') state.value = 'closed'
+  })
 }
 
 export function disconnect() {
   state.value = 'idle'
+  samples.clear()
   if (rafId != null) { cancelAnimationFrame(rafId); rafId = null }
   pendingPose.clear()
   if (client) { client.end(true); client = null }
@@ -157,6 +178,7 @@ export function unsubscribeRobot(robotId) {
     subscriptions.delete(key)
   }
   pendingPose.delete(robotId)
+  samples.delete(robotId)
 }
 
 // Подписки = список роботов из опроса: новых подписать, тех, кого в списке нет, отписать

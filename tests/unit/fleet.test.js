@@ -1,0 +1,43 @@
+import { describe, expect, it } from 'vitest'
+import { computed } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
+import { useRobotsStore } from '../../src/stores/robots'
+import { fleetRows, filterFleet, sortFleet } from '../../src/lib/fleet'
+
+const first = { id: 'AMR-2', name: 'Lift', operatingMode: 'AUTO', mapId: 'w', lastStateAt: '2026-01-01',
+  availability: { state: 'IDLE' }, battery: 0 }
+const second = { ...first, id: 'AMR-10', name: 'Loader', operatingMode: 'MANUAL', battery: 85 }
+const fresh = { id: 'AMR-1', name: 'New', battery: 0 }
+const rows = fleetRows([second, first, fresh], [{ id: 'w', name: 'Workshop' }], [
+  { robotId: first.id, active: true }, { robotId: first.id, active: true }, { robotId: second.id, active: false },
+])
+const all = { map: null, mode: null, search: '', states: [], withAlarms: false }
+
+describe('Fleet', () => {
+  it('counts active alarms and distinguishes missing telemetry from zero charge', () => {
+    expect(rows.map(r => r.alarms)).toEqual([0, 2, 0])
+    expect(rows.map(r => r.battery)).toEqual([85, 0, null])
+    expect(fleetRows([first], [], null)[0].alarms).toBeNull()
+  })
+  it('combines status, map, mode, text and alarm filters', () => {
+    expect(filterFleet(rows, { ...all, map: 'w', mode: 'AUTO', search: ' LIFt ', states: ['IDLE', 'BUSY'], withAlarms: true })).toEqual([rows[1]])
+    expect(filterFleet(rows, { ...all, search: 'amr-1', withAlarms: true })).toEqual([])
+    expect(filterFleet(rows, { ...all, map: '', states: ['UNKNOWN'] })).toEqual([rows[2]])
+  })
+  it('sorts numeric IDs naturally and keeps unknown values last', () => {
+    expect(sortFleet(rows, 'id', 1).map(r => r.id)).toEqual(['AMR-1', 'AMR-2', 'AMR-10'])
+    expect(sortFleet(rows, 'battery', -1).map(r => r.battery)).toEqual([85, 0, null])
+  })
+  it('does not rebuild the fleet table on pose-only updates', () => {
+    setActivePinia(createPinia())
+    const store = useRobotsStore()
+    store.mergeRobots([first, second])
+    const table = computed(() => fleetRows(store.robots, [], []))
+    const previous = table.value
+    store.applyTelemetry(first.id, { x: 8, y: 7, theta: 1, mapId: 'w' })
+    expect(table.value).toBe(previous)
+    expect(store.byId.get(first.id).x).toBe(8)
+    store.applyTelemetry(first.id, { mapId: 'north' })
+    expect(table.value[0].mapId).toBe('north')
+  })
+})

@@ -17,16 +17,22 @@ const alarms = useAlarmsStore()
 const msg = useMessage()
 
 const tab = ref(route.query.tab === 'journal' ? 'journal' : 'alarms')
-watch(tab, (t) => router.replace({ query: { ...route.query, tab: t } }))
+watch(() => route.query.tab, t => { tab.value = t === 'journal' ? 'journal' : 'alarms' })
+watch(tab, t => {
+  if (route.query.tab !== t) router.replace({ query: { ...route.query, tab: t } })
+})
 
 // === Alarms ===
 const show = ref('open')   // open | active | unacked
-const visible = computed(() => alarms.sorted.filter((a) =>
+const robotId = computed(() => typeof route.query.robotId === 'string' ? route.query.robotId : null)
+const scopedAlarms = computed(() => robotId.value
+  ? alarms.sorted.filter(a => a.robotId === robotId.value) : alarms.sorted)
+const visible = computed(() => scopedAlarms.value.filter((a) =>
   show.value === 'active' ? a.active : show.value === 'unacked' ? !a.acknowledgedAt : true))
 const counts = computed(() => ({
-  open: alarms.sorted.length,
-  active: alarms.sorted.filter((a) => a.active).length,
-  unacked: alarms.sorted.filter((a) => !a.acknowledgedAt).length,
+  open: scopedAlarms.value.length,
+  active: scopedAlarms.value.filter((a) => a.active).length,
+  unacked: scopedAlarms.value.filter((a) => !a.acknowledgedAt).length,
 }))
 const unackedVisible = computed(() => visible.value.filter((a) => !a.acknowledgedAt))
 const historyOf = ref(null)   // id тревоги, у которой раскрыта история
@@ -61,11 +67,15 @@ function openMission(id) {
 
 <template>
   <NCard size="small">
+    <div v-if="robotId" class="mb-2 flex flex-wrap items-center gap-3 text-xs">
+      <RouterLink class="text-(color:--ui-link)" :to="{ name: 'robots', query: { robotId } }">Robot · {{ robotId }}</RouterLink>
+      <NButton size="tiny" @click="router.replace({ query: { tab } })">All robots</NButton>
+    </div>
     <NTabs v-model:value="tab" type="line" animated>
       <NTabPane name="alarms">
         <template #tab>
           Alarms
-          <FleetStatusTag v-if="alarms.badge" :color="alarms.badge.color" size="tiny" class="ml-1.5 font-mono">{{ alarms.badge.count }}</FleetStatusTag>
+          <FleetStatusTag v-if="alarms.badge && !robotId" :color="alarms.badge.color" size="tiny" class="ml-1.5 font-mono">{{ alarms.badge.count }}</FleetStatusTag>
         </template>
 
         <div class="mb-3 flex flex-wrap items-center gap-1.5">
@@ -129,7 +139,7 @@ function openMission(id) {
       </NTabPane>
 
       <NTabPane name="journal" tab="Journal" display-directive="show:lazy">
-        <JournalList with-filters @open-mission="openMission" />
+        <JournalList :key="robotId" :robot-id="robotId" with-filters @open-mission="openMission" />
       </NTabPane>
     </NTabs>
     <MissionDrawer v-model:show="showMission" :mission-id="missionId" />

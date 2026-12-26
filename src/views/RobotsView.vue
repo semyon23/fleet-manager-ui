@@ -1,427 +1,175 @@
 <script setup>
-import { ref, computed, h } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { NButton, NInput, NSelect, NSwitch, useMessage } from 'naive-ui'
 import { useRobotsStore } from '../stores/robots'
-import {
-  NCard, NDataTable, NButton, NModal, NInput, NSelect, NSwitch, NPopconfirm,
-  NDrawer, NDrawerContent, NEmpty, NTooltip, useMessage,
-} from 'naive-ui'
-import FleetStatusTag from '../components/FleetStatusTag.vue'
-import RobotIcon from '../components/RobotIcon.vue'
-import { AVAILABILITY_OPTIONS, availabilityOf, batteryColor } from '../lib/availability'
-import * as api from '../api'
-import { subscribeRobot, unsubscribeRobot } from '../composables/useRobotMqtt'
-import PlaceRobotDialog from '../components/PlaceRobotDialog.vue'
-import JournalList from '../components/JournalList.vue'
-import { useRiskyAction } from '../composables/useRiskyAction'
+import { useMapsStore } from '../stores/maps'
+import { useAlarmsStore } from '../stores/alarms'
+import { useSelectedRobotMission } from '../composables/useSelectedRobotMission'
+import { AVAILABILITY_OPTIONS } from '../lib/availability'
+import { fleetRows, filterFleet, connectionErrorText, hasPosition, isLastReported } from '../lib/fleet'
+import { diagnoseRobot } from '../lib/robotDiagnostics'
+import { pauseRobot, resumeRobot } from '../api/robots'
+import FleetStatusCounters from '../components/FleetStatusCounters.vue'
+import FleetTable from '../components/robots/FleetTable.vue'
+import RobotDetails from '../components/live/RobotDetails.vue'
+import RobotConfiguration from '../components/robots/RobotConfiguration.vue'
 
 const store = useRobotsStore()
+const maps = useMapsStore()
+const alarms = useAlarmsStore()
+const route = useRoute()
+const router = useRouter()
 const msg = useMessage()
-const showPlace = ref(false)
+const rows = computed(() => fleetRows(store.robots, maps.maps, alarms.hasLoaded ? alarms.sorted : null))
+const alarmCount = computed(() => alarms.hasLoaded ? rows.value.filter(r => r.alarms).length : null)
+const defaults = () => ({ search: '', states: [], map: null, mode: null, withAlarms: false })
+const filters = reactive(defaults())
+const filtered = computed(() => filterFleet(rows.value, filters))
+const stateOptions = [...AVAILABILITY_OPTIONS, { label: 'Unknown', value: 'UNKNOWN' }]
+const mapOptions = computed(() => Array.from(new Map(rows.value.map(r => [r.mapId || '', r.map || 'No map'])),
+  ([value, label]) => ({ value, label })))
+const modeOptions = computed(() => Array.from(new Set(rows.value.map(r => r.mode || '')),
+  value => ({ value, label: value || 'Unknown' })))
+const counter = computed(() => filters.withAlarms ? 'WITH_ALARMS'
+  : filters.states.length > 1 ? '' : filters.states[0] || 'ALL')
 
-function toggleLive(val) {
-  if (val) store.startPolling()
-  else store.stopPolling()
+function resetFilters() {
+  Object.assign(filters, defaults())
 }
 
-// === Filter by availability state ===
-const stateFilter = ref([])  // пустой = все
+function selectCounter(key) {
+  filters.withAlarms = key === 'WITH_ALARMS'
+  filters.states = ['ALL', 'WITH_ALARMS'].includes(key) ? [] : [key]
+}
 
-const filteredRobots = computed(() => {
-  if (!stateFilter.value.length) return store.robots
-  const set = new Set(stateFilter.value)
-  return store.robots.filter((r) => set.has(r.availability?.state))
+const selected = computed(() => store.byId.get(route.query.robotId))
+function select(id) {
+  router.replace({ query: { ...route.query, robotId: id } })
+}
+watch(filters, () => {
+  if (selected.value && !filtered.value.some(r => r.id === selected.value.id)) select()
 })
+const stale = computed(() => !selected.value || isLastReported(selected.value, store.lastPollError) || !store.pollingActive)
+const snapshot = useSelectedRobotMission(() => selected.value?.lastStateAt && !stale.value ? selected.value : null)
+const diagnosis = computed(() => diagnoseRobot(selected.value, snapshot.value.mission, { pollError: !!store.lastPollError }))
+const configuring = ref(false)
+const registering = ref(false)
+const pending = ref(false)
+watch(() => selected.value?.id, () => { configuring.value = false })
 
-// === Drawer with robot details ===
-const selectedId = ref(null)
-const showDrawer = ref(false)
-const selectedRobot = computed(() =>
-  selectedId.value ? store.robots.find((r) => r.id === selectedId.value) : null,
-)
-function openDrawer(id) {
-  selectedId.value = id
-  showDrawer.value = true
-}
-
-// === Ошибки: по code из ответа (контракт v2, раздел 2.1), без HTTP-кодов в UI ===
-function connectionErrorText(e) {
-  if (e?.code === 'NETWORK') return 'No connection to the server'
-  if (e?.code === 'TIMEOUT') return 'The server is not responding'
-  if (e?.code === 'UNAVAILABLE') return 'The fleet service is temporarily unavailable, try again'
-  return null
-}
-
-// === Delete ===
-// Робот с миссией: сервер отвечает ROBOT_BUSY — спросить (или нет, по настройке оператора) и удалить с
-// отменой миссии (?force=true)
-const risky = useRiskyAction()
-
-async function deleteRobot(id) {
+async function togglePause() {
+  const robot = selected.value
+  if (!robot || pending.value || stale.value || robot.lifecycle !== 'ACTIVE') return
+  const pause = !robot.paused
+  pending.value = true
   try {
-    const forced = await risky((force) => api.robots.deleteRobot(id, { force }).then(() => force), {
-      title: `Robot ${id} is busy`,
-      positiveText: 'Delete and cancel mission',
-      note: 'Deleting it cancels the mission and stops the robot.',
-    })
-    if (forced === null) return
-    store.removeRobot(id)
-    unsubscribeRobot(id)
-    if (selectedId.value === id) { selectedId.value = null; showDrawer.value = false }
-    msg.success(forced ? `Robot "${id}" deleted, its mission is canceled` : `Robot "${id}" deleted`)
+    await (pause ? pauseRobot : resumeRobot)(robot.id)
+    msg.success(`${pause ? 'Pause' : 'Resume'} sent to "${robot.id}"`)
   } catch (e) {
-    if (e?.code === 'NOT_FOUND') msg.error(`Robot "${id}" is already deleted`)
-    else msg.error(connectionErrorText(e) || `Failed to delete robot "${id}"`)
-  }
-}
-
-// === Pause / resume ===
-// Ответ — «команда отправлена»; что робот встал на паузу, видно по status.paused при следующем опросе
-async function setPaused(robot, paused) {
-  try {
-    if (paused) await api.robots.pauseRobot(robot.id)
-    else await api.robots.resumeRobot(robot.id)
-    msg.success(paused ? `Pause sent to "${robot.id}"` : `Resume sent to "${robot.id}"`)
-  } catch (e) {
-    if (e?.code === 'NOT_FOUND') msg.error(`Robot "${robot.id}" is not connected to the fleet yet`)
-    else msg.error(connectionErrorText(e) || 'Failed to send the command')
-  }
-}
-
-// === Table columns ===
-function availabilityTag(r) {
-  const meta = availabilityOf(r)
-  const reasons = r.availability?.reasons || []
-  const tag = h(FleetStatusTag, { color: meta.color, size: 'small' }, { default: () => meta.label })
-  if (!reasons.length) return tag
-  // Причины — в подсказке; рядом число, чтобы было видно, что подсказка есть
-  return h(NTooltip, null, {
-    trigger: () => h('span', { class: 'inline-flex items-center gap-1' }, [
-      tag,
-      h('span', { class: 'text-xs text-slate-500 dark:text-slate-400' }, `${reasons.length} ⓘ`),
-    ]),
-    default: () => h('ul', { class: 'text-xs' }, reasons.map((x) => h('li', x.message))),
-  })
-}
-
-function batteryBar(r) {
-  return h('div', { class: 'flex items-center gap-2 min-w-[90px]' }, [
-    h('div', { class: 'h-1.5 flex-1 rounded bg-slate-200 dark:bg-slate-700 overflow-hidden' }, [
-      h('div', {
-        class: 'h-full',
-        style: `width: ${r.battery}%; background: ${batteryColor(r.battery)}`,
-      }),
-    ]),
-    h('span', { class: 'font-mono text-xs w-10 text-right' }, `${r.charging ? '⚡' : ''}${r.battery}%`),
-  ])
-}
-
-const columns = [
-  {
-    title: '',
-    key: 'look',
-    width: 64,
-    render: (r) => h(RobotIcon, { robot: r, size: 40 }),
-  },
-  {
-    title: 'ID', key: 'id', sorter: 'default',
-    render: (r) => h('div', { class: 'flex flex-col' }, [
-      h('button', {
-        class: 'font-mono text-left text-(color:--ui-link) hover:underline',
-        onClick: (e) => { e.stopPropagation(); openDrawer(r.id) },
-      }, r.id),
-      r.name && r.name !== r.id ? h('span', { class: 'text-xs text-(color:--ui-muted)' }, r.name) : null,
-    ]),
-  },
-  { title: 'Robot', key: 'model', render: (r) => h('span', { class: 'font-mono text-xs' }, r.model) },
-  {
-    title: 'State', key: 'state',
-    sorter: (a, b) => availabilityOf(a).label.localeCompare(availabilityOf(b).label),
-    render: availabilityTag,
-  },
-  { title: 'Battery', key: 'battery', sorter: (a, b) => a.battery - b.battery, render: batteryBar },
-  { title: 'Mission', key: 'mission', render: (r) => h('span', { class: 'font-mono text-xs text-(color:--ui-muted)' }, r.mission || '—') },
-  {
-    title: 'Actions', key: 'actions',
-    render: (r) =>
-      h('div', { class: 'flex gap-1', onClick: (e) => e.stopPropagation() }, [
-        h(NButton, {
-          size: 'tiny', tertiary: true, disabled: r.connection !== 'ONLINE',
-          title: r.paused ? 'Resume the robot' : 'Pause the robot',
-          onClick: () => setPaused(r, !r.paused),
-        }, { default: () => (r.paused ? 'Resume' : 'Pause') }),
-        h(NPopconfirm, {
-          onPositiveClick: () => deleteRobot(r.id),
-          positiveText: 'Delete',
-          negativeText: 'Cancel',
-        }, {
-          default: () => `Delete robot "${r.id}" from the fleet?`,
-          trigger: () => h(NButton, { size: 'tiny', tertiary: true, type: 'error', title: 'Delete robot' }, { default: () => '✕' }),
-        }),
-      ]),
-  },
-]
-
-const errorLevelColor = { WARNING: '#eab308', URGENT: '#f97316', CRITICAL: '#ef4444', FATAL: '#b91c1c' }
-
-// Высота таблицы: подобрана так, чтобы верх (header топбара + отступы +
-// заголовок карточки) вычитался из вьюпорта. Внутри NDataTable будет sticky
-// header, tbody скроллится. Живёт как computed на случай если позже
-// поменяется структура (напр. появится хлебный ряд).
-const tableMaxHeight = 'calc(100vh - 14rem)'
-
-// === Register robot modal ===
-const showRegister = ref(false)
-const submitting = ref(false)
-// id — латиница, цифры, - и _ (контракт v2, 5.2); manufacturer и serialNumber — как в настройках самого робота
-const emptyForm = () => ({ id: '', name: '', manufacturer: '', serialNumber: '' })
-const form = ref(emptyForm())
-const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
-
-function openRegister() {
-  form.value = emptyForm()
-  showRegister.value = true
-}
-
-// Понятные подписи полей для сообщений из details
-const FIELD_LABELS = { id: 'ID', name: 'Name', manufacturer: 'Manufacturer', serialNumber: 'Serial number', labels: 'Labels' }
-
-function registerErrorText(e, id) {
-  if (e?.code === 'ALREADY_EXISTS') return `Robot "${id}" or a robot with this manufacturer and serial number is already registered`
-  if (e?.code === 'INVALID_INPUT' && e.details && Object.keys(e.details).length) {
-    return Object.entries(e.details).map(([field, why]) => `${FIELD_LABELS[field] || field}: ${why}`).join('; ')
-  }
-  return connectionErrorText(e) || 'Failed to register the robot'
-}
-
-async function submitRegister() {
-  const values = Object.fromEntries(Object.entries(form.value).map(([k, v]) => [k, v.trim()]))
-  if (!ID_PATTERN.test(values.id)) return msg.error('ID: 1–64 characters, letters, digits, - or _')
-  if (!values.manufacturer) return msg.error('Manufacturer is required')
-  if (!values.serialNumber) return msg.error('Serial number is required')
-  submitting.value = true
-  try {
-    const robot = await api.robots.registerRobot(values)
-    store.addRobot(robot)
-    // Робот зарегистрирован → подписка на его MQTT-топики (amr/v3/<manufacturer>/<serialNumber>/…)
-    subscribeRobot(robot)
-    msg.success(api.getMockMode() ? `Robot "${robot.id}" registered (mock)` : `Robot "${robot.id}" registered`)
-    showRegister.value = false
-  } catch (e) {
-    msg.error(registerErrorText(e, values.id))
+    msg.error(e.code === 'NOT_FOUND' ? 'Robot is not connected to the fleet yet'
+      : connectionErrorText(e) || 'Failed to send the command')
   } finally {
-    submitting.value = false
+    pending.value = false
   }
+}
+function registered(id) {
+  resetFilters()
+  select(id)
 }
 </script>
 
 <template>
-  <NCard title="Robots" size="small">
-    <template #header-extra>
-      <div class="flex items-center gap-3">
-        <NSelect
-          v-model:value="stateFilter"
-          :options="AVAILABILITY_OPTIONS"
-          multiple
-          size="small"
-          placeholder="All states"
-          clearable
-          style="width: 220px"
-        />
-        <div class="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <span :class="store.pollingActive ? 'inline-block h-2 w-2 rounded-full bg-emerald-500 animate-pulse' : 'inline-block h-2 w-2 rounded-full bg-slate-400'"></span>
-          <span>Live (5s)</span>
-          <NSwitch :value="store.pollingActive" size="small" @update:value="toggleLive" />
-        </div>
-        <span v-if="store.lastPollError" class="text-xs text-rose-700 dark:text-rose-300 font-mono" :title="store.lastPollError">poll error</span>
-        <span v-else-if="store.lastPollAt" class="text-xs text-(color:--ui-muted) font-mono">{{ store.lastPollAt.toLocaleTimeString() }}</span>
-        <NButton type="primary" size="small" @click="openRegister">+ Register robot</NButton>
-      </div>
-    </template>
-
-    <div v-if="!store.robots.length" class="py-10">
-      <NEmpty description="No robots in the fleet yet">
-        <template #extra>
-          <NButton type="primary" size="small" @click="openRegister">Register first robot</NButton>
-        </template>
-      </NEmpty>
+  <div class="fleet">
+    <div class="toolbar">
+      <FleetStatusCounters controls="fleet-table" :by-state="store.byState" :fleet-ready="!!store.lastPollAt"
+                           :alarm-count="alarmCount" :selected="counter" @select="selectCounter" />
+      <NButton size="small" @click="registering = true">+ Register robot</NButton>
     </div>
-    <!-- Скролл держим ВНУТРИ карточки, чтобы sidebar/topbar не уезжали
-         при большом парке. max-height задаём CSS-переменной от viewport,
-         NDataTable внутри делает sticky-хедер + скролл tbody.
-         Правка по Семёну 2026-09-08. -->
-    <NDataTable
-      v-else
-      :columns="columns"
-      :data="filteredRobots"
-      :bordered="false"
-      :max-height="tableMaxHeight"
-      :row-props="(row) => ({ style: 'cursor: pointer', onClick: () => openDrawer(row.id) })"
-    />
-    <div v-if="store.robots.length && filteredRobots.length === 0" class="mt-3 text-center text-xs text-(color:--ui-muted)">
-      No robots match the current filter.
-      <NButton size="tiny" tertiary @click="stateFilter = []">Clear filter</NButton>
+    <div class="filters">
+      <NInput v-model:value="filters.search" class="search" :input-props="{ 'aria-label': 'Search robots by ID or name' }" size="small" placeholder="Search by ID or name" clearable />
+      <NSelect v-model:value="filters.map" :options="mapOptions" size="small" aria-label="Map filter" placeholder="All maps" clearable />
+      <NSelect v-model:value="filters.states" :options="stateOptions" size="small" aria-label="State filter" placeholder="All states"
+               multiple clearable max-tag-count="responsive" />
+      <NSelect v-model:value="filters.mode" :options="modeOptions" size="small" aria-label="Mode filter" placeholder="All modes" clearable />
+      <button type="button" class="reset" @click="resetFilters">Reset</button>
+      <span class="result">{{ filtered.length }} / {{ rows.length }} robots</span>
+      <label class="updates"><NSwitch size="small" aria-label="Automatic updates" :value="store.pollingActive"
+             @update:value="v => v ? store.startPolling() : store.stopPolling()" />
+        {{ store.pollingActive ? 'Live · 5 s' : 'Updates paused' }}
+        <time v-if="store.lastPollAt">{{ store.lastPollAt.toLocaleTimeString('en-GB') }}</time>
+      </label>
     </div>
-
-    <!-- ============================================================= -->
-    <!-- Register modal                                                 -->
-    <!-- ============================================================= -->
-    <NModal
-      v-model:show="showRegister"
-      preset="card"
-      title="Register new robot"
-      style="width: 480px"
-      :bordered="false"
-      :segmented="{ content: 'soft' }"
-    >
-      <div class="flex flex-col gap-4">
-        <label class="text-sm text-slate-600 dark:text-slate-400">
-          ID
-          <NInput v-model:value="form.id" placeholder="amr-01" class="mt-1" />
-        </label>
-
-        <label class="text-sm text-slate-600 dark:text-slate-400">
-          Name <span class="text-(color:--ui-muted) text-xs">(optional, defaults to ID)</span>
-          <NInput v-model:value="form.name" placeholder="AMR 01" class="mt-1" />
-        </label>
-
-        <div class="grid grid-cols-2 gap-3">
-          <label class="text-sm text-slate-600 dark:text-slate-400">
-            Manufacturer
-            <NInput v-model:value="form.manufacturer" placeholder="ktc" class="mt-1" />
-          </label>
-          <label class="text-sm text-slate-600 dark:text-slate-400">
-            Serial number
-            <NInput v-model:value="form.serialNumber" placeholder="amr1" class="mt-1" />
-          </label>
+    <div v-if="store.lastPollError || alarms.error" class="notice" role="status">
+      <span v-if="store.lastPollError">Robot updates unavailable. {{ store.lastPollAt ? 'Showing last known data.' : '' }}</span>
+      <span v-if="alarms.error">{{ alarms.hasLoaded ? 'Showing last known alarms.' : 'Alarm count unavailable.' }}</span>
+    </div>
+    <div class="workspace">
+      <FleetTable :rows="filtered" :selected="selected?.id" @select="select">
+        <template v-if="!store.lastPollAt">{{ store.lastPollError ? 'Fleet unavailable' : 'Loading robots…' }}</template>
+        <template v-else-if="!rows.length">No robots in the fleet yet</template>
+        <template v-else>No robots match the current filters. <button class="reset" @click="resetFilters">Clear filters</button></template>
+      </FleetTable>
+      <aside v-if="selected" aria-label="Robot details" @keydown.esc="select()">
+        <header><h2>{{ selected.id }}</h2><button aria-label="Hide robot details" @click="select()">×</button></header>
+        <div class="identity">
+          <div v-if="!filtered.some(row => row.id === selected.id)">Outside current filters</div>
+          <div v-if="selected.name !== selected.id">{{ selected.name }}</div>
+          <div>{{ selected.connection }} · {{ selected.operatingMode || '—' }}</div>
+          <RouterLink :to="{ name: 'live', query: { robotId: selected.id } }">Show on map</RouterLink>
         </div>
-
-        <div class="rounded bg-slate-50 dark:bg-slate-800 p-3 text-xs text-slate-600 dark:text-slate-400">
-          Manufacturer and serial number must match the robot's own settings: the fleet finds the robot
-          by them. They cannot be changed later. The robot class comes from the robot itself once it
-          is online.
-        </div>
-      </div>
-
-      <template #footer>
-        <div class="flex justify-end gap-2">
-          <NButton :disabled="submitting" @click="showRegister = false">Cancel</NButton>
-          <NButton type="primary" :loading="submitting" @click="submitRegister">Register</NButton>
-        </div>
-      </template>
-    </NModal>
-
-    <!-- ============================================================= -->
-    <!-- Details drawer                                                 -->
-    <!-- ============================================================= -->
-    <NDrawer v-model:show="showDrawer" :width="420">
-      <NDrawerContent :title="selectedRobot?.id || 'Robot details'" closable>
-        <div v-if="selectedRobot" class="flex flex-col gap-4">
-          <div class="grid place-items-center rounded bg-slate-100 dark:bg-slate-800 py-4">
-            <RobotIcon :robot="selectedRobot" :size="112" />
-          </div>
-
-          <div>
-            <FleetStatusTag :color="availabilityOf(selectedRobot).color">
-              {{ availabilityOf(selectedRobot).label }}
-            </FleetStatusTag>
-            <ul v-if="selectedRobot.availability?.reasons?.length" class="mt-2 flex flex-col gap-1 text-sm text-slate-600 dark:text-slate-300">
-              <li v-for="reason in selectedRobot.availability.reasons" :key="reason.code">• {{ reason.message }}</li>
-            </ul>
-          </div>
-
-          <div class="grid grid-cols-2 gap-3 text-sm">
-            <div class="text-(color:--ui-muted)">Name</div>
-            <div>{{ selectedRobot.name }}</div>
-
-            <div class="text-(color:--ui-muted)">Manufacturer / serial</div>
-            <div class="font-mono text-xs">{{ selectedRobot.model }}</div>
-
-            <div class="text-(color:--ui-muted)">Connection</div>
-            <div class="font-mono text-xs">{{ selectedRobot.connection }}</div>
-
-            <div class="text-(color:--ui-muted)">Mode</div>
-            <div class="font-mono text-xs">{{ selectedRobot.operatingMode || '—' }}</div>
-
-            <div class="text-(color:--ui-muted)">Battery</div>
-            <div class="flex items-center gap-2">
-              <div class="h-1.5 w-24 rounded bg-slate-200 dark:bg-slate-700 overflow-hidden">
-                <div
-                  class="h-full"
-                  :style="`width: ${selectedRobot.battery}%; background: ${batteryColor(selectedRobot.battery)}`"
-                ></div>
-              </div>
-              <span class="font-mono text-xs">{{ selectedRobot.charging ? '⚡ ' : '' }}{{ selectedRobot.battery }}%</span>
-            </div>
-
-            <div class="text-(color:--ui-muted)">Last node</div>
-            <div class="font-mono text-xs">{{ selectedRobot.lastNodeId || '—' }}</div>
-
-            <div class="text-(color:--ui-muted)">Position</div>
-            <div class="font-mono text-xs">
-              {{ selectedRobot.x.toFixed(2) }}, {{ selectedRobot.y.toFixed(2) }} m · {{ ((selectedRobot.theta * 180) / Math.PI).toFixed(1) }}°
-              <span v-if="selectedRobot.mapId" class="text-(color:--ui-muted)">· {{ selectedRobot.mapId }}</span>
-            </div>
-
-            <div class="text-(color:--ui-muted)">Mission</div>
-            <div class="font-mono text-xs">{{ selectedRobot.mission || '—' }}</div>
-
-            <div class="text-(color:--ui-muted)">Last update</div>
-            <div class="font-mono text-xs">{{ selectedRobot.lastStateAt ? new Date(selectedRobot.lastStateAt).toLocaleTimeString() : '—' }}</div>
-          </div>
-
-          <div v-if="selectedRobot.errors.length" class="flex flex-col gap-2">
-            <div class="text-sm text-(color:--ui-muted)">Robot errors</div>
-            <div
-              v-for="(err, i) in selectedRobot.errors"
-              :key="i"
-              class="rounded border border-slate-200 dark:border-slate-700 p-2 text-xs"
-            >
-              <FleetStatusTag size="tiny" :color="errorLevelColor[err.level] || '#64748b'">{{ err.level }}</FleetStatusTag>
-              <span class="ml-2 font-mono">{{ err.errorType }}</span>
-              <div v-if="err.description" class="mt-1 text-slate-600 dark:text-slate-300">{{ err.description }}</div>
-            </div>
-          </div>
-
-          <div class="flex gap-2">
-            <NButton
-              size="small"
-              :disabled="selectedRobot.connection !== 'ONLINE'"
-              @click="setPaused(selectedRobot, !selectedRobot.paused)"
-            >
-              {{ selectedRobot.paused ? 'Resume' : 'Pause' }}
+        <RobotDetails :key="selected.id" :robot="selected" :snapshot="snapshot" :diagnosis="diagnosis"
+                      :positioned="hasPosition(selected)" :stale="stale" :poll-error="!!store.lastPollError"
+                      :updates-paused="!store.pollingActive">
+          <template #actions>
+            <NButton size="small" :loading="pending" :disabled="stale || selected.lifecycle !== 'ACTIVE'" @click="togglePause">
+              {{ selected.paused ? 'Resume' : 'Pause' }}
             </NButton>
-            <!-- С миссией нельзя: по VDA робот с заказом initializePosition не примет -->
-            <NButton
-              size="small"
-              :disabled="selectedRobot.connection !== 'ONLINE' || !!selectedRobot.mission"
-              :title="selectedRobot.mission ? 'The robot is executing a mission' : 'Tell fms which node the robot is on'"
-              @click="showPlace = true"
-            >
-              Place on node
-            </NButton>
-            <div class="flex-1"></div>
-            <NPopconfirm
-              :on-positive-click="() => deleteRobot(selectedRobot.id)"
-              positive-text="Delete"
-              negative-text="Cancel"
-            >
-              <template #trigger>
-                <NButton size="small" type="error" tertiary>Delete</NButton>
-              </template>
-              Delete robot "{{ selectedRobot.id }}" from the fleet?
-            </NPopconfirm>
-          </div>
-
-          <div>
-            <div class="mb-1 text-xs font-medium uppercase tracking-wide text-(color:--ui-muted)">Journal</div>
-            <JournalList :robot-id="selectedRobot.id" :limit="20" />
-          </div>
+            <NButton size="small" @click="configuring = true">Configuration</NButton>
+          </template>
+        </RobotDetails>
+        <div class="links">
+          <RouterLink :to="{ name: 'events', query: { robotId: selected.id } }">Alarms</RouterLink>
+          <RouterLink :to="{ name: 'events', query: { tab: 'journal', robotId: selected.id } }">Journal</RouterLink>
         </div>
-        <div v-else class="text-sm text-(color:--ui-muted)">No robot selected.</div>
-      </NDrawerContent>
-    </NDrawer>
-
-    <PlaceRobotDialog v-model:show="showPlace" :robot="selectedRobot" />
-
-  </NCard>
+      </aside>
+    </div>
+    <RobotConfiguration v-if="registering" @close="registering = false" @registered="registered" />
+    <RobotConfiguration v-if="configuring && selected" :key="selected.id" :robot="selected" @close="configuring = false" @deleted="select()" />
+  </div>
 </template>
+
+<style scoped>
+.fleet { height: 100%; display: flex; flex-direction: column; font-size: 13px; }
+.toolbar, .filters, .updates, header, .links { display: flex; align-items: center; gap: 10px; }
+.toolbar, .filters, header { padding: 6px 12px; background: var(--ui-surface); border-bottom: 1px solid var(--ui-border); }
+.toolbar, header { justify-content: space-between; }
+.filters { flex-wrap: wrap; gap: 8px; padding-block: 9px; }
+.filters .n-select { width: 148px; }
+.filters .search { width: 215px; }
+.updates, .result, .identity, .links { color: var(--ui-muted); font-size: 12px; }
+.updates { margin-left: auto; font-variant-numeric: tabular-nums; }
+.result { border-left: 1px solid var(--ui-border); padding-left: 12px; }
+a, .reset { color: var(--ui-link); cursor: pointer; }
+a:hover, .reset:hover { text-decoration: underline; }
+.reset { padding: 4px; }
+.notice { padding: 6px 14px; background: color-mix(in srgb, #f3a043 12%, var(--ui-surface)); }
+.workspace { display: flex; flex: 1; min-height: 0; position: relative; }
+aside { width: clamp(300px, 23vw, 355px); overflow: auto; overflow-wrap: anywhere; border-left: 1px solid var(--ui-border); background: var(--ui-surface); }
+header { position: sticky; top: 0; z-index: 1; padding-left: 15px; font-size: 14px; }
+header button { font-size: 19px; cursor: pointer; width: 26px; }
+.identity, .links { padding: 10px 15px; line-height: 1.8; }
+.identity { padding-bottom: 0; }
+aside :deep(.actions) { display: grid; grid-template-columns: repeat(2, 1fr); }
+.links { gap: 18px; border-top: 1px solid var(--ui-border); }
+@media (max-width: 1150px) {
+  aside { position: absolute; inset: 0 0 0 auto; z-index: 2; width: min(335px, 100%); box-shadow: -8px 0 20px #0001; }
+}
+@media (max-width: 820px) {
+  .filters .n-select, .filters .search { width: calc(50% - 4px); }
+  .updates time { display: none; }
+  .toolbar, .filters { padding: 6px 8px; }
+  .fleet { overflow-y: auto; }
+  .workspace { min-height: 190px; }
+}
+</style>

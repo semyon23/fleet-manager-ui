@@ -96,3 +96,27 @@ describe('useRobotMqtt — VDA 5050 v3 topics by serialNumber', () => {
     expect(fake.client.subscribed.has('uagv/v2/ktc/amr1/visualization')).toBe(true)
   })
 })
+
+describe('Robot diagnostics · MQTT speed', () => {
+  it('accepts standalone velocity, expires it and clears it on a new pose or disconnect', () => {
+    setActivePinia(createPinia())
+    localStorage.setItem('fm.api.useMocks', '0')
+    window.__FLEET_CONFIG__ = { mqttUrl: 'ws://broker:9001' }
+    mqttModule.disconnect()
+    mqttModule.connect()
+    mqttModule.subscribeRobot(robot)
+    const topic = 'amr/v3/ktc/amr1/visualization'
+    const frame = { velocity: { vx: 0.3, vy: -0.4, omega: 0 } }
+    publish(topic, frame)
+    const sample = mqttModule.latestVisualization(robot.id)
+    expect(sample).toMatchObject({ speed: 0.5, omega: 0, fresh: true })
+    expect(mqttModule.latestVisualization(robot.id, sample.at + 3000).fresh).toBe(false)
+    publish(topic, { mobileRobotPosition: { x: 3, y: 2, theta: 0, mapId: 'w' } })
+    expect(mqttModule.latestVisualization(robot.id).speed).toBeNull()
+    publish(topic, frame)
+    fake.client.emit('close')
+    expect(mqttModule.latestVisualization(robot.id)).toBeNull()
+    mqttModule.unsubscribeRobot(robot.id)
+    mqttModule.disconnect()
+  })
+})

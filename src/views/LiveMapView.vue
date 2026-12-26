@@ -6,6 +6,7 @@ import { NSelect, NButton } from 'naive-ui'
 import { ref, shallowRef, computed, watch, watchEffect, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useTheme } from '../composables/useTheme'
+import { hasPosition, isLastReported as lastKnown } from '../lib/fleet'
 import { footprintPx } from '../lib/robotLook'
 import { availabilityStateOf } from '../lib/availability'
 import { createLiveRoutePoller } from '../lib/liveRoutePolling'
@@ -58,12 +59,7 @@ function selectFleetFilter(key) {
   listOpen.value = true
 }
 
-function hasPosition(r) {
-  return !!r?.mapId && r.positionInitialized && Number.isFinite(r.x) && Number.isFinite(r.y)
-}
-function isLastReported(robot) {
-  return robot.connection !== 'ONLINE' || robot.availability?.state === 'OFFLINE' || !!robots.lastPollError
-}
+const isLastReported = robot => lastKnown(robot, robots.lastPollError)
 const lastReported = computed(() => selected.value && isLastReported(selected.value))
 const diagnosticMission = useSelectedRobotMission(() => {
   const robot = selected.value
@@ -316,7 +312,7 @@ const markers = computed(() => positionedRobots.value.map(robot => {
   const route = routeByRobot.value.get(robot.id)
   return {
     flag: isLastReported(robot) ? 'Last known' : robot.id === selectedId.value && diagnosis.value.waitingForTraffic ? 'Waiting' : '',
-    id: robot.id, robot, px: PADDING + u, py: PADDING + v,
+    id: robot.id, mapId: robot.mapId, robot, px: PADDING + u, py: PADDING + v,
     route: route && route.mapId === robot.mapId && route.missionId === robot.mission ? route : null,
     routeColor: routeColorFor(robot.id),
   }
@@ -336,7 +332,7 @@ const labels = computed(() => {
 // The camera and the followed marker use opposite CSS translations of equal duration.
 const smoothCamera = ref(false)
 watch(() => following.value ? selectedMarker.value : null, (target, previous) => {
-  smoothCamera.value = !!target && target.id === previous?.id && target.robot.mapId === previous.robot.mapId
+  smoothCamera.value = !!target && target.id === previous?.id && target.mapId === previous.mapId
     && !isLastReported(target.robot)
   if (target && (target.px !== center.value.x || target.py !== center.value.y)) {
     cameraCenter.value = { x: target.px, y: target.py }

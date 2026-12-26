@@ -7,6 +7,7 @@ export const useRobotsStore = defineStore('robots', () => {
   // Демо-роботы удалены по фидбеку Семёна 2026-08-31: пользователь должен
   // видеть только реальных зарегистрированных роботов.
   const robots = ref([])
+  const byId = computed(() => new Map(robots.value.map(r => [r.id, r])))
 
   // Сколько роботов в каждом состоянии готовности (availability.state, контракт v2).
   const byState = computed(() => {
@@ -25,27 +26,31 @@ export const useRobotsStore = defineStore('robots', () => {
 
   // === Глобальный polling: GET /fms/robots ===
   // Запускается один раз из App.vue.onMounted, доступен во всех views.
-  // Частота 5 сек: этот эндпоинт нужен только для страницы Robots (таблица).
-  // Live Map перейдёт на WebSocket-стрим позиций как только Семён поднимет /ws.
-  // (Согласовано с ним 2026-09-08: сначала 10с, потом попросил 5с.)
+  // Статус парка обновляем раз в 5 секунд. Позиции дополнительно поступают по MQTT.
   const POLL_MS = 5000
   const pollingActive = ref(false)
   const lastPollAt = ref(null)
   const lastPollError = ref(null)
   let pollTimer = null
+  let revision = 0
 
   async function pollOnce() {
+    // Старый ответ GET не должен отменять регистрацию, изменение или удаление.
+    const started = revision
     // Ленивый импорт — иначе циклическая зависимость stores/api.
     const api = await import('../api')
     try {
       const fresh = await api.robots.listRobots()
+      if (started !== revision) return
       mergeRobots(fresh)
       // Подписки MQTT следуют за списком роботов: новые — подписать, удалённые — отписать.
       const { syncRobots } = await import('../composables/useRobotMqtt')
+      if (started !== revision) return
       syncRobots(fresh)
       lastPollAt.value = new Date()
       lastPollError.value = null
     } catch (e) {
+      if (started !== revision) return
       lastPollError.value = e.code ? `${e.code} — ${e.message}` : (e.message || 'poll failed')
     }
   }
@@ -80,12 +85,20 @@ export const useRobotsStore = defineStore('robots', () => {
   // Только что зарегистрированный робот (ответ api.robots.registerRobot) — сразу в список,
   // не дожидаясь опроса. Статус и готовность догонит следующий опрос.
   function addRobot(robot) {
-    robots.value.push({ ...robot })
+    revision++
+    if (!byId.value.has(robot.id)) robots.value.push({ ...robot })
+  }
+
+  function updateConfiguration({ id, name, labels }) {
+    revision++
+    const robot = byId.value.get(id)
+    if (robot) Object.assign(robot, { name, labels })
   }
 
   // Локально убрать робота по id (после успешного api.robots.deleteRobot).
-  // Polling всё равно догонит через 1 сек, но UX отзывчивее сразу.
   function removeRobot(id) {
+    revision++
+    poseAt.delete(id)
     robots.value = robots.value.filter((r) => r.id !== id)
   }
 
@@ -97,13 +110,12 @@ export const useRobotsStore = defineStore('robots', () => {
   // Патч от MQTT (useRobotMqtt): поза из visualization, потеря связи из connection.
   // Только для уже известных роботов — нового подтянет опрос. Остальное не трогаем: это данные fms.
   function applyTelemetry(robotId, patch) {
-    const idx = robots.value.findIndex((r) => r.id === robotId)
-    if (idx === -1) return
-    const cur = robots.value[idx]
+    const cur = byId.value.get(robotId)
+    if (!cur) return
     const sameMap = patch.mapId === undefined || patch.mapId === cur.mapId
     if (patch.x !== undefined) poseAt.set(robotId, Date.now())
-    robots.value[idx] = {
-      ...cur,
+    // Обновление координат не должно перерисовывать таблицу всего парка.
+    Object.assign(cur, {
       x: patch.x ?? cur.x,
       y: patch.y ?? cur.y,
       theta: patch.theta ?? cur.theta,
@@ -112,13 +124,13 @@ export const useRobotsStore = defineStore('robots', () => {
       path: patch.path ?? cur.path,
       connection: patch.connection ?? cur.connection,
       availability: patch.availability ?? cur.availability,
-    }
+    })
   }
 
   // Заменить список свежим с бэка (GET /fms/robots). Поза — из MQTT, если она свежая (см. poseAt)
   function mergeRobots(freshList) {
     const now = Date.now()
-    const previous = new Map(robots.value.map((r) => [r.id, r]))
+    const previous = byId.value
     robots.value = freshList.map((r) => {
       const cur = previous.get(r.id)
       if (!cur || !(now - (poseAt.get(r.id) || 0) < POSE_FRESH_MS)) return { ...r }
@@ -128,8 +140,8 @@ export const useRobotsStore = defineStore('robots', () => {
   }
 
   return {
-    robots, byState, totalBattery,
-    addRobot, mergeRobots, removeRobot, applyTelemetry,
+    robots, byId, byState, totalBattery,
+    addRobot, updateConfiguration, mergeRobots, removeRobot, applyTelemetry,
     pollingActive, lastPollAt, lastPollError,
     startPolling, stopPolling, pollOnce,
   }
