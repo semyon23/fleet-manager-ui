@@ -1,4 +1,5 @@
 <script setup>
+import { useListReturn } from '../../composables/useListReturn'
 import { computed, ref } from 'vue'
 import { batteryColor } from '../../lib/availability'
 import { sortFleet } from '../../lib/fleet'
@@ -9,6 +10,7 @@ defineEmits(['select'])
 const columns = { id: 'Robot', state: 'State', mode: 'Mode', battery: 'Battery', map: 'Map', node: 'Last node', mission: 'Mission', alarms: 'Alarms' }
 const sortKey = ref('id')
 const direction = ref(1)
+const list = useListReturn('fleetTable', { sortKey, direction }, () => props.rows.length)
 const sorted = computed(() => sortFleet(props.rows, sortKey.value, direction.value))
 function sort(key) {
   direction.value = key === sortKey.value ? -direction.value : 1
@@ -17,7 +19,7 @@ function sort(key) {
 </script>
 
 <template>
-  <div id="fleet-table" class="scroll">
+  <div ref="list" id="fleet-table" class="scroll">
     <table aria-label="Fleet">
       <thead>
         <tr>
@@ -27,7 +29,7 @@ function sort(key) {
         </tr>
       </thead>
       <tbody>
-        <tr v-for="r in sorted" :key="r.id" :class="{selected: selected === r.id}" @click="$emit('select', r.id)">
+        <tr tabindex="-1" v-for="r in sorted" :key="r.id" :class="{selected: selected === r.id}" @click="$emit('select', r.id)">
           <td>
             <button type="button" :aria-pressed="selected === r.id" :title="r.id">{{ r.id }}</button>
             <small v-if="r.name && r.name !== r.id" :title="r.name">{{ r.name }}</small>

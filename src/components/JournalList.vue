@@ -13,7 +13,7 @@ const props = defineProps({
 })
 const robots = useRobotsStore()
 const message = useMessage()
-const { filter, text, next, list, newer, error, loading, loaded, lines, shown, search, reset, load } = useJournal(props)
+const { filter, invalidPeriod, text, next, list, newer, error, loading, loaded, lines, shown, search, reset, load } = useJournal(props)
 const options = values => values.map(value => ({ value, label: value }))
 const sources = options(SOURCES)
 const types = options(EVENT_TYPES)
@@ -67,23 +67,25 @@ async function copyEvent(line) {
       <NSelect v-model:value="filter.types" :options="types" multiple max-tag-count="responsive" filterable tag clearable placeholder="All types" size="small" />
       <NSelect v-if="!robotId" v-model:value="filter.robotId" :options="robotOptions" filterable tag clearable placeholder="All robots" size="small" />
       <NInput v-if="!missionId" v-model:value="filter.missionId" size="small" clearable placeholder="Mission ID" @keyup.enter="search" />
-      <NDatePicker v-model:value="filter.period" type="datetimerange" clearable size="small" start-placeholder="From" end-placeholder="To" />
-      <NButton size="small" :loading="loading && !loaded" @click="search">Search</NButton>
+      <NDatePicker v-model:value="filter.from" type="datetime" clearable size="small" placeholder="From" />
+      <NDatePicker v-model:value="filter.to" type="datetime" clearable size="small" placeholder="To" />
+      <NButton size="small" :disabled="invalidPeriod" :loading="loading && !loaded" @click="search">Search</NButton>
       <button class="event-link" @click="reset">Reset</button>
     </div>
   </template>
+  <p v-if="invalidPeriod" role="alert" class="journal-error">End time must be after start time.</p>
   <p v-if="error" role="alert" class="journal-error">
     {{ error }} {{ loaded ? 'Showing last known events.' : '' }}
     <button @click="load('first')">Retry</button>
   </p>
   <div v-if="withFilters" class="event-workspace">
-    <div ref="list" class="event-scroll">
+    <div ref="list" class="event-scroll" @keydown.esc="selected = null">
       <table class="event-table" aria-label="Journal">
         <thead><tr>
           <th class="stamp">Date &amp; time</th><th>Event</th><th>Source</th><th>Robot</th><th>Mission</th><th>Details</th>
         </tr></thead>
         <tbody>
-          <tr v-for="line in shown" :key="line.id" :class="{ chosen: selected === line.id }" @click="selected = line.id">
+          <tr tabindex="-1" v-for="line in shown" :key="line.id" :class="{ chosen: selected === line.id }" @click="selected = line.id">
             <td><time :datetime="line.at">{{ formatEventTime(line.at) }}</time></td>
             <td><button class="event-title" :title="line.title"><i :style="{ background: line.color }" />{{ line.title }}</button></td>
             <td>{{ line.source }}</td>

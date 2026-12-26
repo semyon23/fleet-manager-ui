@@ -11,6 +11,7 @@ import {
   NTag,
   useMessage,
 } from 'naive-ui'
+import { formatEventTime } from '../lib/journal'
 import { useMapsStore } from '../stores/maps'
 import { parsePGM, pgmToDataURL } from '../lib/pgm'
 import { parseNav2Meta } from '../lib/nav2meta'
@@ -32,9 +33,21 @@ function errorText(e) {
   return e instanceof api.ApiError ? `${e.code} — ${e.message}` : (e.message || String(e))
 }
 
-onMounted(async () => {
-  try { await store.load() } catch (e) { msg.error('Maps not loaded: ' + errorText(e)) }
-})
+const loading = ref(false)
+const loadError = ref('')
+async function refresh() {
+  if (loading.value) return
+  loading.value = true
+  try {
+    await store.load()
+    loadError.value = ''
+  } catch (e) {
+    loadError.value = errorText(e)
+  } finally {
+    loading.value = false
+  }
+}
+onMounted(refresh)
 
 // Новая карта — сразу в fms (в mock-режиме — в localStorage браузера)
 async function createMap(payload) {
@@ -52,6 +65,7 @@ const SAMPLES = [
 ]
 
 async function loadSample(sample) {
+  if (busy.value) return
   busy.value = true
   try {
     const [pgmRes, yamlRes] = await Promise.all([fetch(sample.pgm), fetch(sample.yaml)])
@@ -109,6 +123,7 @@ async function readAsText(file) {
 }
 
 async function submit() {
+  if (busy.value) return
   if (!mapName.value.trim()) return msg.error('Give the map a name')
   if (!pgmFile.value) return msg.error('Attach a .pgm file')
   if (!yamlFile.value) return msg.error('Attach a .yaml file')
@@ -151,7 +166,7 @@ async function del(row) {
 }
 
 const columns = [
-  { title: 'ID', key: 'id', render: (r) => h('span', { class: 'font-mono text-xs text-(color:--ui-muted)' }, r.id) },
+  { title: 'ID', key: 'id', width: 126, render: (r) => h('span', { class: 'font-mono text-xs text-(color:--ui-muted)' }, r.id) },
   {
     title: 'Name',
     key: 'name',
@@ -167,17 +182,17 @@ const columns = [
   },
   {
     title: 'Size',
-    key: 'size',
+    key: 'size', width: 125,
     render: (r) => h('span', { class: 'font-mono text-xs text-(color:--ui-muted)' }, `${r.width} × ${r.height} px`),
   },
   {
     title: 'Resolution',
-    key: 'res',
+    key: 'res', width: 103,
     render: (r) => h('span', { class: 'font-mono text-xs text-(color:--ui-muted)' }, `${r.meta.resolution} m/px`),
   },
   {
     title: 'Version',
-    key: 'version',
+    key: 'version', width: 90,
     render: (r) => h('span', { class: 'flex items-center gap-1 font-mono text-xs text-(color:--ui-muted)' }, [
       `v${r.version}`,
       r.dirty ? h(NTag, { size: 'tiny', type: 'warning' }, { default: () => 'unsaved' }) : null,
@@ -188,17 +203,17 @@ const columns = [
     key: 'assigned',
     render: (r) =>
       r.assignedRobots?.length
-        ? h('div', { class: 'flex gap-1' }, r.assignedRobots.map((id) => h(NTag, { size: 'tiny' }, { default: () => id })))
+        ? h('div', { class: 'flex flex-wrap gap-1' }, r.assignedRobots.map((id) => h(NTag, { size: 'tiny' }, { default: () => id })))
         : h('span', { class: 'text-xs text-(color:--ui-muted)' }, '—'),
   },
   {
     title: 'Updated',
-    key: 'updatedAt',
-    render: (r) => h('span', { class: 'font-mono text-xs text-(color:--ui-muted)' }, (r.updatedAt || '').slice(0, 16).replace('T', ' ')),
+    key: 'updatedAt', width: 182,
+    render: (r) => h('span', { class: 'font-mono text-xs text-(color:--ui-muted)' }, r.updatedAt ? formatEventTime(r.updatedAt) : '—'),
   },
   {
     title: 'Actions',
-    key: 'actions',
+    key: 'actions', width: 134,
     render: (r) =>
       h('div', { class: 'flex gap-1' }, [
         h(NButton, { size: 'tiny', onClick: () => router.push({ name: 'map-editor', params: { id: r.id } }) }, { default: () => 'Edit' }),
@@ -214,13 +229,18 @@ const columns = [
       <NButton type="primary" size="small" @click="showModal = true">+ New map</NButton>
     </template>
 
-    <div v-if="!store.maps.length" class="grid place-items-center rounded border-2 border-dashed border-(--ui-border) py-12 text-center">
+    <p v-if="loadError" role="alert" class="mb-3">
+      Maps unavailable. {{ loadError }} {{ store.maps.length ? 'Showing last known maps.' : '' }}
+      <NButton size="small" :loading="loading" @click="refresh">Retry</NButton>
+    </p>
+    <p v-if="!store.maps.length && loading" role="status">Loading maps…</p>
+    <div v-else-if="!store.maps.length && !loadError" class="grid place-items-center rounded border-2 border-dashed border-(--ui-border) py-12 text-center">
       <div>
         <div class="text-4xl">✎</div>
         <div class="mt-2 text-sm text-(color:--ui-muted)">No maps yet. Upload a ROS 2 Nav2 map (.pgm + .yaml)…</div>
         <NButton type="primary" class="mt-4" @click="showModal = true">+ Upload first map</NButton>
         <div class="my-4 text-xs uppercase tracking-wider text-(color:--ui-muted)">or try a sample</div>
-        <div class="flex justify-center gap-2">
+        <div class="flex flex-wrap justify-center gap-2">
           <NButton
             v-for="s in SAMPLES"
             :key="s.key"
@@ -234,20 +254,21 @@ const columns = [
         </div>
       </div>
     </div>
-    <NDataTable v-else :columns="columns" :data="store.maps" :bordered="false" />
+    <NDataTable v-if="store.maps.length" size="small" :scroll-x="1060" :columns="columns" :data="store.maps" :bordered="false" />
 
     <NModal
       v-model:show="showModal"
+      :closable="!busy" :mask-closable="!busy" :close-on-esc="!busy"
       preset="card"
       title="New map"
-      style="width: 520px"
+      style="width: min(520px, calc(100vw - 24px))"
       :bordered="false"
       :segmented="{ content: 'soft' }"
     >
       <div class="flex flex-col gap-4">
         <div class="rounded bg-(--ui-raised) p-3">
           <div class="text-xs uppercase tracking-wider text-(color:--ui-text)">Quick start — try a sample</div>
-          <div class="mt-2 flex gap-2">
+          <div class="mt-2 flex flex-wrap gap-2">
             <NButton
               v-for="s in SAMPLES"
               :key="s.key"
@@ -315,8 +336,8 @@ const columns = [
         </div>
       </div>
       <template #footer>
-        <div class="flex justify-end gap-2">
-          <NButton @click="showModal = false">Cancel</NButton>
+        <div class="flex flex-wrap justify-end gap-2">
+          <NButton :disabled="busy" @click="showModal = false">Cancel</NButton>
           <NButton type="primary" :loading="busy" @click="submit">Create & open editor</NButton>
         </div>
       </template>

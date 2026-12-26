@@ -452,7 +452,7 @@ const routeLines = computed(() => {
                      :empty-message="rosterEmptyMessage" @select="selectRobot" @close="listOpen = false; rosterToggle.focus()" />
       <div class="canvas">
         <svg ref="svgRef" class="map" :class="{dragging: isDragging}" :viewBox="viewBox"
-             @wheel.prevent="wheelZoom"
+             @keydown.esc="detailsOpen && closeDetails()" @wheel.prevent="wheelZoom"
              @pointerdown="startPan" @pointermove="pan" @pointerup="endPan" @pointercancel="endPan"
              @lostpointercapture.self="endPan" @pointerleave="!isDragging && endPan($event)">
           <defs>

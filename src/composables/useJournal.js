@@ -1,31 +1,40 @@
 import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { useListReturn } from './useListReturn'
 import { listEvents } from '../api/events'
 import { startEventPolling } from './useEventPolling'
 import { formatJournalEvent, journalMatches } from '../lib/journal'
 
 export function useJournal(props) {
-  const defaults = () => ({ sources: [], types: [], robotId: null, missionId: '', period: null })
+  const defaults = () => ({ sources: [], types: [], robotId: null, missionId: '', from: null, to: null })
   const filter = ref(defaults())
+  const invalidPeriod = computed(() => {
+    const { from, to } = filter.value
+    return from != null && to != null && from >= to
+  })
   const text = ref('')
   const entries = shallowRef([])
   const next = ref(null)
-  const list = ref(null)
   const newer = ref(false)
   const error = ref('')
   const loading = ref(false)
   const loaded = ref(false)
   let pinned = false
+  let polling = false
   const lines = computed(() => entries.value.map(e => ({ ...e, ...formatJournalEvent(e) })))
   const shown = computed(() => lines.value.filter(line => journalMatches(line, text.value)))
+  const list = props.withFilters ? useListReturn('journal', { filter, text }, () => shown.value.length) : ref(null)
   let revision = 0
   let query = null
   let stop
 
   async function load(mode) {
-    if (document.visibilityState === 'hidden' || loading.value) return
-    if (mode === 'poll' && loaded.value && (query.from || newer.value)) return
+    if (!query || document.visibilityState === 'hidden' || loading.value) return
+    // A user action supersedes a slow refresh. Never start two polls at once.
+    const background = mode === 'poll'
+    if (background && (polling || (loaded.value && (query.to || newer.value)))) return
     const request = ++revision
-    loading.value = true
+    if (background) polling = true
+    else loading.value = true
     try {
       const page = await listEvents({ ...query, before: mode === 'more' ? next.value : null })
       if (request !== revision) return
@@ -51,16 +60,19 @@ export function useJournal(props) {
     } catch (e) {
       if (request === revision) error.value = e.details ? Object.values(e.details).join(' · ') : e.message || 'Journal unavailable'
     } finally {
-      if (request === revision) loading.value = false
+      if (background) polling = false
+      else if (request === revision) loading.value = false
     }
   }
 
   function search() {
     const f = filter.value
+    if (invalidPeriod.value) return
     const params = {
       source: f.sources.join(','), type: f.types.join(','), robotId: props.robotId || f.robotId,
       missionId: props.missionId || f.missionId.trim(), alarmId: props.alarmId, limit: props.limit,
-      from: f.period && new Date(f.period[0]).toISOString(), to: f.period && new Date(f.period[1]).toISOString(),
+      from: f.from != null ? new Date(f.from).toISOString() : null,
+      to: f.to != null ? new Date(f.to).toISOString() : null,
     }
     if (!query || Object.keys(params).some(key => query[key] !== params[key])) {
       entries.value = []
@@ -78,8 +90,9 @@ export function useJournal(props) {
     text.value = ''
     search()
   }
-  watch([() => props.robotId, () => props.missionId, () => props.alarmId], reset, { immediate: true })
+  watch([() => props.robotId, () => props.missionId, () => props.alarmId], reset)
+  search()
   onMounted(() => { stop = startEventPolling(() => load('poll')) })
   onBeforeUnmount(() => { revision++; stop?.() })
-  return { filter, text, next, list, newer, error, loading, loaded, lines, shown, search, reset, load }
+  return { filter, invalidPeriod, text, next, list, newer, error, loading, loaded, lines, shown, search, reset, load }
 }

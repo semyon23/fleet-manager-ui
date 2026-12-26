@@ -57,7 +57,7 @@ const refreshEvents = useMissionPolling(() => {
 })
 
 async function cancel() {
-  if (canceling.value || !canCancel(mission.value)) return
+  if (error.value || canceling.value || !canCancel(mission.value)) return
   canceling.value = true
   try {
     const result = await cancelMission(props.missionId)
@@ -129,7 +129,8 @@ async function cancel() {
       <div class="actions">
         <NButton size="small" @click="execution = true">Execution</NButton>
         <NButton v-if="isFinished(mission)" size="small" @click="$emit('copy', mission)">Create from mission</NButton>
-        <NPopconfirm v-if="canCancel(mission)" positive-text="Cancel mission" negative-text="Keep" @positive-click="cancel">
+        <NPopconfirm v-if="canCancel(mission)" positive-text="Cancel mission" negative-text="Keep"
+                     :positive-button-props="{ disabled: !!error || canceling }" @positive-click="cancel">
           <template #trigger>
             <NButton size="small" :loading="canceling" :disabled="!!error" @click.stop>Cancel mission</NButton>
           </template>

@@ -77,6 +77,18 @@ describe('useRobotMqtt — VDA 5050 v3 topics by serialNumber', () => {
     expect(stored.availability.state).toBe('OFFLINE')
   })
 
+  it('discards a queued frame on broker loss before reconnecting', () => {
+    mqttModule.subscribeRobot(robot)
+    let flush
+    globalThis.requestAnimationFrame = cb => { flush = cb; return 2 }
+    publish('amr/v3/ktc/amr1/visualization', { mobileRobotPosition: { x: 8, y: 1, theta: 0, mapId: 'w' } })
+    fake.client.emit('close')
+    fake.client.emit('connect')
+    flush()
+    expect(useRobotsStore().robots[0].x).toBe(0)
+    expect(mqttModule.useRobotMqtt().lastPoseAt.value).toBeNull()
+  })
+
   it('ignores robots it is not subscribed to', () => {
     publish('amr/v3/ktc/amr1/visualization', { mobileRobotPosition: { x: 9, y: 9, theta: 0, mapId: 'm' } })
     expect(useRobotsStore().robots[0].x).toBe(0)

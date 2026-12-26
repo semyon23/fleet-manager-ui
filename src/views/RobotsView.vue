@@ -1,4 +1,5 @@
 <script setup>
+import { useListReturn } from '../composables/useListReturn'
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NInput, NSelect, useMessage } from 'naive-ui'
@@ -47,6 +48,7 @@ watch(() => route.query.state, state => {
   if (stateOptions.some(option => option.value === state)) selectCounter(state)
 }, { immediate: true })
 
+useListReturn('fleetFilters', filters)
 const selected = computed(() => store.byId.get(route.query.robotId))
 function select(id) {
   router.replace({ query: { ...route.query, robotId: id } })
@@ -104,7 +106,7 @@ function registered(id) {
       <span v-if="alarms.error">{{ alarms.hasLoaded ? 'Showing last known alarms.' : 'Alarm count unavailable.' }}</span>
     </div>
     <div class="workspace">
-      <FleetTable :rows="filtered" :selected="selected?.id" @select="select">
+      <FleetTable @keydown.esc="selected && select()" :rows="filtered" :selected="selected?.id" @select="select">
         <template v-if="!store.lastPollAt">{{ store.lastPollError ? 'Fleet unavailable' : 'Loading robots…' }}</template>
         <template v-else-if="!rows.length">No robots in the fleet yet</template>
         <template v-else>No robots match the current filters. <button class="reset" @click="resetFilters">Clear filters</button></template>

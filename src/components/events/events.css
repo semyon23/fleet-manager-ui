@@ -14,7 +14,7 @@
 .events-page .event-tabs span { margin-left: 5px; font-size: 14px; color: var(--ui-text); }
 .events-page .event-bar .n-input { width: 176px; }
 .events-page .event-bar .n-select { width: 142px; }
-.events-page .event-bar .n-date-picker { width: min(335px, 100%); }
+.events-page .event-bar .n-date-picker { width: min(192px, 100%); }
 .events-page .event-bar .n-date-picker .n-input { width: 100%; }
 #event-tools { margin-left: auto; }
 .events-page .context { padding: 2px 8px; background: var(--ui-raised); border-radius: 3px; overflow-wrap: anywhere; }

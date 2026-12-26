@@ -80,7 +80,13 @@ export const useMapsStore = defineStore('maps', () => {
 
   // Список карт. Открытая карта остаётся, если на сервере та же версия или в ней несохранённые правки
   // (тогда при сохранении будет конфликт — пусть решает пользователь); иначе её граф грузится заново.
-  async function load() {
+  let pendingList = null
+  function load() {
+    // App and Maps can mount together on a direct link.
+    if (!pendingList) pendingList = refreshList().finally(() => { pendingList = null })
+    return pendingList
+  }
+  async function refreshList() {
     const list = await api.maps.listMaps()
     maps.value = list.map((summary) => {
       const current = get(summary.id)

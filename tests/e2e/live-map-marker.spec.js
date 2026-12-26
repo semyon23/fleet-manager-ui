@@ -99,6 +99,10 @@ test('Live Map selects an oriented chassis independently of hover and robot name
   await expect(idle).toHaveAttribute('aria-pressed', 'false')
   await expect(page.locator('#live-map-robot-details h2')).toHaveText('AMR-12')
 
+  await charging.press('Escape')
+  await expect(panel).toBeHidden()
+  await expect(charging).toHaveAttribute('aria-pressed', 'true')
+
   const name = charging.getByText('AMR-12', { exact: true })
   await expect(name).toBeVisible()
   await page.getByRole('button', { name: /^Layers/ }).click()

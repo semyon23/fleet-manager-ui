@@ -1,4 +1,5 @@
 <script setup>
+import { useListReturn } from '../../composables/useListReturn'
 import { computed, ref } from 'vue'
 import { formatEventTime } from '../../lib/journal'
 import { PRIORITIES, stateOf, sortMissions, progressOf, destination, timingOf, formatDuration, waitingForTraffic } from '../../lib/missions'
@@ -11,6 +12,7 @@ const columns = props.history
   : { id: 'Mission', priority: 'Priority', state: 'State', robot: 'Robot', destination: 'Destination', progress: 'Progress', total: 'Duration' }
 const key = ref('createdAt')
 const direction = ref(-1)
+const list = useListReturn(props.history ? 'historyTable' : 'missionTable', { key, direction }, () => props.items.length)
 const sorted = computed(() => sortMissions(props.items, key.value, direction.value, props.now || Date.now()))
 const rows = computed(() => sorted.value.map(m => ({
   m, state: stateOf(m), progress: progressOf(m), timing: timingOf(m, props.now),
@@ -22,7 +24,7 @@ function sort(field) {
 </script>
 
 <template>
-  <div class="scroll">
+  <div ref="list" class="scroll">
     <table :class="{history}" :aria-label="history ? 'Mission history' : 'Active missions'">
       <thead>
         <tr>
@@ -32,7 +34,7 @@ function sort(field) {
         </tr>
       </thead>
       <tbody>
-        <tr v-for="{ m, state, progress, timing } in rows" :key="m.id" :class="{selected: selected === m.id}" @click="$emit('select', m.id)">
+        <tr tabindex="-1" v-for="{ m, state, progress, timing } in rows" :key="m.id" :class="{selected: selected === m.id}" @click="$emit('select', m.id)">
           <td>
             <button type="button" :title="m.id" :aria-pressed="selected === m.id">{{ m.id }}</button>
             <small :title="m.name">{{ m.name }}</small>

@@ -35,3 +35,42 @@ test('Live Map opens first and all sections remain accessible on narrow screens'
     await expect(page.getByRole('heading', { name, level: 1, exact: true })).toBeVisible()
   }
 })
+
+test('Time filters and the new map dialog fit a narrow screen', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 720 })
+  await page.addInitScript(() => sessionStorage.setItem('fm.demo.signedIn', '1'))
+  await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript',
+    body: 'window.__FLEET_CONFIG__ = { useMocks: true }' }))
+  for (const path of ['missions?tab=history', 'events?tab=journal']) {
+    await page.goto(path)
+    await page.locator('.n-date-picker input').first().click()
+    await expect(page.locator('.n-date-panel')).toBeInViewport({ ratio: 0.99 })
+  }
+  await page.goto('maps')
+  await page.getByText('+ New map').click()
+  await expect(page.getByText('Create & open editor')).toBeVisible()
+  const modal = page.locator('.n-modal')
+  expect(await modal.evaluate(el => el.getBoundingClientRect().right)).toBeLessThanOrEqual(375)
+})
+
+test('Maps distinguishes an unavailable server from an empty list and retries once', async ({ page }) => {
+  await page.addInitScript(() => sessionStorage.setItem('fm.demo.signedIn', '1'))
+  await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript',
+    body: "window.__FLEET_CONFIG__ = { apiBaseUrl: '/api', useMocks: false, mqttUrl: '' }" }))
+  let attempts = 0
+  await page.route('**/api/**', async r => {
+    const path = new URL(r.request().url()).pathname
+    if (path === '/api/fms/maps' && ++attempts === 1) {
+      await new Promise(resolve => setTimeout(resolve, 300))
+      return r.fulfill({ status: 503 })
+    }
+    const json = path.endsWith('/health') ? { status: 'OK' } : path.endsWith('/alarms') ? { items: [], nextCursor: null } : []
+    return r.fulfill({ json })
+  })
+  await page.goto('maps')
+  await expect(page.getByRole('alert')).toContainText('Maps unavailable')
+  await expect(page.getByText('No maps yet', { exact: false })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Retry' }).click()
+  await expect(page.getByText('No maps yet', { exact: false })).toBeVisible()
+  expect(attempts).toBe(2)
+})

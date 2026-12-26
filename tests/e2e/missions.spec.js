@@ -95,6 +95,12 @@ test('Current follows cursors, filters and opens execution for the selected miss
   await details.getByText('Events', { exact: true }).click()
   await expect(page).toHaveURL(/events.*missionId=M-2/)
   await expect(page.getByText('Mission · M-2')).toBeVisible()
+  await page.goBack()
+  await expect(details).toContainText('Lift pallet')
+  await expect(page.getByPlaceholder('Search by ID or name')).toHaveValue('pallet')
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  await button(page, 'M-2').press('Escape')
+  await expect(details).toBeHidden()
 })
 
 test('Cancel requires confirmation and waits for the server to finish', async ({ page }) => {
@@ -179,4 +185,30 @@ test('Mission interval persists independently of robot polling', async ({ page }
   await expect(page.locator('tbody')).toContainText('Lift pallet')
   current.name = 'Second pallet'
   await expect(page.locator('tbody')).toContainText('Second pallet', { timeout: 3500 })
+})
+
+test('Back restores the queue position after fresh data arrives', async ({ page }) => {
+  await open(page, { count: 60 })
+  const list = page.locator('.missions .scroll')
+  await expect(list.locator('tbody tr')).toHaveCount(61)
+  await list.evaluate(el => { el.scrollTop = 500 })
+  await page.getByRole('navigation').getByText('Events').click()
+  await expect(page.getByPlaceholder('Find alarm or code')).toBeVisible()
+  await page.goBack()
+  await expect.poll(() => list.evaluate(el => el.scrollTop)).toBe(500)
+})
+
+test('An open cancellation prompt cannot submit after the mission goes stale', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('fm.missions.pollSeconds', '1'))
+  const { commands } = await open(page)
+  await button(page, 'M-2').click()
+  const details = page.getByRole('dialog', { name: 'Mission details' })
+  await button(details, 'Cancel mission').click()
+  const confirm = button(page.locator('.n-popconfirm'), 'Cancel mission')
+  await expect(confirm).toBeVisible()
+  await page.route('**/api/fms/missions/M-2', r => r.fulfill({ status: 503 }))
+  await expect(details.getByRole('alert')).toBeVisible()
+  await expect(button(details, 'Cancel mission')).toBeDisabled()
+  await expect(confirm).toBeDisabled({ timeout: 1500 })
+  expect(commands).toHaveLength(0)
 })

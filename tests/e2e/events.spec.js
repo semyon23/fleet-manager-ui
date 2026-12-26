@@ -111,12 +111,17 @@ test('Closed archive and journal deep links retain the alarm context', async ({ 
 })
 
 test('Acknowledgement leaves an active alarm visible and stale updates disable commands', async ({ page }) => {
+  // Only a manual retry may resolve the failed poll in this scenario.
+  const now = Date.now()
+  await page.clock.install({ time: new Date(now) })
+  await page.clock.pauseAt(new Date(now + 1000))
   const state = await open(page)
   await button(page, 'Robot offline').click()
   await button(page, 'Acknowledge').click()
   await expect(page.getByRole('dialog')).toContainText('Active · acknowledged')
   await button(page, 'Path blocked').click()
   state.fail = true
+  await page.clock.fastForward(1000)
   await expect(page.getByRole('alert')).toContainText('last known alarms')
   await expect(button(page, 'Acknowledge')).toBeDisabled()
   await expect(page.locator('tbody tr')).toHaveCount(4)
@@ -183,4 +188,40 @@ test('Counter and acknowledgement targets cover all unacknowledged pages', async
   await button(page, 'Acknowledge').click()
   await expect.poll(() => state.ack).toEqual(['al-269'])
   await expect(button(page, 'Not acknowledged 252')).toBeVisible()
+})
+
+test('Journal can load older entries during a slow background refresh', async ({ page }) => {
+  await open(page, 'events?tab=journal')
+  const rows = page.locator('tbody tr')
+  await expect(rows).toHaveCount(50)
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  await page.route('**/api/fms/events?*', async route => {
+    if (!new URL(route.request().url()).searchParams.has('before')) await held
+    await route.fallback()
+  })
+  await page.waitForRequest('**/api/fms/events?*')
+  const refreshed = page.waitForResponse(r => r.url().includes('/fms/events?') && !new URL(r.url()).searchParams.has('before'))
+  try {
+    await button(page, 'Load more').click({ timeout: 3000 })
+    await expect(rows).toHaveCount(54, { timeout: 2000 })
+  } finally {
+    release()
+  }
+  await refreshed
+  await expect(rows).toHaveCount(54)
+})
+
+test('Escape closes details from the alarm and journal rows', async ({ page }) => {
+  await open(page)
+  const dialog = page.getByRole('dialog')
+  await button(page, 'Robot offline').click()
+  await expect(dialog).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await button(page, 'Journal').click()
+  await page.locator('.event-title').first().click()
+  await expect(dialog).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
 })

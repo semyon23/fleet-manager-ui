@@ -1,4 +1,5 @@
 <script setup>
+import { useListReturn } from '../composables/useListReturn'
 import { computed, ref, reactive, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NInput, NSelect } from 'naive-ui'
@@ -47,6 +48,7 @@ const counters = computed(() => {
 })
 const defaults = () => ({ text: '', state: 'ALL', robot: null, map: null, priority: null })
 const filters = reactive(defaults())
+useListReturn('missionFilters', filters)
 const priorities = Object.entries(PRIORITIES).map(([value, p]) => ({ value, label: p.label }))
 const robotOptions = computed(() => Array.from(new Set(active.value.map(m => m.robotId || m.requestedRobotId).filter(Boolean)),
   value => ({ value, label: value })))
@@ -92,7 +94,7 @@ function created(m) {
     <div v-if="!history && error" role="alert" class="notice">{{ error }} {{ checkedAt ? 'Showing the last known queue.' : '' }}</div>
     <div class="workspace">
       <MissionHistory v-if="history" :selected="selected" @select="select" />
-      <MissionTable v-else :items="filtered" :selected="selected" :now="checkedAt" :busy="!checkedAt && !error" @select="select" />
+      <MissionTable v-else @keydown.esc="selected && select()" :items="filtered" :selected="selected" :now="checkedAt" :busy="!checkedAt && !error" @select="select" />
       <MissionDrawer v-if="selected" :key="selected" :mission-id="selected"
                      @close="select()" @changed="refresh" @copy="builder = { source: $event }" />
     </div>

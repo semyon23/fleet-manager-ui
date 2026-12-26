@@ -1,4 +1,5 @@
 <script setup>
+import { useListReturn } from '../../composables/useListReturn'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { NButton, NInput, NSelect, NModal, useMessage } from 'naive-ui'
 import { useAlarmsStore } from '../../stores/alarms'
@@ -20,6 +21,7 @@ const search = ref('')
 const robot = ref(null)
 const severity = ref(null)
 const source = ref(null)
+useListReturn('alarmFilters', { mode, search, robot, severity, source })
 const selected = ref([])
 const confirmation = shallowRef(null)
 const archive = shallowRef([])
@@ -56,7 +58,7 @@ watch([closed, robotId, severity], () => {
   next.value = null
   archive.value = []
   if (closed.value) loadClosed()
-})
+}, { immediate: true })
 
 const scoped = computed(() => store.sorted.filter(a =>
   (!props.robotId || a.robotId === props.robotId) && (!props.missionId || a.missionId === props.missionId)))
@@ -74,6 +76,7 @@ const rows = computed(() => {
     (!severity.value || a.severity === severity.value) && (!source.value || a.source === source.value) &&
     (!q || [a.id, a.title, a.code, a.detail, a.robotId, a.missionId].join(' ').toLowerCase().includes(q)))
 })
+const list = useListReturn('alarmTable', {}, () => rows.value.length)
 const eligible = computed(() => rows.value.filter(a => !a.acknowledgedAt).map(a => a.id))
 watch(eligible, ids => {
   const visible = new Set(ids)
@@ -155,7 +158,7 @@ async function acknowledge(ids) {
   </p>
   <p v-if="closed && archiveError" role="alert" class="event-warning">{{ archiveError }}</p>
   <div class="event-workspace">
-    <div class="event-scroll">
+    <div ref="list" class="event-scroll" @keydown.esc="alarmId && emit('select', null)">
       <table class="event-table" aria-label="Alarms">
         <thead><tr>
           <th class="stamp">Date &amp; time</th><th>Event</th><th>Robot</th><th>Severity</th><th>Status</th><th class="ack">Ack</th>
@@ -167,7 +170,7 @@ async function acknowledge(ids) {
           </th>
         </tr></thead>
         <tbody>
-          <tr v-for="a in rows" :key="a.id" :class="{ chosen: alarmId === a.id }" @click="emit('select', a.id)">
+          <tr tabindex="-1" v-for="a in rows" :key="a.id" :class="{ chosen: alarmId === a.id }" @click="emit('select', a.id)">
             <td><time :datetime="a.createdAt">{{ formatEventTime(a.createdAt) }}</time></td>
             <td><button class="event-title" :title="a.title">{{ a.title }}</button><small>{{ a.code }}</small></td>
             <td :title="a.robotId">{{ a.robotId || '—' }}</td>

@@ -105,6 +105,7 @@ function handleMessage(topic, payload, packet) {
     const connection = msg?.connectionState
     if (connection && connection !== 'ONLINE') {
       samples.delete(robotId)
+      pendingPose.delete(robotId)
       useRobotsStore().applyTelemetry(robotId, {
         connection,
         availability: { state: 'OFFLINE', reasons: [{ code: 'NO_CONNECTION', message: `connection: ${connection}` }] },
@@ -146,6 +147,7 @@ export function connect() {
   }
 
   client.on('connect', () => {
+    lastPoseAt.value = null
     state.value = 'open'
     lastError.value = null
     // clean session: после каждого (пере)подключения подписки надо восстановить
@@ -154,16 +156,21 @@ export function connect() {
   client.on('message', handleMessage)
   client.on('error', (e) => { state.value = 'error'; lastError.value = e.message })
   client.on('close', () => {
-    samples.clear()
+    clearFrames()
     if (state.value !== 'idle') state.value = 'closed'
   })
 }
 
-export function disconnect() {
-  state.value = 'idle'
+function clearFrames() {
   samples.clear()
   if (rafId != null) { cancelAnimationFrame(rafId); rafId = null }
   pendingPose.clear()
+}
+
+export function disconnect() {
+  state.value = 'idle'
+  clearFrames()
+  lastPoseAt.value = null
   if (client) { client.end(true); client = null }
 }
 
