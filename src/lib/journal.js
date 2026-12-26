@@ -98,11 +98,15 @@ export function eventFields(line) {
 
 export function journalCsv(lines) {
   const header = ['Date & time', 'Event', 'Source', 'Robot', 'Mission', 'Details', 'Type', 'Alarm ID']
+  return csvTable(header, lines.map(eventFields))
+}
+
+export function csvTable(header, rows) {
   // Keep robot-reported strings literal when opened in spreadsheet software.
   function cell(value) {
     const text = String(value ?? '')
     const safe = /^\s*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text
     return '"' + safe.replaceAll('"', '""') + '"'
   }
-  return '\uFEFF' + [header, ...lines.map(eventFields)].map(row => row.map(cell).join(',')).join('\r\n')
+  return '\uFEFF' + [header, ...rows].map(row => row.map(cell).join(',')).join('\r\n')
 }

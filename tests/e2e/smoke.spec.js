@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 
 const ROUTES = {
-  dashboard: 'Dashboard', live: 'Live Map', maps: 'Maps', robots: 'Robots',
+  dashboard: 'Statistics', live: 'Live Map', maps: 'Maps', robots: 'Robots',
   missions: 'Missions', alarms: 'Events', settings: 'Settings',
 }
 

@@ -30,11 +30,6 @@ export const useRobotsStore = defineStore('robots', () => {
     return result
   })
 
-  const totalBattery = computed(() => {
-    if (!robots.value.length) return 0
-    return Math.round(robots.value.reduce((s, r) => s + r.battery, 0) / robots.value.length)
-  })
-
   // === Глобальный polling: GET /fms/robots ===
   // Запускается один раз из App.vue.onMounted, доступен во всех views.
   const pollSeconds = ref(savedInterval())
@@ -160,7 +155,7 @@ export const useRobotsStore = defineStore('robots', () => {
   }
 
   return {
-    robots, byId, byState, totalBattery,
+    robots, byId, byState,
     addRobot, updateConfiguration, mergeRobots, removeRobot, applyTelemetry,
     pollSeconds, setPollSeconds, lastPollAt, lastPollError,
     startPolling, stopPolling, pollOnce,

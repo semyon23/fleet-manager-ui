@@ -1,5 +1,6 @@
 <script setup>
 import { ref } from 'vue'
+import ShiftSettings from '../components/statistics/ShiftSettings.vue'
 import { NCard, NInput, NButton, NTabs, NTabPane, NSwitch, NTag, NRadioGroup, NRadioButton, useMessage } from 'naive-ui'
 import { getMockMode, setMockMode, getBaseUrl } from '../api'
 import { FLEET_INTERVALS, useRobotsStore } from '../stores/robots'
@@ -85,6 +86,7 @@ function toggleMocks(v) {
 
       <NTabPane name="general" tab="General">
         <div class="grid max-w-lg grid-cols-1 gap-6">
+          <ShiftSettings />
           <div class="rounded border border-(--ui-border) p-4">
             <div id="fleet-interval" class="mb-2 text-sm font-medium">Robot polling interval</div>
             <NRadioGroup aria-labelledby="fleet-interval" size="small" :value="robots.pollSeconds" @update:value="robots.setPollSeconds">

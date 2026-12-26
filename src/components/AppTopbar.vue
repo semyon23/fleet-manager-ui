@@ -12,7 +12,7 @@ const sections = [
   { to: '/missions', label: 'Missions' },
   { to: '/events', label: 'Events' },
   { to: '/maps', label: 'Maps' },
-  { to: '/dashboard', label: 'Dashboard' },
+  { to: '/dashboard', label: 'Statistics' },
 ]
 </script>
 

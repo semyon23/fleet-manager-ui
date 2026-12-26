@@ -43,6 +43,10 @@ function selectCounter(key) {
   filters.states = ['ALL', 'WITH_ALARMS'].includes(key) ? [] : [key]
 }
 
+watch(() => route.query.state, state => {
+  if (stateOptions.some(option => option.value === state)) selectCounter(state)
+}, { immediate: true })
+
 const selected = computed(() => store.byId.get(route.query.robotId))
 function select(id) {
   router.replace({ query: { ...route.query, robotId: id } })

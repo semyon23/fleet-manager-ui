@@ -27,7 +27,7 @@ test('Live Map opens first and all sections remain accessible on narrow screens'
     await expect(header.getByRole('link', { name: 'Settings' })).toBeInViewport()
     await expect(footer).toBeInViewport()
   }
-  for (const name of ['Robots', 'Missions', 'Events', 'Maps', 'Dashboard', 'Settings', 'Live Map']) {
+  for (const name of ['Robots', 'Missions', 'Events', 'Maps', 'Statistics', 'Settings', 'Live Map']) {
     const link = header.getByRole('link', { name, exact: true })
     await expect(link).toBeInViewport()
     await link.click()

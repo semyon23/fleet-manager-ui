@@ -2,7 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 const routes = [
   { path: '/', redirect: '/live' },
-  { path: '/dashboard', name: 'dashboard', component: () => import('../views/DashboardView.vue'), meta: { title: 'Dashboard' } },
+  { path: '/dashboard', name: 'dashboard', component: () => import('../views/DashboardView.vue'), meta: { title: 'Statistics' } },
   { path: '/live', name: 'live', component: () => import('../views/LiveMapView.vue'), meta: { title: 'Live Map' } },
   { path: '/maps', name: 'maps', component: () => import('../views/MapsListView.vue'), meta: { title: 'Maps' } },
   { path: '/maps/:id', name: 'map-editor', component: () => import('../views/MapEditorView.vue'), meta: { title: 'Map Editor' } },
