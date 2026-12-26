@@ -57,6 +57,7 @@ export function toCreateRequest(form, now = new Date()) {
     priority: form.priority || 'NORMAL',
     steps: (form.steps || []).map((step) => ({
       nodeId: step.nodeId,
+      ...(step.afterDropMissionId?.trim() ? { afterDropMissionId: step.afterDropMissionId.trim() } : {}),
       actions: (step.actions || []).map((a) => {
         const action = { actionType: (a.actionType || '').trim() }
         if (a.blockingType) action.blockingType = a.blockingType
@@ -66,6 +67,7 @@ export function toCreateRequest(form, now = new Date()) {
       }),
     })),
   }
+  if (form.id) body.id = form.id
   if (form.requestedRobotId) body.requestedRobotId = form.requestedRobotId
   return body
 }
@@ -140,4 +142,71 @@ export function formatEvent(event, mission) {
     detail: `step ${step + 1}${node ? ` at ${node}` : ''}`,
     color: meta[event.status] || '#94a3b8',
   }
+}
+
+// A copy keeps the operator's request, never a previous assignment or an inferred dependency.
+export function missionDraft(source, mapId) {
+  const steps = source?.steps.map(s => ({
+    nodeId: s.nodeId, afterDropMissionId: s.afterDropMissionId || '',
+    actions: (s.actions || []).map(a => ({
+      actionType: a.actionType, blockingType: a.blockingType || 'HARD',
+      actionParameters: JSON.parse(JSON.stringify(a.actionParameters || [])),
+    })),
+  }))
+  return {
+    name: source?.name || '', mapId: source?.mapId || mapId,
+    requestedRobotId: source?.requestedRobotId || null, priority: source?.priority || 'NORMAL',
+    steps: steps || [{ nodeId: null, actions: [] }],
+  }
+}
+
+export function waitingForTraffic(m) {
+  const state = m.stepStates[m.currentStep]
+  return m.state === 'RUNNING' && Number.isInteger(m.currentStep) && state?.state === 'RUNNING' && state.waitingForTraffic === true
+}
+
+export function destination(m) {
+  return m.steps[m.currentStep ?? 0]?.nodeId || '—'
+}
+
+export function matchesText(m, text) {
+  const q = text.trim().toLowerCase()
+  return !q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
+}
+
+export async function activeMissions(list, stopped = () => false) {
+  const items = new Map()
+  const seen = new Set()
+  let before
+  do {
+    const page = await list({ state: ACTIVE_STATES.join(','), limit: 200, before })
+    if (stopped()) return []
+    for (const m of page.items) if (!isFinished(m)) items.set(m.id, m)
+    before = page.nextCursor
+    if (seen.has(before)) throw new Error('Repeated cursor while loading active missions')
+    seen.add(before)
+  } while (before != null)
+  return [...items.values()]
+}
+
+const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
+export function sortMissions(list, key, direction, now) {
+  function value(m) {
+    switch (key) {
+      case 'priority': return Object.keys(PRIORITIES).indexOf(m.priority)
+      case 'robot': return m.robotId || m.requestedRobotId || ''
+      case 'destination': return destination(m)
+      case 'progress': {
+        const { done, total } = progressOf(m)
+        return done / (total || 1)
+      }
+      case 'createdAt': case 'finishedAt': return m[key] ? Date.parse(m[key]) : null
+      case 'total': case 'ran': case 'waited': return timingOf(m, now)[key]
+      default: return m[key]
+    }
+  }
+  return list.map(m => ({ m, v: value(m) })).sort(({ v: a }, { v: b }) => {
+    if (a == null || b == null) return Number(a == null) - Number(b == null)
+    return direction * (typeof a === 'number' ? a - b : collator.compare(a, b))
+  }).map(row => row.m)
 }

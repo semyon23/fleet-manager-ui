@@ -74,15 +74,22 @@ export function createMission(body) {
   })
   if (Object.keys(details).length) throw new ApiError(400, 'INVALID_INPUT', 'some fields are invalid', details)
 
+  const previous = MOCK_MISSIONS.find(m => m.id === body.id)
+  if (previous) {
+    if (previous.name === body.name && previous.mapId === body.mapId &&
+        previous.requestedRobotId === (body.requestedRobotId || null) && previous.priority === (body.priority || 'NORMAL') &&
+        JSON.stringify(previous.steps) === JSON.stringify(body.steps)) return copy(previous)
+    throw new ApiError(409, 'ALREADY_EXISTS', 'Mission ID already in use')
+  }
   const now = nowIso()
   const mission = {
-    id: 'm-' + Math.random().toString(36).slice(2, 10).padEnd(8, '0'),
+    id: body.id || 'm-' + Math.random().toString(36).slice(2, 10).padEnd(8, '0'),
     name: body.name,
     mapId: body.mapId,
     priority: body.priority || 'NORMAL',
     requestedRobotId: body.requestedRobotId || null,
     robotId: null,
-    steps: body.steps.map((s) => ({ nodeId: s.nodeId, actions: s.actions || [] })),
+    steps: body.steps.map((s) => ({ ...s, actions: s.actions || [] })),
     state: 'QUEUED',
     currentStep: null,
     stepStates: body.steps.map(() => ({ state: 'PENDING', startedAt: null, finishedAt: null, waitingForTraffic: false, actions: [] })),

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   stateOf, canCancel, isFinished, progressOf, toCreateRequest, stepErrors, formErrors, MISSION_STATES,
-  formatDuration, timingOf, formatEvent,
+  formatDuration, timingOf, formatEvent, activeMissions, matchesText, sortMissions, missionDraft, waitingForTraffic,
 } from '../../src/lib/missions'
 import * as S from '../../src/api/schemas'
 
@@ -126,5 +126,54 @@ describe('missions — card and history', () => {
       .toMatchObject({ title: 'Step 2 completed', detail: '→ b' })
     expect(formatEvent({ type: 'ACTION', stepIndex: 0, actionType: 'pick', status: 'FAILED', at }, m))
       .toMatchObject({ title: 'pick failed', detail: 'step 1 at a', color: '#ef4444' })
+  })
+})
+
+describe('missions — operator queue', () => {
+  it('loads all pages, deduplicates IDs and excludes terminal states', async () => {
+    const items = Array.from({ length: 200 }, (_, i) => mission({ id: String(i) }))
+    const rows = await activeMissions(({ before }) => before
+      ? { items: [items[199], mission(), mission({ id: 'done', state: 'COMPLETED' })], nextCursor: null }
+      : { items, nextCursor: 'second' })
+    expect(rows).toHaveLength(201)
+    expect(matchesText(rows.at(-1), ' M-1 ')).toBe(true)
+  })
+
+  it('stops pagination when the server repeats a cursor or the view closes', async () => {
+    const page = () => ({ items: [mission()], nextCursor: 'same' })
+    await expect(activeMissions(page)).rejects.toThrow('Repeated cursor')
+    expect(await activeMissions(page, () => true)).toEqual([])
+  })
+
+  it('orders priorities and numeric IDs without mutating server order', () => {
+    const items = [mission({ id: 'M-10', priority: 'LOW' }), mission({ id: 'M-2', priority: 'HIGH' })]
+    expect(sortMissions(items, 'priority', -1)[0].id).toBe('M-2')
+    expect(sortMissions(items, 'id', 1)[0].id).toBe('M-2')
+    expect(items[0].id).toBe('M-10')
+  })
+
+  it('only displays traffic waiting on the current running step', () => {
+    const m = mission({ state: 'RUNNING', currentStep: 0 })
+    Object.assign(m.stepStates[0], { state: 'RUNNING', waitingForTraffic: true })
+    expect(waitingForTraffic(m)).toBe(true)
+    expect(waitingForTraffic({ ...m, currentStep: 1 })).toBe(false)
+    expect(waitingForTraffic({ ...m, state: 'FAILED' })).toBe(false)
+  })
+
+  it('copies explicit dependencies and editable actions without copying assignments or inferred links', () => {
+    const source = S.Mission.parse(mission({ robotId: 'amr', steps: [
+      { nodeId: 'a', afterDropMissionId: 'first', actions: [{ actionType: 'pick', actionParameters: [{ key: 'loadId', value: '01' }] }] },
+      { nodeId: 'b', inferredDropMissionId: 'second', actions: [{ actionType: 'drop' }] },
+    ] }))
+    expect(source.steps[1].inferredDropMissionId).toBe('second')
+    const draft = missionDraft(source)
+    draft.steps[0].actions[0].actionParameters[0].value = '02'
+    expect(source.steps[0].actions[0].actionParameters[0].value).toBe('01')
+    expect(draft.steps[1].actions[0].actionParameters).toEqual([])
+    const body = toCreateRequest(draft)
+    expect(body.steps[0].afterDropMissionId).toBe('first')
+    expect(body.steps[1]).not.toHaveProperty('inferredDropMissionId')
+    expect(body).not.toHaveProperty('requestedRobotId')
+    expect(body).not.toHaveProperty('id')
   })
 })

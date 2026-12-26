@@ -460,6 +460,8 @@ POST /fms/robots/amr-01/position
   не нужно.
 - **Станция** с рёбрами — обычный узел графа. Станция без рёбер — робот едет к ближайшему из её узлов
   взаимодействия (`interactionNodes`) и выполняет действия там.
+- Если шаг содержит один `pick` с `loadId`, можно указать `afterDropMissionId` — ID миссии, которая выгружает груз. Ссылку проверяет FMS Control.
+- В ответе сервер может вернуть `inferredDropMissionId`, если сам подобрал зависимость. При копировании UI переносит только явно заданную ссылку. Оба поля могут отсутствовать.
 - `actionId` задаёт сервер.
 - `blockingType` необязателен: `NONE` | `SOFT` | `SINGLE` | `HARD`, по умолчанию `HARD`. Позже — из
   factsheet робота.
@@ -832,12 +834,13 @@ GET /fms/events?source=&type=&robotId=&missionId=&alarmId=&from=&to=&limit=&befo
 | Что | Запрос | Интервал |
 |---|---|---|
 | Роботы | `GET /fms/robots` | 5 с по умолчанию. В Settings → General можно выбрать 1, 2, 5, 10 или 30 с |
-| Активные миссии | `GET /fms/missions?state=QUEUED,ASSIGNED,RUNNING,PAUSED,CANCELING` | 3 с |
+| Активные миссии | `GET /fms/missions?state=QUEUED,ASSIGNED,RUNNING,PAUSED,CANCELING&limit=200` с переходом по `nextCursor` | 3 с по умолчанию. В Settings → General можно выбрать 1, 2, 3, 5, 10 или 30 с |
+| Карточка активной миссии и миссия выбранного робота | `GET /fms/missions/:id` | По интервалу миссий |
 | Тревоги: неподтверждённые и активные (8.3) | `GET /fms/alarms?acknowledged=false`, `GET /fms/alarms?active=true` | 5 с |
 | Журнал — первая страница, пока он открыт | `GET /fms/events?...` (8.4) | 5 с |
 | Открытая карта (редактор) | `GET /fms/maps/:id` — только сравнить `version` | 10 с |
 | Маршруты, пока открыта Live Map | `GET /fms/routes?mapId=` (7.4) | 1–2 с |
-| История открытой карточки миссии, пока миссия активна | `GET /fms/missions/:id/events` (7.3) | 3 с |
+| События активной миссии при открытом Execution | `GET /fms/missions/:id/events` (7.3) | По интервалу миссий. Для FAILED и CANCELED карточка запрашивает причину однократно |
 
 - Ответ — **всегда полный список**: фронт заменяет свои данные целиком, по `id`.
 - Вкладка скрыта (`document.visibilityState === 'hidden'`) — опрос приостановить, при возврате

@@ -3,13 +3,13 @@ import { useDocumentVisibility } from '@vueuse/core'
 import { getMission } from '../api/missions'
 import { isFinished } from '../lib/missions'
 
-const POLL_MS = 3000
+import { missionSeconds } from './useMissionPolling'
 
 // getRobot возвращает null, когда карточка закрыта или телеметрия больше не актуальна.
 export function useSelectedRobotMission(getRobot) {
   const snapshot = shallowRef({ status: 'idle', mission: null })
   const visibility = useDocumentVisibility()
-  watch([() => getRobot()?.id, () => getRobot()?.mission, visibility], ([robotId, missionId, visible], _, onCleanup) => {
+  watch([() => getRobot()?.id, () => getRobot()?.mission, visibility, missionSeconds], ([robotId, missionId, visible], _, onCleanup) => {
     if (!robotId || !missionId || visible === 'hidden') {
       snapshot.value = { status: 'idle', mission: null }
       return
@@ -36,7 +36,7 @@ export function useSelectedRobotMission(getRobot) {
         if (!active) return
         snapshot.value = { status: 'unavailable', mission: null }
       }
-      timer = setTimeout(refresh, POLL_MS)
+      timer = setTimeout(refresh, missionSeconds.value * 1000)
     }
     refresh()
   }, { immediate: true })

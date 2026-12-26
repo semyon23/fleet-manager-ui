@@ -264,6 +264,8 @@ const MissionAction = z.object({
 const MissionStep = z.object({
   nodeId: z.string(),
   actions: z.array(MissionAction).default([]),
+  afterDropMissionId: z.string().nullish(),
+  inferredDropMissionId: z.string().nullish(),
 })
 
 const StepState = z.object({

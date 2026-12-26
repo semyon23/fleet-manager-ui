@@ -1,101 +1,89 @@
 <script setup>
-// История миссий: фильтры по состоянию, роботу, карте и периоду (контракт 2.3, 7.2), страницы по курсору.
-// Не опрашивается: история — разбор прошлого, оператор обновляет сам.
-import { ref, computed, h, onMounted } from 'vue'
-import { NDataTable, NButton, NSelect, NDatePicker, NEmpty } from 'naive-ui'
-import FleetStatusTag from './FleetStatusTag.vue'
+import { ref, shallowRef, computed, watch } from 'vue'
+import { NButton, NInput, NSelect, NDatePicker } from 'naive-ui'
 import { useMapsStore } from '../stores/maps'
 import { useRobotsStore } from '../stores/robots'
-import * as api from '../api'
-import { MISSION_STATES, PRIORITIES, stateOf, timingOf, formatDuration } from '../lib/missions'
+import { listMissions } from '../api/missions'
+import { FINISHED_STATES, MISSION_STATES, matchesText } from '../lib/missions'
+import MissionTable from './missions/MissionTable.vue'
 
-const emit = defineEmits(['open'])
+defineProps({ selected: String })
+defineEmits(['select'])
 const maps = useMapsStore()
 const robots = useRobotsStore()
-
-const PAGE = 50
-const filter = ref({ states: [], robotId: null, mapId: null, period: null })   // period — [from, to] в мс
-const items = ref([])
-const nextCursor = ref(null)
+const defaults = () => ({ states: [], robotId: null, mapId: null, period: null })
+const filter = ref(defaults())
+const text = ref('')
+const items = shallowRef([])
+const shown = computed(() => items.value.filter(m => matchesText(m, text.value)))
+const next = ref(null)
 const loading = ref(false)
-const error = ref(null)
-
-function query(before) {
-  const f = filter.value
-  return {
-    state: f.states.join(','),
-    robotId: f.robotId,
-    mapId: f.mapId,
-    from: f.period ? new Date(f.period[0]).toISOString() : null,
-    to: f.period ? new Date(f.period[1]).toISOString() : null,
-    limit: PAGE,
-    before,
-  }
-}
+const error = ref('')
+const states = FINISHED_STATES.map(value => ({ value, label: MISSION_STATES[value].label }))
+const robotOptions = computed(() => robots.robots.map(r => ({ value: r.id, label: r.id })))
+const mapOptions = computed(() => maps.maps.map(m => ({ value: m.id, label: m.name })))
+let revision = 0
 
 async function search(more = false) {
+  const request = ++revision
   loading.value = true
+  error.value = ''
+  if (!more) {
+    items.value = []
+    next.value = null
+  }
+  const { states, robotId, mapId, period } = filter.value
   try {
-    const page = await api.missions.listMissions(query(more ? nextCursor.value : null))
-    items.value = more ? [...items.value, ...page.items] : page.items
-    nextCursor.value = page.nextCursor
-    error.value = null
+    const page = await listMissions({
+      state: (states.length ? states : FINISHED_STATES).join(','), robotId, mapId,
+      from: period && new Date(period[0]).toISOString(), to: period && new Date(period[1]).toISOString(),
+      limit: 50, before: next.value,
+    })
+    if (request !== revision) return
+    items.value = [...items.value, ...page.items]
+    next.value = page.nextCursor
   } catch (e) {
-    error.value = e?.details ? Object.values(e.details).join('; ') : (e?.message || 'Failed to load missions')
+    if (request === revision) error.value = e.message || 'History unavailable'
   } finally {
-    loading.value = false
+    if (request === revision) loading.value = false
   }
 }
-onMounted(() => search())
-
-function reset() {
-  filter.value = { states: [], robotId: null, mapId: null, period: null }
-  search()
-}
-
-const stateOptions = Object.entries(MISSION_STATES).map(([value, { label }]) => ({ label, value }))
-const robotOptions = computed(() => robots.robots.map((r) => ({ label: r.id, value: r.id })))
-const mapOptions = computed(() => maps.maps.map((m) => ({ label: m.name, value: m.id })))
-
-const columns = [
-  {
-    title: 'Mission', key: 'id',
-    render: (m) => h('button', { class: 'flex flex-col text-left', onClick: () => emit('open', m.id) }, [
-      h('span', { class: 'font-mono text-xs text-(color:--ui-link) hover:underline' }, m.id),
-      h('span', { class: 'text-xs text-(color:--ui-muted)' }, m.name),
-    ]),
-  },
-  {
-    title: 'State', key: 'state', width: 120,
-    render: (m) => h(FleetStatusTag, { size: 'small', color: stateOf(m).color }, { default: () => stateOf(m).label }),
-  },
-  { title: 'Priority', key: 'priority', width: 80, render: (m) => h('span', { class: 'text-xs' }, PRIORITIES[m.priority]?.label || m.priority) },
-  { title: 'Robot', key: 'robotId', width: 110, render: (m) => h('span', { class: 'font-mono text-xs' }, m.robotId || '—') },
-  { title: 'Map', key: 'mapId', width: 110, render: (m) => h('span', { class: 'font-mono text-xs' }, m.mapId) },
-  { title: 'Created', key: 'createdAt', width: 170, render: (m) => h('span', { class: 'text-xs' }, new Date(m.createdAt).toLocaleString()) },
-  { title: 'Took', key: 'took', width: 90, render: (m) => h('span', { class: 'font-mono text-xs' }, m.finishedAt ? formatDuration(timingOf(m).total) : '—') },
-]
+watch(filter, () => search(), { deep: true, immediate: true })
 </script>
 
 <template>
-  <div class="flex flex-col gap-3">
-    <div class="flex flex-wrap items-end gap-2">
-      <NSelect v-model:value="filter.states" :options="stateOptions" multiple clearable placeholder="Any state" size="small" style="width: 220px" />
-      <NSelect v-model:value="filter.robotId" :options="robotOptions" filterable tag clearable placeholder="Any robot" size="small" style="width: 150px" />
-      <NSelect v-model:value="filter.mapId" :options="mapOptions" clearable placeholder="Any map" size="small" style="width: 150px" />
-      <NDatePicker v-model:value="filter.period" type="datetimerange" clearable size="small" style="width: 340px"
-                   start-placeholder="From (created)" end-placeholder="To" />
-      <NButton size="small" type="primary" :loading="loading" @click="search()">Search</NButton>
-      <NButton size="small" tertiary @click="reset">Reset</NButton>
+  <div class="history">
+    <div class="filters">
+      <NInput v-model:value="text" size="small" placeholder="Search loaded ID or name" clearable />
+      <NSelect v-model:value="filter.states" :options="states" multiple clearable max-tag-count="responsive" placeholder="All results" size="small" />
+      <NSelect v-model:value="filter.robotId" :options="robotOptions" filterable tag clearable placeholder="All robots" size="small" />
+      <NSelect v-model:value="filter.mapId" :options="mapOptions" filterable tag clearable placeholder="All maps" size="small" />
+      <NDatePicker v-model:value="filter.period" type="datetimerange" clearable size="small" start-placeholder="Created from" end-placeholder="To" />
+      <NButton size="small" :loading="loading" @click="search()">Refresh</NButton>
+      <button @click="filter = defaults(); text = ''">Reset</button>
     </div>
-
-    <div v-if="error" class="rounded bg-rose-50 p-2 text-xs text-rose-700 dark:bg-rose-950 dark:text-rose-300">{{ error }}</div>
-
-    <NEmpty v-if="!items.length && !loading" class="py-6" description="No missions match the filters" />
-    <NDataTable v-else :columns="columns" :data="items" :loading="loading" :bordered="false" size="small" :row-key="(m) => m.id" />
-
-    <div v-if="nextCursor" class="flex justify-center">
-      <NButton size="small" :loading="loading" @click="search(true)">Load more</NButton>
-    </div>
+    <p v-if="error" role="alert">{{ error }}</p>
+    <MissionTable history :items="shown" :selected="selected" :busy="loading" @select="$emit('select', $event)">
+      <div v-if="next || items.length" class="more">
+        {{ shown.length }} / {{ items.length }} loaded
+        <NButton v-if="next" size="small" :loading="loading" @click="search(true)">Load more</NButton>
+      </div>
+    </MissionTable>
   </div>
 </template>
+
+<style scoped>
+.history { min-width: 0; display: flex; flex: 1; flex-direction: column; overflow: auto; }
+.filters, .more { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 9px 12px; }
+.filters { background: var(--ui-surface); border-bottom: 1px solid var(--ui-border); }
+.filters .n-input { width: 202px; }
+.filters .n-select { width: 145px; }
+.filters .n-date-picker { width: min(345px, 100%); }
+.filters > button:last-child { color: var(--ui-link); cursor: pointer; }
+.more { justify-content: center; font-size: 12px; color: var(--ui-muted); }
+p { padding: 8px 12px; }
+@media (max-width: 800px) {
+  .filters .n-input, .filters .n-select { width: calc(50% - 4px); }
+  .history :deep(.scroll) { min-height: 155px; }
+}
+</style>

@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { NCard, NInput, NButton, NTabs, NTabPane, NSwitch, NTag, NRadioGroup, NRadioButton, useMessage } from 'naive-ui'
 import { getMockMode, setMockMode, getBaseUrl } from '../api'
 import { FLEET_INTERVALS, useRobotsStore } from '../stores/robots'
+import { MISSION_INTERVALS, missionSeconds, setMissionSeconds } from '../composables/useMissionPolling'
 import { useTheme } from '../composables/useTheme'
 import { askBeforeRisky, setAskBeforeRisky } from '../composables/useRiskyAction'
 
@@ -91,6 +92,14 @@ function toggleMocks(v) {
             <p class="mt-2 text-xs text-(color:--ui-muted)">
               Updates robot status from FMS Server. MQTT positions are independent.
             </p>
+          </div>
+
+          <div class="rounded border border-(--ui-border) p-4">
+            <div id="mission-interval" class="mb-2 text-sm font-medium">Mission polling interval</div>
+            <NRadioGroup aria-labelledby="mission-interval" size="small" :value="missionSeconds" @update:value="setMissionSeconds">
+              <NRadioButton v-for="seconds in MISSION_INTERVALS" :key="seconds" :value="seconds">{{ seconds }} s</NRadioButton>
+            </NRadioGroup>
+            <p class="mt-2 text-xs text-(color:--ui-muted)">Updates the queue, active mission details and timeline.</p>
           </div>
 
           <div class="rounded border border-(--ui-border) p-4">
