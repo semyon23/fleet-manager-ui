@@ -9,7 +9,7 @@ const props = defineProps({
   edge: { type: Object, required: true },
   lengthMeters: { type: Number, default: null },
 })
-const emit = defineEmits(['update', 'delete', 'save'])
+const emit = defineEmits(['update', 'delete'])
 
 // undefined в patch — удалить поле (необязательный атрибут не задан)
 function update(patch) {
@@ -75,6 +75,7 @@ const ORIENTATION_HINTS = {
         </label>
       </div>
 
+      <details><summary>Advanced · VDA 5050</summary><div class="flex flex-col gap-3">
       <!-- Ориентация робота на ребре -->
       <div class="rounded border border-slate-200 dark:border-slate-700 p-2">
         <label class="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
@@ -150,10 +151,10 @@ const ORIENTATION_HINTS = {
                 @update:value="(v) => update({ direction: v || undefined })" />
       </label>
 
+      </div></details>
       <ActionListEditor scope="edge" :actions="edge.actions || []" @update:actions="(v) => update({ actions: v })" />
 
       <div class="mt-2 flex gap-2">
-        <button class="flex-1 rounded py-2 text-sm bg-(--ui-primary) text-(color:--ui-on-primary) hover:bg-(--ui-primary-hover)" @click="emit('save')">Save</button>
         <button class="rounded border border-red-300 dark:border-red-800 px-3 py-2 text-sm text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40" @click="emit('delete')">Delete</button>
       </div>
     </div>

@@ -1,4 +1,12 @@
 <script setup>
+import PropertyInput from '../components/editor/PropertyInput.vue'
+import ToolRail from '../components/editor/ToolRail.vue'
+import NetworkCheck from '../components/editor/NetworkCheck.vue'
+import { useEditorCamera } from '../composables/useEditorCamera'
+import { sectionIds, changeDirection, splitRoad, mergeRoad, renameNode } from '../lib/editor/network'
+import { copyPoints, pastePoints, transformPoints, pointArray } from '../lib/editor/selection'
+import { sampledTurn, resizeTurn } from '../lib/editor/turn'
+import { inspectMap } from '../lib/editor/checks'
 import { computed, ref, watch, onMounted, onBeforeUnmount, reactive, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMapsStore } from '../stores/maps'
@@ -18,7 +26,7 @@ import ZonePanel from '../components/editor/ZonePanel.vue'
 import EdgePanel from '../components/editor/EdgePanel.vue'
 import { ZONE_TYPES, zoneTypeMeta, zoneDefaults } from '../lib/vda5050'
 import { buildZoneSet, edgeLengthMeters, nodeLookup } from '../lib/vdaLayout'
-import { cornerAt, roundCorner } from '../lib/roadEdit'
+import { isPlainPoint, reserveEdgeId, crossing, connectRoadCrossings, cornerAt, distanceToFirstCrossing, nearestRoadPoint, roundCorner, straightRoadReach } from '../lib/roadEdit'
 import {
   pointInPolygon, signedArea, centroid, rectFromCorners, corridorPolygonPx, pointsAttr,
   worldAngleToSvgDeg, radToDeg, degToRad, normalizeAngle,
@@ -62,7 +70,7 @@ const graph = ref(null)
 
 // Инструменты (соответствуют toolbar-иконкам сверху)
 const tool = ref('select') // 'select' | 'node' | 'edge' | 'station'
-const fastCreate = ref(true)
+const fastCreate = ref(false)
 const doubleWay = ref(false)
 
 // Search в левой панели
@@ -71,6 +79,26 @@ const search = ref('')
 // Visibility toggles
 const showGrid = ref(true)
 const showLabels = ref(true)
+const showAllPoints = ref(false)
+// Keep junctions, work points and endpoints readable at warehouse scale.
+const intermediate = computed(() => {
+  const links = new Map()
+  for (const e of map.value?.edges || []) {
+    for (const [a,b] of [[e.from,e.to],[e.to,e.from]]) {
+      if (!links.has(a)) links.set(a, new Set())
+      links.get(a).add(b)
+    }
+  }
+  const ids = new Set()
+  for (const w of map.value?.waypoints || []) {
+    if (links.get(w.id)?.size === 2 && isPlainPoint(w)) ids.add(w.id)
+  }
+  for (const s of map.value?.stations || []) for (const id of s.interactionNodeIds) ids.delete(id)
+  return ids
+})
+const simplePoint = n => !showAllPoints.value && zoomLevel.value < 3 &&
+  intermediate.value.has(n.pointId) && !selectedNodes.value.includes(n.pointId)
+
 const showBackground = ref(true)  // SLAM PGM подложка
 // showNodes / showEdges убраны — computed-обёртка ломала реактивность
 // v-network-graph. При необходимости показ можно сделать через configs.opacity.
@@ -92,7 +120,7 @@ function snapUV(u, v) {
 }
 
 // Edge draft (для tool='edge' — держим первую выбранную ноду)
-let pendingEdgeStart = null
+const pendingEdgeStart = ref(null)
 
 // Calibration draft (для tool='calibrate' — держим первую точку)
 const pendingCalibrationStart = ref(null)  // { u, v }
@@ -112,11 +140,12 @@ const conflictVersion = ref(null)
 const previewTab = ref('geojson')
 const showHelp = ref(false)  // ? cheatsheet
 const SHORTCUTS = [
+  { keys: 'I / D', desc: 'Array of points / measure distance' },
   { keys: 'V', desc: 'Roam / Select — pan by drag, click node to select' },
   { keys: 'N', desc: 'Node — single point' },
   { keys: 'B', desc: 'Batch Points — chain of standalone points' },
   { keys: 'L', desc: 'Batch Lines — polyline (point + edge to previous)' },
-  { keys: 'W', desc: 'Road — click points; every turn is rounded with radius R (empty R — sharp corners); Shift — 15° steps' },
+  { keys: 'W', desc: 'Road — click points; near-right angles snap to 90° and round to R. Shift — 15° steps. Connect crossings joins intersecting roads.' },
   { keys: 'A', desc: 'Arc / turn up to 90° — Radius set: turn of that radius, angle in 15° steps (Shift — any); Radius empty: the click sets the turn' },
   { keys: 'Esc / Enter', desc: 'Finish the road' },
   { keys: 'E', desc: 'Edge — connect two existing nodes' },
@@ -167,6 +196,7 @@ const HISTORY_LIMIT = 50
 
 function snapshotFromMap(m) {
   return {
+    meta: m.meta,
     waypoints: m.waypoints,
     edges: m.edges,
     stations: m.stations || [],
@@ -175,7 +205,7 @@ function snapshotFromMap(m) {
 }
 function snapshotsEqual(a, b) {
   return a && b &&
-    a.waypoints === b.waypoints &&
+    a.meta === b.meta && a.waypoints === b.waypoints &&
     a.edges === b.edges &&
     a.stations === b.stations &&
     a.zones === b.zones
@@ -205,13 +235,19 @@ function redo() {
 }
 function applySnapshot(snap) {
   if (!map.value) return
+  pathDraft.value = null
+  zoneDraft.value = null
   // Передаём ссылки как есть — store сам сделает новый spread при апдейте
   store.update(map.value.id, {
+    meta: snap.meta,
     waypoints: snap.waypoints,
     edges: snap.edges,
     stations: snap.stations,
     zones: snap.zones,
   })
+  selectedNodes.value = []
+  selectedEdges.value = []
+  pickingStation.value = pendingEdgeStart.value = null
   if (selectedZoneId.value && !snap.zones.some((z) => z.id === selectedZoneId.value)) selectedZoneId.value = null
   syncFromStore()
 }
@@ -238,19 +274,13 @@ function syncFromStore() {
 
 // === Interactions ===
 function eventToLayout(evt) {
-  const nativeEvt = evt?.event
-  if (!nativeEvt || !graph.value) return null
-  try {
-    // v-network-graph ожидает offset (клиентские координаты относительно SVG-target)
-    return graph.value.translateFromDomToSvgCoordinates({
-      x: nativeEvt.offsetX,
-      y: nativeEvt.offsetY,
-    })
-  } catch { return null }
+  const e = evt?.event
+  return e ? clientToLayout(e.clientX, e.clientY) : null
 }
 
 function onViewClick(evt) {
   if (!map.value) return
+  if (evt.event?.button > 0) return
   // Клик, завершивший перетаскивание вершины зоны, — не клик по пустому месту
   if (Date.now() - lastZoneDragEnd < 300) return
   const pos = eventToLayout(evt)
@@ -264,13 +294,15 @@ function onViewClick(evt) {
     handleCalibrateClick(pos.x, pos.y)
     return
   }
+  if (pickingStation.value) return msg.info('Click a road point or press Esc')
+  if (tool.value === 'measure') return measure(pos)
   const snapped = snapUV(pos.x, pos.y)
+  if (tool.value === 'array') return placeArray(snapped)
   const u = snapped.u, v = snapped.v
 
   if (isPathTool(tool.value)) {
     shiftHeld.value = !!evt.event?.shiftKey
-    const near = nearestNode(pos.x, pos.y, NODE_SNAP_PX / (zoomLevel.value || 1))
-    onPathClick(near ? pathPoint(near.x, near.y, near.id) : pathPoint(u, v))
+    onPathClick(pathTarget(pos))
   } else if (tool.value === 'zone' || tool.value === 'zone-rect') {
     addZoneDraftPoint(u, v)
   } else if (tool.value === 'node' || tool.value === 'batch-points' || tool.value === 'batch-lines') {
@@ -298,6 +330,7 @@ function handleSetOrigin(u, v) {
     map.value.meta.origin[2] || 0,
   ]
   store.updateMeta(map.value.id, { origin: newOrigin })
+  pushHistory()
   msg.success(`Origin set: (${newOrigin[0].toFixed(3)}, ${newOrigin[1].toFixed(3)}) m`)
   tool.value = 'select'
 }
@@ -306,6 +339,7 @@ function handleSetOrigin(u, v) {
 function resetOriginBottomLeft() {
   if (!map.value) return
   store.updateMeta(map.value.id, { origin: [0, 0, map.value.meta.origin[2] || 0] })
+  pushHistory()
   msg.success('Origin reset to lower-left corner of the map')
 }
 
@@ -336,11 +370,13 @@ function handleCalibrateClick(u, v) {
     msg.error('Invalid number')
     return
   }
+  const previous = map.value.meta.resolution
   const newRes = meters / pixDist
   store.updateMeta(map.value.id, { resolution: newRes })
+  pushHistory()
   msg.success(
     `Resolution calibrated: ${newRes.toFixed(5)} m/px ` +
-    `(was ${map.value.meta.resolution.toFixed(5)})`
+    `(was ${previous.toFixed(5)})`
   )
   tool.value = 'select'
 }
@@ -353,7 +389,7 @@ function addNodeToGraph(wp) {
   // Цвет узла не задаём — его берёт конфиг графа по теме
   nodes[wp.id] = JSON.parse(JSON.stringify({
     name: wp.name || wp.id,
-    __kind: 'waypoint',
+    pointId: wp.id, __kind: 'waypoint',
   }))
   layouts.nodes[wp.id] = { x: wp.u, y: wp.v }
 }
@@ -394,8 +430,7 @@ function createNodeAt(u, v) {
     const fromExists = map.value.waypoints.some((x) => x.id === fromId) ||
       (map.value.stations || []).some((s) => s.id === fromId)
     if (fromExists) {
-      addedEdges.push(makeEdge(fromId, id))
-      if (doubleWay.value) addedEdges.push(makeEdge(id, fromId))
+      addedEdges.push(...newEdgesBetween(fromId, id))
     }
   }
 
@@ -424,6 +459,7 @@ function createStationAt(u, v) {
   }
   store.update(map.value.id, { stations: [...(map.value.stations || []), station] })
   addStationToGraph(station)
+  choose('select')
   nextTick(() => { selectedNodes.value = [id] })
   pushHistory()
 }
@@ -434,7 +470,7 @@ function makeEdge(fromId, toId) {
     from: fromId,
     to: toId,
     cost: 0,
-    maxSpeed: 1.0,
+    maxSpeed: roadSpeed.value || 1,
   }
 }
 
@@ -444,10 +480,15 @@ function newEdgesBetween(a, b) {
   const existing = new Set(map.value.edges.map((e) => e.id))
   const added = [makeEdge(a, b)]
   if (doubleWay.value) added.push(makeEdge(b, a))
-  return added.filter((e) => !existing.has(e.id))
+  return added.filter(e => !map.value.edges.some(old => old.from === e.from && old.to === e.to))
+    .map(e => ({ ...e, id: reserveEdgeId(e.from, e.to, existing) }))
 }
 
 function onNodeClick({ node, event }) {
+  if (event?.button > 0) return
+  if (pickingStation.value) return pickApproach(node)
+  if (tool.value === 'measure') return measure({ ...layouts.nodes[node] })
+  if (tool.value === 'calibrate' || tool.value === 'set-origin') return onViewClick({ event })
   if (isPathTool(tool.value)) {
     const p = layouts.nodes[node]
     shiftHeld.value = !!event?.shiftKey
@@ -460,12 +501,12 @@ function onNodeClick({ node, event }) {
     return
   }
   if (tool.value === 'edge') {
-    if (!pendingEdgeStart) {
-      pendingEdgeStart = node
+    if (!pendingEdgeStart.value) {
+      pendingEdgeStart.value = node
       msg.info('Edge from ' + node + ' — click target')
-    } else if (pendingEdgeStart !== node) {
-      const added = newEdgesBetween(pendingEdgeStart, node)
-      pendingEdgeStart = null
+    } else if (pendingEdgeStart.value !== node) {
+      const added = newEdgesBetween(pendingEdgeStart.value, node)
+      pendingEdgeStart.value = null
       if (!added.length) return msg.info('These nodes are already connected')
       store.update(map.value.id, { edges: [...map.value.edges, ...added] })
       for (const e of added) addEdgeToGraph(e)
@@ -483,22 +524,15 @@ function onNodeClick({ node, event }) {
 }
 
 function onNodeDragEnd() {
-  if (!map.value) return
-  const wUpd = map.value.waypoints.map((wp) => {
-    const lp = layouts.nodes[wp.id]
-    if (!lp) return wp
-    const s = snapUV(lp.x, lp.y)
-    if (snapToGrid.value) layouts.nodes[wp.id] = { x: s.u, y: s.v }
-    return { ...wp, u: s.u, v: s.v }
-  })
-  const sUpd = (map.value.stations || []).map((st) => {
-    const lp = layouts.nodes[st.id]
-    if (!lp) return st
-    const s = snapUV(lp.x, lp.y)
-    if (snapToGrid.value) layouts.nodes[st.id] = { x: s.u, y: s.v }
-    return { ...st, u: s.u, v: s.v }
-  })
-  store.update(map.value.id, { waypoints: wUpd, stations: sUpd })
+  if (!map.value || tool.value !== 'select' || pickingStation.value) return
+  function move(p) {
+    const pos = layouts.nodes[p.id]
+    if (!pos || (pos.x === p.u && pos.y === p.v)) return p
+    const next = snapUV(pos.x, pos.y)
+    layouts.nodes[p.id] = { x: next.u, y: next.v }
+    return { ...p, ...next }
+  }
+  store.update(map.value.id, { waypoints: map.value.waypoints.map(move), stations: map.value.stations.map(move) })
   pushHistory()
 }
 
@@ -507,6 +541,7 @@ function onNodeDragEnd() {
 // потом автоматически возвращаемся в normal.
 function startBoxSelect() {
   if (!graph.value) return
+  choose('select')
   try {
     graph.value.startBoxSelection({
       stop: 'pointerup',
@@ -518,89 +553,25 @@ function startBoxSelect() {
     msg.error('Box selection unavailable: ' + e.message)
   }
 }
-
-// === Align tools ===
-// Выравнивает выделенные ноды (waypoints и stations) по X (вертикальная линия)
-// или по Y (горизонтальная). Точка выравнивания — среднее значение по группе.
-function alignSelected(axis /* 'x' | 'y' */) {
-  if (!map.value) return
-  const ids = new Set(selectedNodes.value)
-  if (ids.size < 2) { msg.info('Select at least 2 nodes to align'); return }
-
-  // Собираем текущие позиции из layouts (актуальнее чем из store после drag)
-  const positions = [...ids].map((id) => layouts.nodes[id]).filter(Boolean)
-  if (!positions.length) return
-  const target = axis === 'x'
-    ? positions.reduce((s, p) => s + p.x, 0) / positions.length
-    : positions.reduce((s, p) => s + p.y, 0) / positions.length
-
-  const wUpd = map.value.waypoints.map((w) => {
-    if (!ids.has(w.id)) return w
-    return axis === 'x' ? { ...w, u: target } : { ...w, v: target }
-  })
-  const sUpd = (map.value.stations || []).map((s) => {
-    if (!ids.has(s.id)) return s
-    return axis === 'x' ? { ...s, u: target } : { ...s, v: target }
-  })
-  // Синхронизируем layouts сразу чтобы v-network-graph подхватил
-  for (const id of ids) {
-    const lp = layouts.nodes[id]
-    if (lp) layouts.nodes[id] = axis === 'x' ? { x: target, y: lp.y } : { x: lp.x, y: target }
-  }
-  store.update(map.value.id, { waypoints: wUpd, stations: sUpd })
-  pushHistory()
-  msg.success(`Aligned ${ids.size} nodes on ${axis.toUpperCase()}`)
-}
-
 function copySelected() {
-  if (!map.value) return
-  const ids = new Set(selectedNodes.value)
-  if (!ids.size) { msg.info('Nothing to copy'); return }
-  const wps = map.value.waypoints.filter((w) => ids.has(w.id))
-  const sts = (map.value.stations || []).filter((s) => ids.has(s.id))
-  // Копируем ТОЛЬКО те edges, у которых оба конца попадают в выделение
-  const es = map.value.edges.filter((e) => ids.has(e.from) && ids.has(e.to))
-  clipboardItems.value = {
-    waypoints: wps.map((w) => ({ ...w })),
-    stations: sts.map((s) => ({ ...s })),
-    edges: es.map((e) => ({ ...e })),
-  }
-  msg.success(`Copied ${wps.length + sts.length} nodes, ${es.length} edges`)
+  if (!selectedNodes.value.length) return msg.info('Select points to copy')
+  clipboardItems.value = copyPoints(map.value, selectedNodes.value)
+  msg.success('Copied ' + selectedNodes.value.length + ' points')
 }
 function pasteClipboard() {
-  if (!map.value) return
   const clip = clipboardItems.value
   if (!clip.waypoints.length && !clip.stations.length) return
-  const idMap = {}  // старый ID → новый
-  const newWps = clip.waypoints.map((w) => {
-    const nid = newNodeId()
-    idMap[w.id] = nid
-    return { ...w, id: nid, name: nid, u: w.u + PASTE_OFFSET_PX, v: w.v + PASTE_OFFSET_PX }
+  tryEdit(() => {
+    const next = pastePoints(map.value, clip, PASTE_OFFSET_PX)
+    applyEdit({
+      waypoints: [...map.value.waypoints, ...next.waypoints],
+      stations: [...map.value.stations, ...next.stations],
+      edges: [...map.value.edges, ...next.edges],
+    })
+    clipboardItems.value = next
+    choose('select')
+    nextTick(() => { selectedNodes.value = [...next.waypoints, ...next.stations].map(p => p.id) })
   })
-  const newSts = clip.stations.map((s) => {
-    const nid = newStationId()
-    idMap[s.id] = nid
-    return { ...s, id: nid, name: nid, u: s.u + PASTE_OFFSET_PX, v: s.v + PASTE_OFFSET_PX }
-  })
-  const newEdges = clip.edges
-    .filter((e) => idMap[e.from] && idMap[e.to])
-    .map((e) => ({
-      ...e,
-      id: idMap[e.from] + '_' + idMap[e.to],
-      from: idMap[e.from],
-      to: idMap[e.to],
-    }))
-  store.update(map.value.id, {
-    waypoints: [...map.value.waypoints, ...newWps],
-    stations: [...(map.value.stations || []), ...newSts],
-    edges: [...map.value.edges, ...newEdges],
-  })
-  for (const w of newWps) addNodeToGraph(w)
-  for (const s of newSts) addStationToGraph(s)
-  for (const e of newEdges) addEdgeToGraph(e)
-  selectedNodes.value = [...newWps.map((w) => w.id), ...newSts.map((s) => s.id)]
-  pushHistory()
-  msg.success(`Pasted ${newWps.length + newSts.length} nodes, ${newEdges.length} edges`)
 }
 
 function deleteSelected() {
@@ -614,8 +585,12 @@ function deleteSelected() {
   const nIds = new Set(selectedNodes.value)
   const eIds = new Set(selectedEdges.value)
   if (!nIds.size && !eIds.size) return
+  if (nIds.size + eIds.size > 1 && !confirm('Delete the selection and its attached roads?')) return
   const wps = map.value.waypoints.filter((w) => !nIds.has(w.id))
-  const sts = (map.value.stations || []).filter((s) => !nIds.has(s.id))
+  const remaining = map.value.stations.filter(s => !nIds.has(s.id))
+  const linked = remaining.filter(s => s.interactionNodeIds.some(id => nIds.has(id)))
+  if (linked.length && !confirm('Also remove approach links from ' + linked.map(s => s.id).join(', ') + '?')) return
+  const sts = remaining.map(s => linked.includes(s) ? { ...s, interactionNodeIds: s.interactionNodeIds.filter(id => !nIds.has(id)) } : s)
   const es = map.value.edges.filter((e) => !eIds.has(e.id) && !nIds.has(e.from) && !nIds.has(e.to))
   store.update(map.value.id, { waypoints: wps, edges: es, stations: sts })
   selectedNodes.value = []
@@ -626,8 +601,9 @@ function deleteSelected() {
 
 function clearAll() {
   if (!confirm('Delete everything on this map?')) return
+  pathDraft.value = null
   store.update(map.value.id, { waypoints: [], edges: [], stations: [], zones: [] })
-  pendingEdgeStart = null
+  pendingEdgeStart.value = null
   zoneDraft.value = null
   selectedZoneId.value = null
   selectedNodes.value = []
@@ -646,14 +622,21 @@ const dynamicConfig = computed(() => ({
   ...graphConfigs,
   node: {
     ...graphConfigs.node,
-    label: { ...graphConfigs.node.label, visible: showLabels.value },
+    draggable: tool.value === 'select' && !pickingStation.value,
+    selectable: !pickingStation.value && ['node', 'batch-points', 'batch-lines', 'select', 'station'].includes(tool.value),
+    normal: { ...graphConfigs.node.normal, radius: n => simplePoint(n) ? 2.5 : 5 },
+    label: { ...graphConfigs.node.label, visible: n => showLabels.value && !simplePoint(n) },
   },
   edge: {
     ...graphConfigs.edge,
+    summarize: false,
+    gap: 6,
+    selectable: tool.value === 'select' && !pickingStation.value,
     label: { ...graphConfigs.edge.label, visible: showLabels.value },
   },
   view: {
     ...graphConfigs.view,
+    mouseWheelZoomEnabled: false,
     grid: {
       ...graphConfigs.view.grid,
       visible: showGrid.value,
@@ -662,10 +645,18 @@ const dynamicConfig = computed(() => ({
   },
 }))
 
+const { xTicks, yTicks, originScreen, refresh } = useAxisTicks(graph, map)
 const eventHandlers = {
+  'view:zoom': refresh,
+  'view:pan': refresh,
+  'view:fit': refresh,
+  'view:resize': refresh,
   'view:click': onViewClick,
   'view:dblclick': onViewDblClick,
   'node:click': onNodeClick,
+  'edge:click': (evt) => {
+    if (tool.value !== 'select' && tool.value !== 'edge') onViewClick(evt)
+  },
   'node:dragend': onNodeDragEnd,
 }
 
@@ -678,8 +669,7 @@ const backgroundImage = computed(() =>
   } : null
 )
 
-// Метровые линейки — в composables/useAxisTicks (сам стартует и останавливает интервал)
-const { xTicks, yTicks, originScreen } = useAxisTicks(graph, map)
+
 
 // === Zoom controls ===
 function zoomIn() {
@@ -704,6 +694,7 @@ function zoomOneToOne() {
 // === fit-to-map ===
 function fitToMap() {
   if (!graph.value || !map.value) return
+  stopZoom()
   const w = map.value.width, h = map.value.height
   try {
     const margin = Math.max(w, h) * 0.05
@@ -763,8 +754,11 @@ async function doExportLifMulti() {
 // PATCH /fms/maps/:id с версией, которую загрузили (store.save); в mock-режиме — в localStorage
 // Последствия (тупик, отрезанная часть, робот теряет узел) — 409 CONFIRMATION_REQUIRED: спросить оператора (6.3)
 async function saveToBackend() {
+  if (saving.value || !map.value) return
+  const id = map.value.id
+  saving.value = true
   try {
-    const saved = await risky((force) => store.save(map.value.id, { force }), {
+    const saved = await risky((force) => store.save(id, { force }), {
       title: 'Saving this map has consequences',
       positiveText: 'Save anyway',
     })
@@ -781,6 +775,8 @@ async function saveToBackend() {
     } else {
       msg.error('Save failed: ' + (e.message || String(e)))
     }
+  } finally {
+    saving.value = false
   }
 }
 
@@ -791,8 +787,7 @@ async function reloadFromServer() {
   } catch (e) {
     return msg.error('Reload failed: ' + (e.message || String(e)))
   }
-  history.value = []
-  historyIdx.value = -1
+  resetTools()
   syncFromStore()
   pushHistory()
   msg.info(`Map reloaded, v${map.value.version}`)
@@ -814,6 +809,7 @@ async function openMap(id) {
 
 // === Import LIF: подмена nodes/edges/stations на данные из JSON-файла ===
 function doImportLif() {
+  const source = map.value
   const input = document.createElement('input')
   input.type = 'file'
   input.accept = '.json,application/json'
@@ -822,6 +818,7 @@ function doImportLif() {
     if (!file) return
     try {
       const text = await file.text()
+      if (map.value !== source) return msg.warning('Map changed. Please select the file again.')
       const lif = JSON.parse(text)
       const layoutCount = Array.isArray(lif.layouts) ? lif.layouts.length : 0
       let layoutIdx = 0
@@ -845,6 +842,8 @@ function doImportLif() {
         edges: parsed.edges,
         stations: parsed.stations,
       })
+      choose('select')
+      clearSelection()
       syncFromStore()
       pushHistory()
       msg.success(`Imported LIF: ${parsed.waypoints.length} nodes, ${parsed.edges.length} edges, ${parsed.stations.length} stations`)
@@ -861,7 +860,6 @@ async function copyToClipboard(text, label) {
 
 // === Menu bar options ===
 const fileMenu = [
-  { label: 'Save', key: 'save' },
   { label: 'Preview JSON', key: 'preview' },
   { type: 'divider' },
   { label: 'Import LIF…', key: 'import-lif' },
@@ -874,8 +872,7 @@ const fileMenu = [
   { label: '← Back to Maps', key: 'back' },
 ]
 function onFileMenu(key) {
-  if (key === 'save') saveToBackend()
-  else if (key === 'preview') showPreview.value = true
+  if (key === 'preview') showPreview.value = true
   else if (key === 'import-lif') doImportLif()
   else if (key === 'export-geo') doExportGeoJson()
   else if (key === 'export-lif') doExportLif()
@@ -888,17 +885,22 @@ const editMenu = [
   { label: 'Undo (Ctrl+Z)', key: 'undo' },
   { label: 'Redo (Ctrl+Y)', key: 'redo' },
   { type: 'divider' },
+  { label: 'Copy points (Ctrl+C)', key: 'copy' },
+  { label: 'Paste (Ctrl+V)', key: 'paste' },
   { label: 'Delete Selected (Del)', key: 'delete' },
   { label: 'Clear all', key: 'clear' },
 ]
 function onEditMenu(key) {
   if (key === 'undo') undo()
   else if (key === 'redo') redo()
+  else if (key === 'copy') copySelected()
+  else if (key === 'paste') pasteClipboard()
   else if (key === 'delete') deleteSelected()
   else if (key === 'clear') clearAll()
 }
 
 const viewMenu = computed(() => [
+  { label: (showAllPoints.value ? '✓ ' : '  ') + 'All intermediate points', key: 'toggle-points' },
   { label: (showLabels.value ? '✓ ' : '  ') + 'Labels', key: 'toggle-labels' },
   { label: (showGrid.value ? '✓ ' : '  ') + 'Grid', key: 'toggle-grid' },
   { label: (showBackground.value ? '✓ ' : '  ') + 'SLAM background', key: 'toggle-bg' },
@@ -910,7 +912,8 @@ const viewMenu = computed(() => [
   { label: 'Reset origin → lower-left corner', key: 'reset-origin' },
 ])
 function onViewMenu(key) {
-  if (key === 'toggle-labels') showLabels.value = !showLabels.value
+  if (key === 'toggle-points') showAllPoints.value = !showAllPoints.value
+  else if (key === 'toggle-labels') showLabels.value = !showLabels.value
   else if (key === 'toggle-grid') showGrid.value = !showGrid.value
   else if (key === 'toggle-bg') showBackground.value = !showBackground.value
   else if (key === 'toggle-zones') showZones.value = !showZones.value
@@ -918,17 +921,6 @@ function onViewMenu(key) {
   else if (key === 'toggle-corridors') showCorridors.value = !showCorridors.value
   else if (key === 'fit') fitToMap()
   else if (key === 'reset-origin') resetOriginBottomLeft()
-}
-
-const helpMenu = [
-  { label: 'Keyboard shortcuts (?)', key: 'shortcuts' },
-  { label: 'Docs', key: 'docs' },
-  { label: 'About', key: 'about' },
-]
-function onHelpMenu(k) {
-  if (k === 'shortcuts') showHelp.value = true
-  else if (k === 'docs') msg.info('See docs/ folder in repo')
-  else if (k === 'about') msg.info('Fleet Manager · Map Editor · LIF, zone sets, Nav2 GeoJSON')
 }
 
 // === Left sidebar lists ===
@@ -963,6 +955,7 @@ function selectNode(id) {
   selectedNodes.value = [id]
   selectedEdges.value = []
   tool.value = 'select'
+  selectedZoneId.value = null
   panToNode(id)
 }
 function selectEdge(id) {
@@ -978,6 +971,7 @@ function selectEdge(id) {
   }
 }
 function selectZone(id) {
+  tool.value = 'select'
   selectedZoneId.value = id
   selectedNodes.value = []
   selectedEdges.value = []
@@ -1044,6 +1038,7 @@ function updateWaypointActions(newActions) {
     w.id === selectedWaypoint.value.id ? { ...w, actions: newActions } : w
   )
   store.update(map.value.id, { waypoints: list })
+  pushHistory()
 }
 
 function updateWaypointField(field, val) {
@@ -1052,6 +1047,8 @@ function updateWaypointField(field, val) {
     w.id === selectedWaypoint.value.id ? { ...w, [field]: val } : w
   )
   store.update(map.value.id, { waypoints: list })
+  if (field === 'name') syncFromStore()
+  pushHistory()
 }
 function updateStationField(field, val) {
   if (!selectedStation.value) return
@@ -1059,14 +1056,8 @@ function updateStationField(field, val) {
     s.id === selectedStation.value.id ? { ...s, [field]: val } : s
   )
   store.update(map.value.id, { stations: list })
+  pushHistory()
   syncFromStore()
-}
-function updateEdgeField(field, val) {
-  if (!selectedEdge.value) return
-  const list = map.value.edges.map((e) =>
-    e.id === selectedEdge.value.id ? { ...e, [field]: val } : e
-  )
-  store.update(map.value.id, { edges: list })
 }
 // Patch от EdgePanel: undefined — удалить необязательный атрибут
 function updateEdge(patch) {
@@ -1078,6 +1069,7 @@ function updateEdge(patch) {
     return next
   })
   store.update(map.value.id, { edges: list })
+  pushHistory()
 }
 const selectedEdgeLength = computed(() => {
   if (!selectedEdge.value || !map.value) return null
@@ -1094,6 +1086,7 @@ function setWaypointOptional(field, value) {
     return next
   })
   store.update(map.value.id, { waypoints: list })
+  pushHistory()
 }
 const waypointThetaDeg = computed(() =>
   Number.isFinite(selectedWaypoint.value?.theta) ? Number(radToDeg(selectedWaypoint.value.theta).toFixed(1)) : null
@@ -1109,20 +1102,13 @@ function patchDeviationXY(patch) {
 function renameWaypoint(newId) {
   if (!selectedWaypoint.value || !newId || newId === selectedWaypoint.value.id) return
   const safe = newId.trim()
-  if (!safe) return
+  if (!safe || safe === selectedWaypoint.value.id) return
   if (map.value.waypoints.some((w) => w.id === safe) || map.value.stations?.some((s) => s.id === safe)) {
     return msg.error('ID must be unique')
   }
   const oldId = selectedWaypoint.value.id
-  const wps = map.value.waypoints.map((w) => (w.id === oldId ? { ...w, id: safe } : w))
-  const es = map.value.edges.map((e) => ({
-    ...e,
-    from: e.from === oldId ? safe : e.from,
-    to: e.to === oldId ? safe : e.to,
-  }))
-  store.update(map.value.id, { waypoints: wps, edges: es })
+  applyEdit(renameNode(map.value, oldId, safe))
   selectedNodes.value = [safe]
-  syncFromStore()
 }
 function removeConnectionTo(otherId) {
   const n = selectedWaypoint.value || selectedStation.value
@@ -1131,13 +1117,17 @@ function removeConnectionTo(otherId) {
     (e) => !((e.from === n.id && e.to === otherId) || (e.to === n.id && e.from === otherId))
   )
   store.update(map.value.id, { edges: es })
+  pushHistory()
   syncFromStore()
 }
 
 // === Клавиатура ===
 function onKey(e) {
+  if (!map.value) return
   const tag = e.target?.tagName
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return
+  if (showPreview.value || showHelp.value || showConflict.value) return
+  if (e.key === 'Escape' && pickingStation.value) { pickingStation.value = null; return }
+  if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
     e.preventDefault(); undo(); return
   }
@@ -1166,34 +1156,28 @@ function onKey(e) {
   if (e.key === 'Delete' || e.key === 'Backspace') {
     e.preventDefault(); deleteSelected()
   } else if (e.key === 'Escape') {
-    pendingEdgeStart = null
+    pendingEdgeStart.value = null
     pendingCalibrationStart.value = null
     if (zoneDraft.value) { zoneDraft.value = null; return }
-    selectedNodes.value = []
-    selectedEdges.value = []
-    selectedZoneId.value = null
-  } else if (e.key === 'v') tool.value = 'select'
-  else if (e.key === 'z') tool.value = 'zone'
-  else if (e.key === 'r') tool.value = 'zone-rect'
-  else if (e.key === 'n') tool.value = 'node'
-  else if (e.key === 'b') tool.value = 'batch-points'
-  else if (e.key === 'l') tool.value = 'batch-lines'
-  else if (e.key === 'e') tool.value = 'edge'
-  else if (e.key === 'w') tool.value = 'road'
-  else if (e.key === 'a') tool.value = 'arc'
-  else if (e.key === 's') tool.value = 'station'
-  else if (e.key === 'o') tool.value = 'set-origin'
-  else if (e.key === 'k') tool.value = 'calibrate'
-  else if (e.key === 'm') startBoxSelect()
+    choose('select')
+    clearSelection()
+  } else if (e.key === 'm') startBoxSelect()
   else if (e.key === '?') showHelp.value = true
+  else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+    const key = { v: 'select', z: 'zone', r: 'zone-rect', n: 'node', b: 'batch-points',
+      l: 'batch-lines', e: 'edge', w: 'road', a: 'arc', s: 'station', o: 'set-origin',
+      k: 'calibrate', i: 'array', d: 'measure' }[e.key]
+    if (key) choose(key)
+  }
 }
 
 onMounted(async () => {
-  if (!(await openMap(route.params.id))) return
+  window.addEventListener('keydown', onKey)
+  const id = route.params.id
+  if (!(await openMap(id)) || route.params.id !== id) return
   await nextTick()
   syncFromStore()
   pushHistory()
-  window.addEventListener('keydown', onKey)
   await new Promise((r) => setTimeout(r, 300))
   fitToMap()
 })
@@ -1214,34 +1198,21 @@ function onGraphMouseMove(evt) {
       x: evt.clientX - rect.left,
       y: evt.clientY - rect.top,
     })
+    pointer.value = svgPt
     cursorWorld.value = pixelToWorld(map.value.meta, svgPt.x, svgPt.y, map.value.height)
-    cursorLayout.value = zoneDraft.value || pathDraft.value ? snapUV(svgPt.x, svgPt.y) : null
+    cursorLayout.value = zoneDraft.value ? snapUV(svgPt.x, svgPt.y) : null
+    pathCursor.value = isPathTool(tool.value) && pathDraft.value ? pathTarget(svgPt) : null
     shiftHeld.value = evt.shiftKey
   } catch {}
 }
 
 // Selector карт для переключения
-const allMapsOptions = computed(() =>
-  store.maps.map((m) => ({ label: m.name, value: m.id }))
-)
+const allMapsOptions = computed(() => store.maps.map(m => ({ label: m.name, value: m.id })))
 function switchMap(id) {
   if (id && id !== map.value?.id) router.replace({ name: 'map-editor', params: { id } })
 }
 
-const TOOLS = [
-  { key: 'select', label: 'Roam / Select (V) — pan by drag, click node to select', icon: 'cursor' },
-  { key: 'node', label: 'Node (N)', icon: 'circle' },
-  { key: 'batch-points', label: 'Batch Points (B) — chain of standalone nodes, no auto-edges', icon: 'batch-points' },
-  { key: 'batch-lines', label: 'Batch Lines (L) — polyline: each click adds node + edge to prev', icon: 'batch-lines' },
-  { key: 'road', label: 'Straight road (W)', icon: 'road' },
-  { key: 'arc', label: 'Arc / turn (A)', icon: 'arc' },
-  { key: 'edge', label: 'Edge (E)', icon: 'arrow' },
-  { key: 'station', label: 'Station (S)', icon: 'square' },
-  { key: 'zone', label: 'Zone (Z) — click corners; click the first corner, double-click or Enter to finish', icon: 'polygon' },
-  { key: 'zone-rect', label: 'Rectangle zone (R) — click two opposite corners', icon: 'zone-rect' },
-  { key: 'set-origin', label: 'Set Origin (O) — click sets world (0, 0)', icon: 'origin' },
-  { key: 'calibrate', label: 'Calibrate (K) — 2 clicks + meters → recompute m/px', icon: 'ruler' },
-]
+
 
 // ============================================================================
 // Дороги: прямая (W) и дуга (A). Вершины ставятся с плотностью nodesPerM по всей длине,
@@ -1254,7 +1225,8 @@ const nodesPerM = ref(1)                 // узлов на метр дорог�
 // Пусто — у W острые углы, у A радиус задаёт клик.
 const turnRadius = ref(2)
 // Сколько узлов на дуге (оба конца включены). Пусто — по плотности nodesPerM.
-const arcPoints = ref(7)
+const arcPoints = ref(13)
+const joinCrossings = ref(true)
 const ARC_MAX_RAD = Math.PI / 2          // дуга инструмента A — не больше 90°
 const NODE_SNAP_PX = 12   // клик ближе этого (в экранных px) к узлу — клик по узлу
 const ROAD_SNAP_RAD = degToRad(15)       // Shift — направление кратно 15°
@@ -1262,6 +1234,7 @@ const ROAD_KEEP_RAD = degToRad(4)        // почти по продолжени
 // Черновик: { start: { x, y, nodeId }, dir: {x, y} | null, end: { x, y, nodeId } | null }
 // dir — направление, в котором дорога выходит из start; end — конец дуги по трём точкам.
 const pathDraft = ref(null)
+const pathCursor = ref(null)
 const shiftHeld = ref(false)
 
 const isPathTool = (t) => t === 'road' || t === 'arc'
@@ -1271,8 +1244,8 @@ const pathPoint = (x, y, nodeId = null) => ({ x, y, nodeId })
 const arcSample = (arc) => sampleArc(arc, roadStepPx.value, undefined, arcPoints.value || 0)
 
 // Свободные id для пачки новых узлов: newNodeId() смотрит в store, а он обновится только после commit.
-function reserveNodeIds(count) {
-  const taken = new Set([...map.value.waypoints.map((w) => w.id), ...(map.value.stations || []).map((s) => s.id)])
+function reserveNodeIds(count, current = map.value) {
+  const taken = new Set([...current.waypoints.map((w) => w.id), ...(current.stations || []).map((s) => s.id)])
   const out = []
   let next = newNodeId()
   while (out.length < count) {
@@ -1306,16 +1279,30 @@ function nearestNode(x, y, maxDist) {
   return best
 }
 
+function pathTarget(pos) {
+  const distance = NODE_SNAP_PX / (zoomLevel.value || 1)
+  const node = nearestNode(pos.x, pos.y, distance)
+  if (node) return pathPoint(node.x, node.y, node.id)
+  if (joinCrossings.value) {
+    const road = nearestRoadPoint(map.value, pos, distance * 0.65)
+    if (road) return { ...pathPoint(road.x, road.y), onRoad: true }
+  }
+  const { u, v } = snapUV(pos.x, pos.y)
+  return pathPoint(u, v)
+}
+
 // Поворот в начале нового прямого участка (W с радиусом): дуга между приходящей
 // дорогой и участком start → end. null — поворота нет (продолжение прямо или разворот).
 function roadTurn(d, end) {
-  if (!turnRadiusPx.value || !d.dir || !d.start.nodeId) return null
+  if (!autoRound.value || !turnRadiusPx.value || !d.dir || !d.straightLen) return null
   const u = unitVector(d.start, end)
   if (!u || u.x * d.dir.x + u.y * d.dir.y > Math.cos(degToRad(1))) return null
-  const back = d.straightLen ?? 1e6
+  const back = d.straightLen
   const from = { x: d.start.x - d.dir.x * back, y: d.start.y - d.dir.y * back }
-  let f = filletCorner(from, d.start, end, turnRadiusPx.value)
-  if (f.error === 'too-big' && f.maxR > 1) f = filletCorner(from, d.start, end, f.maxR * 0.999)
+  const reach = joinCrossings.value ? distanceToFirstCrossing(map.value, d.start, end) : Math.hypot(end.x - d.start.x, end.y - d.start.y)
+  const limit = { x: d.start.x + u.x * reach, y: d.start.y + u.y * reach }
+  let f = filletCorner(from, d.start, limit, turnRadiusPx.value)
+  if (f.error === 'too-big' && f.maxR > 1e-6) f = filletCorner(from, d.start, limit, f.maxR)
   return f.error ? null : f
 }
 
@@ -1326,20 +1313,32 @@ function pathSegment(target, shift) {
   if (!d || !target) return null
   if (tool.value === 'road') {
     let end = target
-    if (!target.nodeId) {
-      const snapped = shift
-        ? snapDirection(d.start, target, ROAD_SNAP_RAD)
-        : (d.dir && snapToRay(d.start, d.dir, target, ROAD_KEEP_RAD))
+    if (!target.nodeId && !target.onRoad) {
+      const right = d.dir && { x: -d.dir.y, y: d.dir.x }
+      const snapped = shift ? snapDirection(d.start, target, ROAD_SNAP_RAD) : d.dir && (
+        snapToRay(d.start, d.dir, target, ROAD_KEEP_RAD) ||
+        snapToRay(d.start, right, target, ROAD_KEEP_RAD) ||
+        snapToRay(d.start, { x: -right.x, y: -right.y }, target, ROAD_KEEP_RAD)
+      )
       if (snapped) end = pathPoint(snapped.x, snapped.y)
+      else if (!shift && !snapToGrid.value) {
+        const tolerance = 5 / zoomLevel.value
+        end = pathPoint(Math.abs(target.x - d.start.x) < tolerance ? d.start.x : target.x,
+          Math.abs(target.y - d.start.y) < tolerance ? d.start.y : target.y)
+      }
     }
-    if (Math.hypot(end.x - d.start.x, end.y - d.start.y) < 1) return null
+    const length = Math.hypot(end.x - d.start.x, end.y - d.start.y)
+    if (length < 1) return null
+    if (length / roadStepPx.value > 2000) return { tooLong: true, end, points: [d.start, end], pending: true }
     const turn = roadTurn(d, end)
     return {
       points: sampleSegment(d.start, end, roadStepPx.value),
       end,
       dir: unitVector(d.start, end),
       // Для превью: как участок будет выглядеть после скругления поворота
-      preview: turn ? [...arcSample(turn.arc), ...sampleSegment(turn.t2, end, roadStepPx.value).slice(1)] : null,
+      preview: turn ? [...arcSample(turn.arc), ...(
+        Math.hypot(turn.t2.x - end.x, turn.t2.y - end.y) > 1e-6 ? sampleSegment(turn.t2, end, roadStepPx.value).slice(1) : []
+      )] : null,
       radiusPx: turn?.arc.r,
       sweep: turn?.arc.sweep,
       turn: !!turn,
@@ -1378,7 +1377,10 @@ function pathSegment(target, shift) {
 function onPathClick(p) {
   const d = pathDraft.value
   if (!d) {
-    pathDraft.value = { start: p, dir: p.nodeId ? nodeTangent(p.nodeId) : null, end: null }
+    pathDraft.value = {
+      start: p, dir: p.nodeId ? nodeTangent(p.nodeId) : null, end: null,
+      straightLen: p.nodeId ? straightRoadReach(map.value, p.nodeId) : 0,
+    }
     selectedZoneId.value = null
     return
   }
@@ -1396,61 +1398,92 @@ function onPathClick(p) {
     if (tool.value === 'arc') msg.info('The point is straight ahead — use Straight road (W)')
     return
   }
-  const endId = commitPath(seg.points, d.start, seg.end)
-  let straightLen = tool.value === 'road' ? Math.hypot(seg.end.x - d.start.x, seg.end.y - d.start.y) : 0
-  if (seg.turn) straightLen -= roundTurnAt(d.start.nodeId)
+  if (seg.tooLong) return msg.warning('More than 2000 points. Increase point spacing or shorten the section.')
+  if (seg.pending) return
+  const endId = commitPath(seg, d.start)
+  if (!endId) return
   pushHistory()
-  pathDraft.value = { start: pathPoint(seg.end.x, seg.end.y, endId), dir: seg.dir, end: null, straightLen }
+  pathDraft.value = {
+    start: pathPoint(seg.end.x, seg.end.y, endId), dir: seg.dir, end: null,
+    straightLen: tool.value === 'road' ? straightRoadReach(map.value, endId, seg.dir) : 0,
+  }
 }
 
 // Скругляет поворот дороги в узле радиусом turnRadius (или меньшим, если прямые короткие).
 // Возвращает, сколько прямой съела дуга с каждой стороны (px).
-function roundTurnAt(nodeId) {
-  const c = cornerAt(map.value, nodeId)
-  if (!c) return 0
-  const res = map.value.meta.resolution
+function roundTurnAt(current, nodeId) {
+  const c = cornerAt(current, nodeId)
+  if (!c) return null
+  const res = current.meta.resolution
   const r = Math.min(turnRadiusPx.value, c.maxRPx)
-  if (r < turnRadiusPx.value - 0.5) msg.warning(`Turn radius reduced to ${(r * res).toFixed(2)} m — the road is too short`)
-  const out = roundCorner(map.value, nodeId, r, roadStepPx.value, reserveNodeIds, arcPoints.value || 0)
-  if (out.error) return 0
-  store.update(map.value.id, { waypoints: out.waypoints, edges: out.edges })
-  syncFromStore()
-  return r / Math.tan(c.theta / 2)
+  const out = roundCorner(current, nodeId, r, roadStepPx.value, n => reserveNodeIds(n, current), arcPoints.value || 0)
+  return out.error ? null : { ...out, radiusM: r * res }
 }
 
 // Создаёт узлы и рёбра по точкам участка; концы — существующие узлы (nodeId) или новые.
 // Возвращает id последнего узла.
-function commitPath(points, start, end) {
+function commitPath({ points, end, turn }, start) {
   const pts = [start, ...points.slice(1, -1), end]
   const ids = reserveNodeIds(pts.filter((p) => !p.nodeId).length)
+  let nextId = 0
   const newWps = []
   const chain = pts.map((p) => {
     if (p.nodeId) return p.nodeId
-    const id = ids.shift()
+    const id = ids[nextId++]
     newWps.push({ id, u: p.x, v: p.y, name: id, description: '', mapId: '' })
     return id
   })
-  const existing = new Set(map.value.edges.map((e) => e.id))
+  const current = map.value
+  const existing = new Set(current.edges.map((e) => e.id))
+  const pairs = new Set(current.edges.map(e => JSON.stringify([e.from,e.to])))
   const newEdges = []
   const add = (from, to) => {
-    const e = makeEdge(from, to)
-    if (from === to || existing.has(e.id)) return
-    existing.add(e.id)
-    newEdges.push(e)
+    const pair = JSON.stringify([from,to])
+    if (from === to || pairs.has(pair)) return
+    pairs.add(pair)
+    newEdges.push({ ...makeEdge(from, to), id: reserveEdgeId(from, to, existing) })
   }
   for (let i = 1; i < chain.length; i++) {
     add(chain[i - 1], chain[i])
     if (doubleWay.value) add(chain[i], chain[i - 1])
   }
-  store.update(map.value.id, {
-    waypoints: [...map.value.waypoints, ...newWps],
-    edges: [...map.value.edges, ...newEdges],
-  })
-  for (const w of newWps) addNodeToGraph(w)
-  for (const e of newEdges) addEdgeToGraph(e)
-  const last = chain[chain.length - 1]
-  nextTick(() => { selectedNodes.value = [last] })
+  if (!newEdges.length) { msg.info('These points are already connected'); return null }
+  const protectedIds = joinCrossings.value
+    ? new Set([...current.waypoints, ...(current.stations || [])].map(node => node.id))
+    : undefined
+  let updated = {
+    ...current, waypoints: [...current.waypoints, ...newWps], edges: [...current.edges, ...newEdges],
+  }
+  let last = chain[chain.length - 1]
+  if (joinCrossings.value) {
+    updated = connectRoadCrossings(updated, newEdges, reserveNodeIds, protectedIds)
+    if (updated.error) return showCrossingError(updated.error)
+    last = updated.replacements?.get(last) || last
+  }
+  if (turn) {
+    const rounded = roundTurnAt(updated, start.nodeId)
+    if (rounded) {
+      const oldEdges = new Set(updated.edges)
+      const roundGraph = { ...updated, waypoints: rounded.waypoints, edges: rounded.edges }
+      updated = joinCrossings.value ? connectRoadCrossings(
+        roundGraph, rounded.edges.filter(e => !oldEdges.has(e)), reserveNodeIds, protectedIds,
+      ) : roundGraph
+      if (updated.error) return showCrossingError(updated.error)
+      last = updated.replacements?.get(last) || last
+      if (rounded.radiusM < turnRadius.value - 1e-6) msg.warning(`Turn radius reduced to ${rounded.radiusM.toFixed(2)} m`)
+    }
+  }
+  store.update(current.id, { waypoints: updated.waypoints, edges: updated.edges })
+  syncFromStore()
+  clearSelection()
   return last
+}
+
+function showCrossingError(error) {
+  msg.warning(error === 'crossing-trajectory'
+    ? 'Cannot split a road with a custom trajectory'
+    : 'Overlapping nodes at the crossing. Move them apart or connect the roads to one node.')
+  return null
 }
 
 // Прямая ↔ дуга продолжают ту же цепочку, другие инструменты её сбрасывают
@@ -1462,20 +1495,23 @@ watch(tool, (t, prev) => {
 const pathPreview = computed(() => {
   const d = pathDraft.value
   if (!d || !isPathTool(tool.value)) return null
-  const cur = cursorLayout.value
-  const seg = cur ? pathSegment(pathPoint(cur.u, cur.v), shiftHeld.value) : null
+  const cur = pathCursor.value
+  const seg = cur ? pathSegment(cur, shiftHeld.value) : null
+  const points = seg?.preview || seg?.points || []
   const res = map.value.meta.resolution
   let lengthM = 0
-  if (seg) for (let i = 1; i < seg.points.length; i++) {
-    lengthM += Math.hypot(seg.points[i].x - seg.points[i - 1].x, seg.points[i].y - seg.points[i - 1].y) * res
+  for (let i = 1; i < points.length; i++) {
+    lengthM += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y) * res
   }
   return {
     start: d.start,
     anchor: d.end,
-    polyline: seg ? (seg.preview || seg.points).map((p) => `${p.x},${p.y}`).join(' ') : '',
-    dots: seg && !seg.pending ? (seg.preview || seg.points) : [],
+    polyline: points.map(p => `${p.x},${p.y}`).join(' '),
+    dots: seg?.pending ? [] : points,
     pending: !!seg?.pending,
+    tooLong: !!seg?.tooLong,
     lengthM,
+    angle: seg?.dir ? radToDeg(Math.atan2(-seg.dir.y, seg.dir.x)) : null,
     radiusM: seg?.radiusPx ? seg.radiusPx * res : null,
     turnDeg: seg?.sweep ? Math.round(Math.abs(radToDeg(seg.sweep))) : null,
   }
@@ -1485,7 +1521,11 @@ const pathToolHint = computed(() => {
   if (!isPathTool(tool.value)) return ''
   const d = pathDraft.value
   const pv = pathPreview.value
-  if (!d) return tool.value === 'road' ? 'click the start point or a node' : 'click the start point or the end of a road'
+  if (!d) {
+    if (joinCrossings.value) return 'click the start point, a node, or a road to start a branch'
+    return tool.value === 'road' ? 'click the start point or a node' : 'click the start point or the end of a road'
+  }
+  if (pv?.tooLong) return 'More than 2000 points · increase spacing or shorten the section'
   const len = pv?.lengthM ? `${pv.lengthM.toFixed(2)} m` : ''
   if (tool.value === 'road') {
     const turn = pv?.radiusM ? `turn R ${pv.radiusM.toFixed(2)} m · ${pv.turnDeg}° · ` : ''
@@ -1505,17 +1545,37 @@ const pathToolHint = computed(() => {
 // Угол ищется вдоль прямых участков дороги, поэтому радиус ограничен их длиной, а не шагом вершин.
 const filletRadius = ref(2)   // [m]
 
+const selectedTurn = computed(() => selectedWaypoint.value && tool.value === 'select'
+  ? sampledTurn(map.value, selectedWaypoint.value.id) : null)
+watch(selectedTurn, turn => {
+  if (turn) filletRadius.value = Number((turn.radius * map.value.meta.resolution).toFixed(4))
+})
+const adjustedTurn = computed(() => selectedTurn.value
+  ? resizeTurn(selectedTurn.value, filletRadius.value / map.value.meta.resolution) : null)
+
 const cornerInfo = computed(() => {
   const w = selectedWaypoint.value
   if (!w || !map.value) return null
+  if (selectedTurn.value) {
+    return { maxR: selectedTurn.value.maxRadius * map.value.meta.resolution, sampled: true }
+  }
   const c = cornerAt(map.value, w.id)
-  return c ? { maxR: c.maxRPx * map.value.meta.resolution, deg: Math.round(radToDeg(Math.PI - c.theta)) } : null
+  return c ? { legs: c.legs, maxR: c.maxRPx * map.value.meta.resolution, deg: Math.round(radToDeg(Math.PI - c.theta)) } : null
 })
 
 function roundSelectedCorner() {
   const w = selectedWaypoint.value
   if (!w) return
   const res = map.value.meta.resolution
+  if (selectedTurn.value) {
+    if (!adjustedTurn.value) return msg.error('Choose a smaller radius to keep both straight approaches.')
+    const moved = new Map(adjustedTurn.value.map(p => [p.id, p]))
+    applyEdit({ waypoints: map.value.waypoints.map(n => {
+      const p = moved.get(n.id)
+      return p ? { ...n, u: p.x, v: p.y } : n
+    }) })
+    return
+  }
   const r = roundCorner(map.value, w.id, (filletRadius.value || 0) / res, roadStepPx.value, reserveNodeIds, arcPoints.value || 0)
   if (r.error === 'too-big') {
     msg.error(`Radius is too big for this corner — max ${(r.maxRPx * res).toFixed(2)} m`)
@@ -1553,10 +1613,13 @@ watch([selectedNodes, selectedEdges], ([n, e]) => {
 })
 // Смена инструмента или карты сбрасывает черновик
 watch(tool, () => { zoneDraft.value = null })
-watch(() => route.params.id, async (id) => {
-  zoneDraft.value = null
-  selectedZoneId.value = null
-  if (id && (await openMap(id))) syncFromStore()
+watch(() => route.params.id, async id => {
+  resetTools()
+  if (!id || !(await openMap(id)) || route.params.id !== id) return
+  syncFromStore()
+  pushHistory()
+  await nextTick()
+  fitToMap()
 })
 
 function newZoneId() {
@@ -1650,6 +1713,7 @@ function finishZoneDraft() {
   cursorLayout.value = null
   selectedNodes.value = []
   selectedEdges.value = []
+  tool.value = 'select'
   selectedZoneId.value = zone.id
   pushHistory()
 }
@@ -1678,6 +1742,7 @@ function clientToLayout(clientX, clientY) {
 }
 
 function startZoneDrag(evt, mode, index) {
+  if (evt.button !== 0) return
   const z = selectedZone.value
   const start = clientToLayout(evt.clientX, evt.clientY)
   if (!z || !start) return
@@ -1693,14 +1758,14 @@ function onZoneDragMove(evt) {
   if (!p) return
   if (dragState.mode === 'vertex') {
     const s = snapUV(p.x, p.y)
-    dragVertices.value = dragState.orig.map((q, i) => (i === dragState.index ? { u: s.u, v: s.v } : q))
+    dragVertices.value = dragState.orig.map((q, i) => (i === dragState.index ? { ...q, u: s.u, v: s.v } : q))
   } else {
     // Сдвиг всей зоны: привязываем к сетке первую вершину, остальные — тем же сдвигом
     const du = p.x - dragState.start.x
     const dv = p.y - dragState.start.y
     const a = dragState.orig[0]
     const s = snapUV(a.u + du, a.v + dv)
-    dragVertices.value = dragState.orig.map((q) => ({ u: q.u + (s.u - a.u), v: q.v + (s.v - a.v) }))
+    dragVertices.value = dragState.orig.map((q) => ({ ...q, u: q.u + (s.u - a.u), v: q.v + (s.v - a.v) }))
   }
 }
 
@@ -1833,228 +1898,271 @@ const zoneToolHint = computed(() => {
     : `${d.points.length} corners — click the first corner, double-click or Enter to finish`
 })
 
+// Tool state is local to this workspace. The saved document contains only map data.
+const browserOpen = ref(false)
+const compactRail = ref(false)
+const inspectorHidden = ref(false)
+const checking = ref(false)
+const saving = ref(false)
+const roadSpeed = ref(1)
+const autoRound = ref(true)
+const roadSpacing = computed({
+  get: () => Number((1 / nodesPerM.value).toFixed(4)),
+  set: value => { if (value >= 0.05 && value <= 100) nodesPerM.value = 1 / value },
+})
+const arrayOptions = reactive({ rows: 2, columns: 4, dx: 2, dy: 2, links: 'rows' })
+const pointer = ref(null)
+const ruler = ref([])
+const pickingStation = ref(null)
+const rotation = ref(90)
+const { wheel, startPan, movePan, stopZoom } = useEditorCamera(graph, zoomLevel, clientToLayout)
+const issues = computed(() => map.value ? inspectMap(map.value) : [])
+const errorCount = computed(() => issues.value.filter(item => item.error).length)
+const inspectionVisible = computed(() => checking.value || (!inspectorHidden.value && (
+  tool.value !== 'select' || selectedNodes.value.length || selectedEdges.value.length || selectedZone.value
+)))
+function clearSelection() {
+  selectedNodes.value = []
+  selectedEdges.value = []
+  selectedZoneId.value = null
+}
+function resetTools() {
+  stopZoom()
+  clearSelection()
+  tool.value = 'select'
+  pickingStation.value = null
+  pendingEdgeStart.value = pendingCalibrationStart.value = null
+  pathDraft.value = pathCursor.value = zoneDraft.value = pointer.value = null
+  checking.value = browserOpen.value = false
+  ruler.value = []
+  clipboardItems.value = { waypoints: [], stations: [], edges: [] }
+  history.value = []
+  historyIdx.value = -1
+}
+function choose(next) {
+  checking.value = browserOpen.value = inspectorHidden.value = false
+  pickingStation.value = null
+  if (tool.value !== next) clearSelection()
+  tool.value = next
+}
+function inspect() {
+  choose('select')
+  checking.value = true
+}
+function locate(issue) {
+  checking.value = false
+  if (issue.kind === 'zone') selectZone(issue.id)
+  else if (issue.kind === 'edge') selectEdge(issue.id)
+  else selectNode(issue.id)
+}
+watch(tool, (next, prev) => {
+  pendingEdgeStart.value = pendingCalibrationStart.value = null
+  ruler.value = []
+  inspectorHidden.value = checking.value = false
+  if (next !== 'select') pickingStation.value = null
+  if (!(isPathTool(next) && isPathTool(prev))) pathCursor.value = null
+})
+watch([selectedNodes, selectedEdges, selectedZoneId], () => {
+  if (selectedNodes.value.length || selectedEdges.value.length || selectedZoneId.value) inspectorHidden.value = false
+})
+function applyEdit(patch) {
+  store.update(map.value.id, patch)
+  syncFromStore()
+  pushHistory()
+}
+function tryEdit(callback) {
+  try { callback() } catch (e) { msg.warning(e.message) }
+}
+function transform(operation) {
+  applyEdit(transformPoints(map.value, selectedNodes.value, operation, rotation.value))
+}
+function pickApproach(id) {
+  const station = map.value.stations.find(s => s.id === pickingStation.value)
+  if (!station || id === station.id || !map.value.waypoints.some(p => p.id === id)) {
+    msg.info('Choose a road point')
+    return
+  }
+  const interactionNodeIds = [...new Set([...station.interactionNodeIds, id])]
+  applyEdit({ stations: map.value.stations.map(s => s === station ? { ...s, interactionNodeIds } : s) })
+  pickingStation.value = null
+  nextTick(() => { selectedNodes.value = [station.id]; selectedEdges.value = [] })
+}
+const approachLines = computed(() => {
+  const s = selectedStation.value
+  return s ? s.interactionNodeIds.map(id => layouts.nodes[id]).filter(Boolean) : []
+})
+function setPosition(axis, value) {
+  if (value === '' || !Number.isFinite(+value)) return
+  const p = selectedWaypoint.value || selectedStation.value
+  const world = { ...selectedWorld.value, [axis]: +value }
+  const pos = worldToPixel(map.value.meta, world.x, world.y, map.value.height)
+  const key = selectedWaypoint.value ? 'waypoints' : 'stations'
+  applyEdit({ [key]: map.value[key].map(n => n === p ? { ...p, ...pos } : n) })
+}
+const chosenEdges = computed(() => {
+  if (!selectedEdges.value.length && selectedNodes.value.length < 2) return []
+  const ids = new Set(selectedEdges.value)
+  const points = new Set(selectedNodes.value)
+  return map.value.edges.filter(e => ids.has(e.id) || (points.has(e.from) && points.has(e.to)))
+})
+const commonSpeed = computed(() => {
+  const values = new Set(chosenEdges.value.map(e => e.maxSpeed))
+  return values.size === 1 ? [...values][0] : ''
+})
+function setGroupSpeed(speed) {
+  if (!(speed > 0) || !Number.isFinite(speed)) return
+  const chosen = new Set(chosenEdges.value)
+  applyEdit({ edges: map.value.edges.map(e => chosen.has(e) ? { ...e, maxSpeed: speed } : e) })
+}
+function filterDirection(axis) {
+  const ids = chosenEdges.value.filter(e => {
+    const a = layouts.nodes[e.from], b = layouts.nodes[e.to]
+    if (!a || !b) return false
+    const dx = b.x - a.x, dy = b.y - a.y
+    return (Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? '→' : '←') : (dy >= 0 ? '↓' : '↑')) === axis
+  }).map(e => e.id)
+  if (!ids.length) return msg.info('No roads in this direction')
+  selectedNodes.value = []
+  selectedEdges.value = ids
+}
+function directions(mode) {
+  const ids = selectedEdges.value.length ? selectedEdges.value : chosenEdges.value.map(e => e.id)
+  tryEdit(() => {
+    const edges = changeDirection(map.value.edges, ids, mode)
+    if (edges.length < map.value.edges.length && !confirm('Remove ' + (map.value.edges.length - edges.length) + ' reverse roads? Check the arrows before saving.')) return
+    applyEdit({ edges })
+    const kept = new Set(edges.map(e => e.id))
+    selectedEdges.value = selectedEdges.value.filter(id => kept.has(id))
+  })
+}
+function splitSelected() {
+  const edge = selectedEdge.value
+  const a = layouts.nodes[edge.from], b = layouts.nodes[edge.to]
+  const id = newNodeId()
+  const point = { id, name: id, u: (a.x + b.x) / 2, v: (a.y + b.y) / 2 }
+  tryEdit(() => {
+    applyEdit(splitRoad(map.value, edge, point))
+    nextTick(() => selectNode(id))
+  })
+}
+function mergeSelected() {
+  tryEdit(() => {
+    applyEdit(mergeRoad(map.value, selectedWaypoint.value))
+    clearSelection()
+  })
+}
+const arrayPreview = computed(() => tool.value === 'array' && pointer.value
+  ? pointArray(snapUV(pointer.value.x, pointer.value.y), arrayOptions, map.value.meta.resolution) : null)
+function placeArray(origin) {
+  const data = pointArray(origin, arrayOptions, map.value.meta.resolution)
+  if (!data) return msg.error('Use 1–50 rows and columns, up to 500 points, and positive spacing.')
+  const current = map.value
+  const taken = new Set([...current.waypoints, ...current.stations].map(p => [p.u, p.v].map(n => n.toFixed(5)).join(',')))
+  if (data.points.some(p => taken.has([p.u, p.v].map(n => n.toFixed(5)).join(',')))) return msg.error('The array overlaps an existing point.')
+  if (data.points.some(p => p.u < 0 || p.u > current.width || p.v < 0 || p.v > current.height)) return msg.error('The array extends outside the map.')
+  const ids = reserveNodeIds(data.points.length)
+  const added = data.points.map((p, i) => ({ ...p, id: ids[i], name: ids[i] }))
+  const edges = data.pairs.flatMap(([i, j]) => doubleWay.value
+    ? [makeEdge(ids[i], ids[j]), makeEdge(ids[j], ids[i])] : [makeEdge(ids[i], ids[j])])
+  const used = new Set(current.edges.map(e => e.id))
+  for (const e of edges) e.id = reserveEdgeId(e.from, e.to, used)
+  applyEdit({ waypoints: [...current.waypoints, ...added], edges: [...current.edges, ...edges] })
+  choose('select')
+  nextTick(() => { selectedNodes.value = ids })
+}
+function measure(pos) {
+  const n = nearestNode(pos.x, pos.y, NODE_SNAP_PX / zoomLevel.value)
+  const p = n || pos
+  ruler.value = ruler.value.length === 1 ? [ruler.value[0], p] : [p]
+}
+const measurement = computed(() => {
+  const [a, b = pointer.value] = ruler.value
+  if (!a || !b || !map.value) return null
+  const dx = b.x - a.x, dy = a.y - b.y
+  return { a, b, length: Math.hypot(dx, dy) * map.value.meta.resolution, angle: radToDeg(Math.atan2(dy, dx)) }
+})
+const junctions = computed(() => {
+  if (!joinCrossings.value || !pathPreview.value?.dots.length) return []
+  const dots = pathPreview.value.dots
+  const start = pathPreview.value.start
+  const points = []
+  const xs = dots.map(p => p.x), ys = dots.map(p => p.y)
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys)
+  for (const e of map.value.edges) {
+    const a = layouts.nodes[e.from], b = layouts.nodes[e.to]
+    if (!a || !b || e.from === start.nodeId || e.to === start.nodeId) continue
+    if (Math.max(a.x,b.x) < minX || Math.min(a.x,b.x) > maxX ||
+        Math.max(a.y,b.y) < minY || Math.min(a.y,b.y) > maxY) continue
+    for (let i = 1; i < dots.length; i++) {
+      const p = crossing(dots[i - 1], dots[i], a, b)
+      if (p && !points.some(q => Math.hypot(p.x - q.x, p.y - q.y) < 1e-5)) points.push(p)
+    }
+  }
+  return points
+})
+const cornerPreview = computed(() => {
+  if (!cornerInfo.value || tool.value !== 'select' || !(filletRadius.value > 0)) return ''
+  const w = selectedWaypoint.value
+  if (selectedTurn.value) return adjustedTurn.value ? pointsAttr(adjustedTurn.value) : ''
+  const { legs } = cornerInfo.value
+  const end = leg => layouts.nodes[leg.items.at(-1).id]
+  const f = filletCorner(end(legs[0]), { x: w.u, y: w.v }, end(legs[1]), filletRadius.value / map.value.meta.resolution)
+  return f.arc ? pointsAttr(arcSample(f.arc)) : ''
+})
+const hint = computed(() => {
+  if (pickingStation.value) return 'Click an approach point · Esc to cancel'
+  if (checking.value) return 'Choose an issue to locate it on the map'
+  if (pathToolHint.value) return pathToolHint.value
+  if (zoneToolHint.value) return zoneToolHint.value
+  if (pendingEdgeStart.value) return 'From ' + pendingEdgeStart.value + ' · choose the endpoint'
+  return ({
+    select: 'Select an element · M box select · drag to pan',
+    measure: 'Click two points to measure · Esc to clear',
+    array: 'Click the upper-left point to place the array',
+    node: 'Click to place a point', station: 'Click to place a station',
+    edge: 'Click two existing points', calibrate: 'Click two points with a known distance',
+    'set-origin': 'Click the new world origin', background: 'Choose a background operation',
+    'batch-points': 'Click to place points', 'batch-lines': 'Click to extend the line',
+  })[tool.value]
+})
 </script>
 
 <template>
-  <div v-if="!map" class="grid place-items-center py-20 text-slate-500 dark:text-slate-400">Loading map…</div>
-
-  <div v-else class="editor-root flex h-[calc(100vh-56px)] flex-col overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-    <!-- Menu bar -->
-    <div class="flex h-9 shrink-0 items-center gap-1 border-b border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-sm">
-      <NDropdown trigger="click" :options="fileMenu" @select="onFileMenu">
-        <button class="rounded px-3 py-1 hover:bg-slate-100 dark:hover:bg-slate-800">File</button>
-      </NDropdown>
-      <NDropdown trigger="click" :options="editMenu" @select="onEditMenu">
-        <button class="rounded px-3 py-1 hover:bg-slate-100 dark:hover:bg-slate-800">Edit</button>
-      </NDropdown>
-      <NDropdown trigger="click" :options="viewMenu" @select="onViewMenu">
-        <button class="rounded px-3 py-1 hover:bg-slate-100 dark:hover:bg-slate-800">View</button>
-      </NDropdown>
-      <NDropdown trigger="click" :options="helpMenu" @select="onHelpMenu">
-        <button class="rounded px-3 py-1 hover:bg-slate-100 dark:hover:bg-slate-800">Help</button>
-      </NDropdown>
-
-      <div class="mx-3 h-4 w-px bg-slate-200 dark:bg-slate-700" />
-
-      <select
-        class="rounded border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-xs"
-        :value="map.id"
-        @change="switchMap($event.target.value)"
-      >
-        <option v-for="m in allMapsOptions" :key="m.value" :value="m.value">{{ m.label }}</option>
+  <div v-if="!map" class="grid place-items-center py-20 text-(--ui-muted)">Loading map…</div>
+  <div v-else class="editor-root">
+    <header class="studio-top">
+      <select aria-label="Map" :value="map.id" :disabled="saving" @change="switchMap($event.target.value)">
+        <option v-for="item in allMapsOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
       </select>
-      <span class="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-        {{ map.width }}×{{ map.height }} px
-      </span>
-      <span
-        class="cursor-pointer font-mono text-[10px] text-slate-500 dark:text-slate-400 hover:text-brand-800 dark:hover:text-brand-400"
-        title="Click to reset origin to the lower-left corner"
-        @click="resetOriginBottomLeft"
-      >
-        · {{ Number(map.meta.resolution).toFixed(5) }} m/px
-        · origin ({{ Number(map.meta.origin[0] || 0).toFixed(2) }},
-                   {{ Number(map.meta.origin[1] || 0).toFixed(2) }})
-      </span>
-
-      <div class="flex-1" />
-
-      <div class="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-        <span v-if="cursorWorld">
-          cursor · {{ cursorWorld.x.toFixed(2) }} m, {{ cursorWorld.y.toFixed(2) }} m
-        </span>
-      </div>
-    </div>
-
-    <!-- Toolbar -->
-    <div class="flex min-h-11 shrink-0 flex-wrap items-center gap-1 border-b border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3">
-      <button
-        v-for="t in TOOLS"
-        :key="t.key"
-        :class="[
-          'tool-btn',
-          tool === t.key ? 'active' : '',
-        ]"
-        :title="t.label"
-        @click="tool = t.key; pendingEdgeStart = null; pendingCalibrationStart.value = null"
-      >
-        <svg v-if="t.icon === 'cursor'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3l7.5 18 2.4-8.1L21 10.5 3 3z"/></svg>
-        <svg v-if="t.icon === 'circle'" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><circle cx="12" cy="12" r="6"/></svg>
-        <svg v-if="t.icon === 'batch-points'" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><circle cx="5" cy="5" r="2.2"/><circle cx="12" cy="9" r="2.2"/><circle cx="19" cy="6" r="2.2"/><circle cx="7" cy="16" r="2.2"/><circle cx="16" cy="19" r="2.2"/></svg>
-        <svg v-if="t.icon === 'batch-lines'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 18L9 8l4 6 7-10"/><circle cx="4" cy="18" r="1.6" fill="currentColor"/><circle cx="9" cy="8" r="1.6" fill="currentColor"/><circle cx="13" cy="14" r="1.6" fill="currentColor"/><circle cx="20" cy="4" r="1.6" fill="currentColor"/></svg>
-        <svg v-if="t.icon === 'road'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19L20 5"/><circle cx="4" cy="19" r="1.8" fill="currentColor"/><circle cx="9.3" cy="14.3" r="1.8" fill="currentColor"/><circle cx="14.7" cy="9.7" r="1.8" fill="currentColor"/><circle cx="20" cy="5" r="1.8" fill="currentColor"/></svg>
-        <svg v-if="t.icon === 'arc'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V13a9 9 0 019-9h7"/><circle cx="4" cy="20" r="1.8" fill="currentColor"/><circle cx="6.6" cy="7.6" r="1.8" fill="currentColor"/><circle cx="20" cy="4" r="1.8" fill="currentColor"/></svg>
-        <svg v-if="t.icon === 'arrow'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-        <svg v-if="t.icon === 'square'" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
-        <svg v-if="t.icon === 'polygon'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 9l7-5 9 4-2 11-12 1z" fill="currentColor" fill-opacity="0.2"/></svg>
-        <svg v-if="t.icon === 'zone-rect'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="6" width="16" height="12" rx="1" fill="currentColor" fill-opacity="0.2"/></svg>
-        <svg v-if="t.icon === 'origin'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>
-        <svg v-if="t.icon === 'ruler'" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20L20 4"/><path d="M8 16L6 18M11 13L9 15M14 10L12 12M17 7L15 9"/></svg>
+      <span class="studio-version" :class="{ dirty: map.dirty }" :title="map.dirty ? 'Unsaved changes' : 'Saved version'">v{{ map.version }}{{ map.dirty ? ' •' : '' }}</span>
+      <i />
+      <button title="Undo (Ctrl+Z)" :disabled="historyIdx <= 0" @click="undo">
+        <svg viewBox="0 0 24 24"><path d="M9 5l-6 6 6 6M4 11h10q6 0 6 7"/></svg>Undo
       </button>
-
-      <label v-if="tool === 'zone' || tool === 'zone-rect'" class="ml-1 flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300" title="Type of the next zone">
-        <span class="inline-block h-3 w-3 rounded-sm" :style="{ background: zoneTypeMeta(nextZoneType).color }"></span>
-        <select v-model="nextZoneType" class="rounded border border-slate-200 dark:border-slate-700 px-1 py-0.5 text-xs">
-          <option v-for="t in ZONE_TYPES" :key="t.value" :value="t.value">{{ t.label }}</option>
-        </select>
-      </label>
-
-      <label v-if="tool === 'road' || (tool === 'arc' && !arcPoints)" class="ml-1 flex items-center whitespace-nowrap gap-1.5 text-xs text-slate-600 dark:text-slate-300" title="Nodes per meter of road (0.5 — a node every 2 m)">
-        Nodes
-        <input
-          type="number" min="0.01" max="20" step="1"
-          :value="nodesPerM"
-          @change="nodesPerM = Math.min(20, Math.max(0.01, Number($event.target.value) || 1)); $event.target.value = nodesPerM"
-          class="w-14 rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 font-mono text-[10px] focus:border-(--ui-primary) focus:outline-none"
-        />
-        <span class="text-[10px] text-slate-500 dark:text-slate-400">per m</span>
-      </label>
-      <label v-if="tool === 'road' || tool === 'arc'" class="ml-2 flex items-center gap-1.5 whitespace-nowrap text-xs text-slate-600 dark:text-slate-300" title="Turn radius — every turn of the road is rounded with it. Empty — sharp corners">
-        R
-        <input
-          type="number" min="0" max="1000" step="0.5" placeholder="free"
-          :value="turnRadius ?? ''"
-          @input="turnRadius = $event.target.value === '' ? null : Math.max(0, Number($event.target.value) || 0)"
-          class="w-14 rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 font-mono text-[10px] focus:border-(--ui-primary) focus:outline-none"
-        />
-        <span class="text-[10px] text-slate-500 dark:text-slate-400">m</span>
-      </label>
-      <label v-if="tool === 'road' || tool === 'arc'" class="ml-2 flex items-center gap-1.5 whitespace-nowrap text-xs text-slate-600 dark:text-slate-300" title="Nodes on every arc, both ends included. Empty — by nodes per meter">
-        Arc nodes
-        <input
-          type="number" min="3" max="100" step="1" placeholder="step"
-          :value="arcPoints ?? ''"
-          @change="arcPoints = $event.target.value === '' ? null : Math.min(100, Math.max(3, Math.round(Number($event.target.value)) || 3))"
-          class="w-12 rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 font-mono text-[10px] focus:border-(--ui-primary) focus:outline-none"
-        />
-      </label>
-
-      <div class="mx-2 h-6 w-px bg-slate-200 dark:bg-slate-700" />
-
-      <button class="tool-btn" @click="undo" :disabled="historyIdx <= 0" title="Undo (Ctrl+Z)">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 14l-4-4 4-4"/><path d="M5 10h9a5 5 0 010 10h-4"/></svg>
+      <button title="Redo (Ctrl+Y)" :disabled="historyIdx >= history.length-1" @click="redo">
+        <svg viewBox="0 0 24 24"><path d="M15 5l6 6-6 6M20 11H10q-6 0-6 7"/></svg>Redo
       </button>
-      <button class="tool-btn" @click="redo" :disabled="historyIdx >= history.length - 1" title="Redo (Ctrl+Y)">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 14l4-4-4-4"/><path d="M19 10h-9a5 5 0 000 10h4"/></svg>
+      <i />
+      <button title="Select points in a rectangle (M)" @click="startBoxSelect">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" stroke-dasharray="4 3"/></svg>Box select
       </button>
-      <button class="tool-btn text-red-600" @click="deleteSelected" title="Delete (Del)">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4a1 1 0 011-1h6a1 1 0 011 1v2M6 6v14a2 2 0 002 2h8a2 2 0 002-2V6"/></svg>
+      <NDropdown trigger="click" :options="editMenu" @select="onEditMenu"><button>Edit <small>▾</small></button></NDropdown>
+      <NDropdown trigger="click" :options="viewMenu" @select="onViewMenu"><button>Layers <small>▾</small></button></NDropdown>
+      <button title="Toggle SLAM background" aria-label="Toggle SLAM background" :aria-pressed="showBackground" @click="showBackground = !showBackground">
+        <svg viewBox="0 0 24 24"><path d="M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
       </button>
+      <div class="grow" />
+      <button title="Keyboard shortcuts (?)" @click="showHelp = true">?</button>
+      <NDropdown trigger="click" :options="fileMenu" @select="onFileMenu"><button>Import / Export <small>▾</small></button></NDropdown>
+      <i />
+      <button :aria-pressed="checking" @click="inspect"><svg viewBox="0 0 24 24"><path d="M3 12l6 6L21 5"/></svg>Validate</button>
+      <button class="studio-save" :disabled="saving" @click="saveToBackend">{{ saving ? 'Saving…' : 'Save' }}</button>
+    </header>
 
-      <div class="mx-2 h-6 w-px bg-slate-200 dark:bg-slate-700" />
-
-      <button class="tool-btn" @click="startBoxSelect" title="Box select (M) — draw a rectangle to select multiple nodes">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="1" stroke-dasharray="3 3"/><circle cx="8" cy="10" r="1.5" fill="currentColor"/><circle cx="14" cy="14" r="1.5" fill="currentColor"/></svg>
-      </button>
-
-      <!-- Align tools: работают когда выделено >= 2 нод -->
-      <button class="tool-btn" @click="alignSelected('x')" :disabled="selectedNodes.length < 2" title="Align vertically (same X — column)">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18"/><circle cx="12" cy="6" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="18" r="2" fill="currentColor"/></svg>
-      </button>
-      <button class="tool-btn" @click="alignSelected('y')" :disabled="selectedNodes.length < 2" title="Align horizontally (same Y — row)">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18"/><circle cx="6" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="18" cy="12" r="2" fill="currentColor"/></svg>
-      </button>
-
-      <div class="mx-2 h-6 w-px bg-slate-200 dark:bg-slate-700" />
-
-      <button class="tool-btn" :class="{ active: showGrid }" @click="showGrid = !showGrid" title="Toggle grid">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="1"/><path d="M9 3v18M15 3v18M3 9h18M3 15h18"/></svg>
-      </button>
-      <button class="tool-btn" :class="{ active: showLabels }" @click="showLabels = !showLabels" title="Toggle labels">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
-      </button>
-      <button class="tool-btn" @click="fitToMap" title="Fit to map">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/></svg>
-      </button>
-      <button
-        class="tool-btn"
-        :class="{ active: showBackground }"
-        @click="showBackground = !showBackground"
-        title="Toggle SLAM background"
-      >
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M21 15V5a2 2 0 00-2-2H5a2 2 0 00-2 2v14a2 2 0 002 2h10"/>
-          <circle cx="8.5" cy="8.5" r="1.5"/>
-          <path d="M21 15l-5-5-9 9"/>
-        </svg>
-      </button>
-      <button
-        class="tool-btn"
-        :class="{ active: snapToGrid }"
-        @click="snapToGrid = !snapToGrid"
-        title="Snap to grid — new points and dragging stick to the grid"
-      >
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M3 3v18h18M9 21V9M15 21V15M21 9H9M21 15H15"/>
-          <circle cx="9" cy="9" r="1.5" fill="currentColor"/>
-        </svg>
-      </button>
-      <button
-        class="tool-btn"
-        :class="{ active: sequentialIds }"
-        @click="sequentialIds = !sequentialIds"
-        title="Sequential IDs (n001, n002...) vs Random"
-      >
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-          <text x="12" y="16" text-anchor="middle" font-size="11" font-weight="700" font-family="system-ui, sans-serif" fill="currentColor" stroke="none">#01</text>
-        </svg>
-      </button>
-
-      <div class="mx-2 h-6 w-px bg-slate-200 dark:bg-slate-700" />
-
-      <label class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-        Fast <NSwitch v-model:value="fastCreate" size="small" />
-      </label>
-      <label class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-        Double Way <NSwitch v-model:value="doubleWay" size="small" />
-      </label>
-
-      <div class="mx-2 h-6 w-px bg-slate-200 dark:bg-slate-700" />
-
-      <div class="flex items-center gap-2 whitespace-nowrap text-xs text-slate-600 dark:text-slate-300" title="Grid step">
-        Grid
-        <input type="range" min="0.1" max="10" step="0.1" v-model.number="gridInterval" class="w-16 accent-(--ui-primary)" />
-        <input
-          type="number"
-          min="0.01" max="1000" step="0.1"
-          :value="gridInterval"
-          @input="gridInterval = Math.max(0.01, Number($event.target.value) || 0.01)"
-          class="w-14 rounded border border-slate-200 dark:border-slate-700 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:text-slate-200 focus:border-(--ui-primary) focus:outline-none"
-        />
-        <span class="text-[10px] text-slate-500 dark:text-slate-400">m</span>
-      </div>
-
-      <div class="flex-1" />
-
-      <button class="rounded border border-slate-200 dark:border-slate-700 px-3 py-1 text-xs hover:bg-slate-50 dark:hover:bg-slate-800" @click="showPreview = true">Preview JSON</button>
-      <span class="whitespace-nowrap font-mono text-[10px] text-slate-500 dark:text-slate-400" title="Map version in fms">v{{ map.version }}</span>
-      <span v-if="map.dirty" class="whitespace-nowrap text-xs text-amber-600 dark:text-amber-400">Unsaved changes</span>
-      <button class="rounded px-3 py-1 text-xs bg-(--ui-primary) text-(color:--ui-on-primary) hover:bg-(--ui-primary-hover)" @click="saveToBackend">Save</button>
-    </div>
-
-    <!-- Main split: left list | center graph | right form -->
-    <div class="flex flex-1 overflow-hidden">
-      <!-- LEFT SIDEBAR -->
-      <aside class="flex w-64 shrink-0 flex-col border-r border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+    <div class="studio-workspace">
+      <ToolRail :tool="tool" :browser="browserOpen" :collapsed="compactRail"
+        @choose="choose" @collapse="compactRail = !compactRail" @browse="browserOpen = !browserOpen" />
+      <aside v-if="browserOpen" class="studio-browser">
         <div class="border-b border-slate-100 dark:border-slate-800 p-3">
           <input
             v-model="search"
@@ -2151,7 +2259,9 @@ const zoneToolHint = computed(() => {
       </aside>
 
       <!-- CENTER GRAPH -->
-      <main ref="mainRef" class="relative flex-1 overflow-hidden bg-(--ui-canvas)" @mousemove="onGraphMouseMove">
+      <main ref="mainRef" class="relative min-w-0 flex-1 overflow-hidden bg-(--ui-canvas)" @mousemove="onGraphMouseMove"
+        @pointerdown.capture="startPan" @pointermove.capture="movePan" @wheel.capture="wheel" @auxclick.prevent>
+        <button class="studio-reopen" v-if="inspectorHidden" @click="inspectorHidden=false">Properties ‹</button>
         <v-network-graph
           ref="graph"
           :nodes="nodes"
@@ -2255,6 +2365,32 @@ const zoneToolHint = computed(() => {
                 />
               </g>
 
+              <g v-if="arrayPreview">
+                <line v-for="([a, b], i) in arrayPreview.pairs" :key="'row'+i"
+                  :x1="arrayPreview.points[a].u" :y1="arrayPreview.points[a].v"
+                  :x2="arrayPreview.points[b].u" :y2="arrayPreview.points[b].v"
+                  stroke="var(--ui-primary)" :stroke-width="1.5 / zoomLevel" />
+                <circle v-for="(p,i) in arrayPreview.points" :key="'point'+i" :cx="p.u" :cy="p.v"
+                  :r="4 / zoomLevel" fill="var(--ui-primary)" />
+              </g>
+              <line v-for="(p,i) in approachLines" :key="'access'+i"
+                :x1="selectedStation.u" :y1="selectedStation.v" :x2="p.x" :y2="p.y"
+                :stroke-width="2 / zoomLevel" stroke="#e9a23b" :stroke-dasharray="5 / zoomLevel" />
+              <g v-if="measurement" stroke="#e69a35" :stroke-width="2 / zoomLevel">
+                <line :x1="measurement.a.x" :y1="measurement.a.y" :x2="measurement.b.x" :y2="measurement.b.y"/>
+                <circle v-for="(p,i) in [measurement.a,measurement.b]" :key="i" :cx="p.x" :cy="p.y" :r="3 / zoomLevel" fill="var(--ui-surface)"/>
+                <text :x="(measurement.a.x+measurement.b.x)/2" :y="(measurement.a.y+measurement.b.y)/2 - 9/zoomLevel"
+                  text-anchor="middle" :font-size="13 / zoomLevel" stroke="var(--ui-surface)" fill="var(--ui-text)" paint-order="stroke">{{ measurement.length.toFixed(2) }} m</text>
+              </g>
+              <line v-if="pendingCalibrationStart && pointer" :x1="pendingCalibrationStart.u" :y1="pendingCalibrationStart.v"
+                :x2="pointer.x" :y2="pointer.y" stroke="#e69a35" :stroke-width="2 / zoomLevel"/>
+              <polyline v-if="cornerPreview" :points="cornerPreview" fill="none" stroke="#e69a35" :stroke-width="3 / zoomLevel"/>
+              <g v-if="pathPreview && tool==='road'" stroke="var(--ui-primary)" opacity=".55" :stroke-width="1/zoomLevel" :stroke-dasharray="4/zoomLevel">
+                <line :x1="pathPreview.start.x" :x2="pathPreview.start.x" y1="0" :y2="map.height"/>
+                <line :y1="pathPreview.start.y" :y2="pathPreview.start.y" x1="0" :x2="map.width"/>
+              </g>
+              <circle v-for="(p,i) of junctions" :key="'cross'+i" :cx="p.x" :cy="p.y" :r="8/zoomLevel"
+                stroke="#e69a35" fill="none" :stroke-width="2/zoomLevel"/>
               <!-- Черновик дороги: участок до курсора и будущие вершины -->
               <g v-if="pathPreview">
                 <polyline
@@ -2352,14 +2488,6 @@ const zoneToolHint = computed(() => {
           </template>
         </v-network-graph>
 
-        <!-- Tool hint -->
-        <div class="pointer-events-none absolute bottom-2 right-3 rounded bg-white dark:bg-slate-900 px-2 py-1 text-[10px] text-slate-500 dark:text-slate-400 shadow">
-          Tool: <span class="font-semibold">{{ TOOLS.find(t => t.key === tool)?.label }}</span>
-          <span v-if="pendingEdgeStart" class="ml-2 text-brand-800 dark:text-brand-400">— from {{ pendingEdgeStart }}</span>
-          <span v-if="zoneToolHint" class="ml-2 text-brand-800 dark:text-brand-400">— {{ zoneToolHint }}</span>
-          <span v-if="pathToolHint" class="ml-2 text-brand-800 dark:text-brand-400">— {{ pathToolHint }}</span>
-        </div>
-
         <!-- Метровая линейка X (сверху) -->
         <div class="pointer-events-none absolute left-0 top-0 h-5 w-full border-b border-slate-200 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 backdrop-blur-sm">
           <div
@@ -2403,14 +2531,6 @@ const zoneToolHint = computed(() => {
             (0, 0)
           </div>
         </div>
-        <!-- Origin вне viewBox: маленькая стрелка в углу канваса, куда он ушёл -->
-        <div
-          v-else
-          class="pointer-events-none absolute left-10 top-8 z-10 rounded bg-red-600/90 px-2 py-1 text-[10px] font-mono text-white shadow"
-        >
-          Origin (0, 0) is outside the current view
-        </div>
-
         <!-- Zoom controls -->
         <div class="absolute right-3 top-3 flex flex-col overflow-hidden rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm">
           <button class="zoom-btn" @click="zoomIn" title="Zoom in">
@@ -2428,23 +2548,134 @@ const zoneToolHint = computed(() => {
         </div>
       </main>
 
-      <!-- RIGHT SIDEBAR — Edit form -->
-      <aside class="flex w-80 shrink-0 flex-col border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-        <div class="min-h-0 flex-1 overflow-y-auto p-4">
+      <aside v-if="inspectionVisible" class="studio-inspector">
+        <div class="studio-inspector-bar">
+          <span>{{ checking ? 'Validation' : 'Properties' }}</span>
+          <button title="Hide panel" @click="checking = false; inspectorHidden = true">×</button>
+        </div>
+        <div class="studio-content" :key="checking ? 'checks' : tool">
+          <NetworkCheck v-if="checking" :map="map" :issues="issues" @locate="locate"/>
+          <template v-else>
+            <div v-if="['road','arc','edge','batch-lines','array'].includes(tool)" class="studio-form">
+              <template v-if="tool === 'array'">
+                <h3>Point array</h3>
+                <div class="studio-pair">
+                  <label>Rows<input type="number" min="1" max="50" v-model.number="arrayOptions.rows"></label>
+                  <label>Columns<input type="number" min="1" max="50" v-model.number="arrayOptions.columns"></label>
+                  <label>Step X (m)<input type="number" min="0.05" step="0.25" v-model.number="arrayOptions.dx"></label>
+                  <label>Step Y (m)<input type="number" min="0.05" step="0.25" v-model.number="arrayOptions.dy"></label>
+                </div>
+                <label>Connect points<select v-model="arrayOptions.links"><option value="none">None</option><option value="rows">Along rows</option><option value="columns">Along columns</option><option value="grid">Grid</option></select></label>
+              </template>
+              <template v-else>
+                <h3>Draw road</h3>
+                <div class="studio-pair">
+                  <button v-for="mode of ['road','arc','edge','batch-lines']" :key="mode"
+                    :aria-pressed="tool===mode" @click="choose(mode)">{{ {road:'Straight',arc:'Arc',edge:'Connect','batch-lines':'Polyline'}[mode] }}</button>
+                </div>
+              </template>
+              <template v-if="tool !== 'array' || arrayOptions.links !== 'none'">
+                <label>Direction<select v-model="doubleWay"><option :value="false">One-way →</option><option :value="true">Two-way ↔</option></select></label>
+                <label>Max speed (m/s)<NInputNumber v-model:value="roadSpeed" size="small" :min="0.01" :step="0.1" :clearable="false" @blur="roadSpeed ||= 1" /></label>
+              </template>
+              <template v-if="isPathTool(tool)">
+                <label>Point spacing (m)<NInputNumber v-model:value="roadSpacing" size="small" :min="0.05" :max="100" :step="0.25" /></label>
+                <label class="studio-check"><input type="checkbox" v-model="joinCrossings">Connect crossings</label>
+                <label v-if="tool==='road'" class="studio-check"><input type="checkbox" v-model="autoRound">Round corners</label>
+                <template v-if="tool==='arc' || autoRound">
+                  <label>Turn radius (m)<NInputNumber v-model:value="turnRadius" size="small" :min="0.05" :step="0.25" placeholder="Free arc" :clearable="tool==='arc'" /></label>
+                  <input aria-label="Adjust radius" type="range" min="0.05" :max="Math.max(10,turnRadius || 0)" step="0.05" v-model.number="turnRadius">
+                  <details><summary>Advanced</summary>
+                    <label>Points per turn<NInputNumber size="small" v-model:value="arcPoints" :min="3" :max="100" :precision="0" clearable placeholder="Automatic"/></label>
+                  </details>
+                </template>
+                <div v-if="pathPreview" class="studio-readout">
+                  <span>{{ pathPreview.lengthM.toFixed(2) }} m</span>
+                  <span v-if="pathPreview.angle != null">{{ pathPreview.angle.toFixed(1) }}°</span>
+                  <span v-if="pathPreview.radiusM">R {{ pathPreview.radiusM.toFixed(2) }} m</span>
+                </div>
+                <button v-if="pathDraft" @click="pathDraft = null">Finish road ↵</button>
+              </template>
+            </div>
+            <div v-if="tool === 'measure'" class="studio-form">
+              <h3>Measure</h3>
+              <p>Click a start and end point. This does not change the map.</p>
+              <div v-if="measurement" class="studio-readout">{{ measurement.length.toFixed(3) }} m · {{ measurement.angle.toFixed(1) }}°</div>
+              <button @click="ruler = []">Clear measurement</button>
+            </div>
+            <div v-if="['background','calibrate','set-origin'].includes(tool)" class="studio-form">
+              <h3>Background</h3>
+              <p>{{ map.width }} × {{ map.height }} px · {{ map.meta.resolution.toFixed(5) }} m/px</p>
+              <p>Origin {{ map.meta.origin.slice(0,2).map(n=>n.toFixed(3)).join(', ') }} m</p>
+              <label class="studio-check"><input type="checkbox" v-model="showBackground">Show SLAM background</label>
+              <button :aria-pressed="tool==='calibrate'" @click="choose('calibrate')">Calibrate distance</button>
+              <button :aria-pressed="tool==='set-origin'" @click="choose('set-origin')">Set origin</button>
+              <button @click="resetOriginBottomLeft">Reset to lower left</button>
+            </div>
+            <div v-if="tool==='zone' || tool==='zone-rect'" class="studio-form">
+              <h3>Draw zone</h3>
+              <div class="studio-pair">
+                <button :aria-pressed="tool==='zone'" @click="choose('zone')">Polygon</button>
+                <button :aria-pressed="tool==='zone-rect'" @click="choose('zone-rect')">Rectangle</button>
+              </div>
+              <label>Type<select v-model="nextZoneType"><option v-for="z in ZONE_TYPES" :key="z.value" :value="z.value">{{ z.label }}</option></select></label>
+              <p>{{ zoneTypeMeta(nextZoneType).hint }}</p>
+              <button v-if="zoneDraft?.points.length >= 3" @click="finishZoneDraft">Finish zone ↵</button>
+            </div>
+            <div v-if="tool==='station'" class="studio-form">
+              <h3>Place station</h3>
+              <button v-for="k in STATION_KINDS" :key="k.value" :aria-pressed="nextStationKind===k.value" @click="nextStationKind=k.value">{{ k.label }}</button>
+            </div>
+            <div v-if="['node','batch-points'].includes(tool)" class="studio-form">
+              <h3>Place point</h3>
+              <label class="studio-check"><input type="checkbox" v-model="sequentialIds">Sequential IDs</label>
+              <label v-if="tool==='node'" class="studio-check"><input type="checkbox" v-model="fastCreate">Connect to previous point</label>
+            </div>
+            <div v-if="selectedNodes.length > 1" class="studio-form">
+              <h3>{{ selectedNodes.length }} points</h3>
+              <div class="studio-pair">
+                <button @click="transform('alignY')">Align row</button>
+                <button @click="transform('alignX')">Align column</button>
+                <button @click="transform('spreadX')">Distribute X</button>
+                <button @click="transform('spreadY')">Distribute Y</button>
+                <input type="number" aria-label="Rotation in degrees" v-model.number="rotation">
+                <button :disabled="!Number.isFinite(rotation)" @click="transform('rotate')">Rotate °</button>
+                <button @click="copySelected">Copy</button>
+                <button @click="pasteClipboard">Paste</button>
+              </div>
+              <button @click="deleteSelected">Delete selection</button>
+            </div>
+            <div v-if="chosenEdges.length && tool==='select'" class="studio-form">
+              <h3>{{ chosenEdges.length }} directed {{ chosenEdges.length===1 ? 'edge' : 'edges' }}</h3>
+              <div class="studio-pair" v-if="selectedEdge">
+                <button @click="selectedEdges=sectionIds(map, selectedEdge)">Select section</button>
+                <button @click="splitSelected">Split in half</button>
+              </div>
+              <div v-if="chosenEdges.length>1" class="flex items-center gap-1">
+                <span class="mr-auto text-xs">Filter by direction</span>
+                <button v-for="arrow in ['←','↑','↓','→']" :key="arrow" @click="filterDirection(arrow)">{{ arrow }}</button>
+              </div>
+              <label v-if="chosenEdges.length>1">Max speed (m/s)<PropertyInput type="number" min="0.01" step="0.1" :value="commonSpeed" placeholder="Mixed" @commit="setGroupSpeed(+$event)"/></label>
+              <div class="studio-pair">
+                <button @click="directions('both')">Two-way</button>
+                <button @click="directions('one')">One-way</button>
+              </div>
+              <button @click="directions('reverse')">Reverse direction</button>
+              <button v-if="selectedEdges.length>1" @click="deleteSelected">Delete selected edges</button>
+            </div>
           <ZonePanel
             v-if="selectedZone"
             :zone="selectedZone"
             :map="map"
             @update="updateZoneWithHistory"
             @delete="deleteSelected"
-            @save="saveToBackend"
           />
           <div v-else-if="selectedWaypoint">
             <h3 class="mb-3 text-base font-semibold">Edit Node</h3>
             <div class="flex flex-col gap-3">
               <label class="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">
                 Node Id
-                <NInput :value="selectedWaypoint.id" @update:value="renameWaypoint" size="small" />
+                <PropertyInput class="studio-id" :value="selectedWaypoint.id" @commit="renameWaypoint"/>
               </label>
               <label class="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">
                 Node Name
@@ -2460,14 +2691,9 @@ const zoneToolHint = computed(() => {
                   :autosize="{ minRows: 2, maxRows: 4 }"
                 />
               </label>
-              <div class="grid grid-cols-2 gap-2">
-                <label class="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">
-                  Node X (m)
-                  <div class="font-mono text-sm text-slate-700 dark:text-slate-200">{{ selectedWorld.x.toFixed(3) }}</div>
-                </label>
-                <label class="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">
-                  Node Y (m)
-                  <div class="font-mono text-sm text-slate-700 dark:text-slate-200">{{ selectedWorld.y.toFixed(3) }}</div>
+              <div class="studio-pair">
+                <label v-for="axis in ['x', 'y']" :key="axis">{{ axis.toUpperCase() }} (m)
+                  <PropertyInput type="number" step="0.01" :value="selectedWorld[axis].toFixed(3)" @commit="setPosition(axis, $event)"/>
                 </label>
               </div>
               <label class="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">
@@ -2494,6 +2720,8 @@ const zoneToolHint = computed(() => {
                   <span v-if="!connectedNodes.length" class="text-[10px] text-(color:--ui-muted)">Nodes…</span>
                 </div>
               </div>
+              <button v-if="connectedNodes.length===2 && !cornerInfo" class="studio-control" @click="mergeSelected">Merge straight sections</button>
+              <details><summary>Advanced · VDA 5050</summary>
               <div class="rounded border border-slate-200 dark:border-slate-700 p-2">
                 <div class="grid grid-cols-2 gap-2">
                   <label class="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400" title="Orientation the robot must reach on this node. Empty — any.">
@@ -2536,10 +2764,12 @@ const zoneToolHint = computed(() => {
                   </label>
                 </div>
               </div>
+              </details>
               <div v-if="cornerInfo" class="rounded border border-slate-200 dark:border-slate-700 p-2">
                 <div class="mb-1 text-xs text-slate-600 dark:text-slate-300" title="Replace the corner with an arc of nodes the robot drives along">
-                  Round corner
+                  {{ selectedTurn ? 'Adjust turn radius' : 'Round corner' }}
                 </div>
+                <input aria-label="Corner radius" type="range" min="0.01" :max="cornerInfo.maxR" step="0.01" v-model.number="filletRadius">
                 <div class="flex items-center gap-2">
                   <NInputNumber
                     v-model:value="filletRadius" size="small" :min="0.05" :step="0.25"
@@ -2547,15 +2777,15 @@ const zoneToolHint = computed(() => {
                   >
                     <template #suffix>m</template>
                   </NInputNumber>
-                  <NButton size="small" type="primary" :disabled="!filletRadius" @click="roundSelectedCorner">Round</NButton>
+                  <NButton size="small" type="primary" :disabled="!filletRadius" @click="roundSelectedCorner">{{ selectedTurn ? 'Apply' : 'Round' }}</NButton>
                 </div>
                 <div class="mt-1 text-[10px] text-(color:--ui-muted)">
-                  Turn {{ cornerInfo.deg }}° · max radius {{ cornerInfo.maxR.toFixed(2) }} m · {{ arcPoints ? `${arcPoints} nodes on the arc` : `${nodesPerM} nodes per m` }}
+                  <span v-if="selectedTurn">{{ selectedTurn.ids.length }} points · radius below {{ cornerInfo.maxR.toFixed(3) }} m</span>
+                  <span v-else>Turn {{ cornerInfo.deg }}° · max radius {{ cornerInfo.maxR.toFixed(2) }} m</span>
                 </div>
               </div>
               <ActionListEditor scope="node" :actions="selectedWaypoint.actions || []" @update:actions="updateWaypointActions" />
               <div class="mt-2 flex gap-2">
-                <button class="flex-1 rounded py-2 text-sm bg-(--ui-primary) text-(color:--ui-on-primary) hover:bg-(--ui-primary-hover)" @click="saveToBackend">Save</button>
                 <button class="rounded border border-red-300 dark:border-red-800 px-3 py-2 text-sm text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40" @click="deleteSelected">Delete</button>
               </div>
             </div>
@@ -2587,18 +2817,21 @@ const zoneToolHint = computed(() => {
                   >{{ k.label }}</button>
                 </div>
               </div>
-              <div class="grid grid-cols-2 gap-2">
-                <div class="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">
-                  X (m)
-                  <div class="font-mono text-sm text-slate-700 dark:text-slate-200">{{ selectedWorld.x.toFixed(3) }}</div>
-                </div>
-                <div class="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">
-                  Y (m)
-                  <div class="font-mono text-sm text-slate-700 dark:text-slate-200">{{ selectedWorld.y.toFixed(3) }}</div>
-                </div>
+              <div class="studio-pair">
+                <label v-for="axis in ['x', 'y']" :key="axis">{{ axis.toUpperCase() }} (m)
+                  <PropertyInput type="number" step="0.01" :value="selectedWorld[axis].toFixed(3)" @commit="setPosition(axis, $event)"/>
+                </label>
+              </div>
+              <div class="studio-form">
+                <label>Description<NInput :value="selectedStation.description || ''" size="small" @update:value="v => updateStationField('description',v)"/></label>
+                <h3>Approach points</h3>
+                <button v-for="id in selectedStation.interactionNodeIds" :key="id" :title="'Remove ' + id"
+                  @click="updateStationField('interactionNodeIds', selectedStation.interactionNodeIds.filter(p => p !== id))">{{ id }} ×</button>
+                <button :aria-pressed="!!pickingStation" @click="pickingStation = pickingStation ? null : selectedStation.id">
+                  {{ pickingStation ? 'Cancel selection' : 'Pick on map' }}
+                </button>
               </div>
               <div class="mt-2 flex gap-2">
-                <button class="flex-1 rounded py-2 text-sm bg-(--ui-primary) text-(color:--ui-on-primary) hover:bg-(--ui-primary-hover)" @click="saveToBackend">Save</button>
                 <button class="rounded border border-red-300 dark:border-red-800 px-3 py-2 text-sm text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40" @click="deleteSelected">Delete</button>
               </div>
             </div>
@@ -2610,17 +2843,20 @@ const zoneToolHint = computed(() => {
             :length-meters="selectedEdgeLength"
             @update="updateEdge"
             @delete="deleteSelected"
-            @save="saveToBackend"
           />
-
-          <div v-else class="text-center text-xs text-(color:--ui-muted) py-8">
-            <div class="mb-2 text-3xl">◯</div>
-            Select a node, station, edge or zone to edit
-          </div>
+          </template>
         </div>
       </aside>
     </div>
-
+    <footer class="studio-bottom">
+      <span class="studio-hint" :title="hint">{{ hint }}</span>
+      <span class="studio-coords">{{ cursorWorld ? 'X ' + cursorWorld.x.toFixed(2) + '   Y ' + cursorWorld.y.toFixed(2) + ' m' : 'X —   Y —' }}</span>
+      <span>{{ Math.round(zoomLevel*100) }}%</span>
+      <label><input type="checkbox" v-model="snapToGrid">Snap</label>
+      <label>Grid <PropertyInput type="number" min="0.01" max="1000" step="0.1" :value="gridInterval"
+        @commit="gridInterval=Math.max(0.01,Math.min(1000,+$event || 1))"/> m</label>
+      <button @click="inspect" :class="{ dirty: errorCount }">{{ errorCount }} errors · {{ issues.length-errorCount }} warnings</button>
+    </footer>
     <NModal
       v-model:show="showConflict"
       preset="dialog"
@@ -2701,31 +2937,8 @@ const zoneToolHint = computed(() => {
   </div>
 </template>
 
+<style src="../components/editor/studio.css"></style>
 <style scoped>
-.editor-root {
-  height: calc(100vh - 56px);
-}
-.tool-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 4px;
-  color: var(--ui-muted);
-  transition: background 0.15s;
-}
-.tool-btn:not(.active):hover:not(:disabled) {
-  background: var(--ui-raised);
-}
-.tool-btn.active {
-  background: var(--ui-primary);
-  color: var(--ui-on-primary);
-}
-.tool-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
 .zoom-btn {
   display: inline-flex;
   align-items: center;

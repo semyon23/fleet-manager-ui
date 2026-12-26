@@ -258,7 +258,7 @@ export function filletCorner(a, p, b, r) {
   const lenA = Math.hypot(a.x - p.x, a.y - p.y)
   const lenB = Math.hypot(b.x - p.x, b.y - p.y)
   const maxR = Math.min(lenA, lenB) * half
-  if (!(r > 0) || t >= Math.min(lenA, lenB)) return { error: 'too-big', maxR }
+  if (!(r > 0) || r > maxR + 1e-9) return { error: 'too-big', maxR }
   const t1 = { x: p.x + u1.x * t, y: p.y + u1.y * t }
   const t2 = { x: p.x + u2.x * t, y: p.y + u2.y * t }
   const bis = unitVector({ x: 0, y: 0 }, { x: u1.x + u2.x, y: u1.y + u2.y })

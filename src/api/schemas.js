@@ -60,9 +60,9 @@ export const MapAction = z.object({
   actionParameters: z.array(z.object({
     key: z.string(),
     value: z.any(),
-  })).optional().default([]),
+  }).passthrough()).optional(),
   retriable: z.boolean().optional(),
-})
+}).passthrough()
 // Action в ACTION-зоне — без actionId (его генерирует робот)
 export const ZoneAction = MapAction.omit({ actionId: true })
 
@@ -70,13 +70,13 @@ export const Waypoint = z.object({
   id: z.string(),
   u: z.number(),
   v: z.number(),
-  name: z.string().optional().default(''),
-  description: z.string().optional().default(''),
-  mapId: z.string().optional().default(''),
-  actions: z.array(MapAction).optional().default([]),
+  name: z.string().optional(),
+  description: z.string().optional(),
+  mapId: z.string().optional(),
+  actions: z.array(MapAction).optional(),
   // Мировые радианы; нет поля — ориентация любая
   theta: z.number().optional(),
-  allowedDeviationXY: z.object({ a: z.number(), b: z.number(), theta: z.number() }).optional(),
+  allowedDeviationXY: z.object({ a: z.number(), b: z.number(), theta: z.number() }).passthrough().optional(),
   allowedDeviationTheta: z.number().optional(),
 }).passthrough()
 export const Corridor = z.object({
@@ -85,7 +85,7 @@ export const Corridor = z.object({
   corridorReferencePoint: z.enum(['KINEMATIC_CENTER', 'CONTOUR']).optional(),
   releaseRequired: z.boolean().optional(),
   releaseLossBehavior: z.enum(['STOP', 'RETURN']).optional(),
-})
+}).passthrough()
 export const Edge = z.object({
   id: z.string(),
   from: z.string(),
@@ -100,7 +100,7 @@ export const Edge = z.object({
   reachOrientationBeforeEntering: z.boolean().optional(),
   maximumRotationSpeed: z.number().nonnegative().optional(),
   corridor: Corridor.optional(),
-  actions: z.array(MapAction).optional().default([]),
+  actions: z.array(MapAction).optional(),
 }).passthrough()
 // Зона карты (VDA 5050 v3, 6.4). Вершины в пикселях карты, углы — мировые радианы.
 // Поля типа (maximumSpeed, direction, ...) — см. lib/vda5050.js ZONE_TYPES.
@@ -110,8 +110,8 @@ export const Zone = z.object({
     'BLOCKED', 'LINE_GUIDED', 'RELEASE', 'COORDINATED_REPLANNING', 'SPEED_LIMIT',
     'ACTION', 'PRIORITY', 'PENALTY', 'DIRECTED', 'BIDIRECTED',
   ]),
-  name: z.string().optional().default(''),
-  vertices: z.array(z.object({ u: z.number(), v: z.number() })).min(3),
+  name: z.string().optional(),
+  vertices: z.array(z.object({ u: z.number(), v: z.number() }).passthrough()).min(3),
   maximumSpeed: z.number().optional(),
   entryActions: z.array(ZoneAction).optional(),
   duringActions: z.array(ZoneAction).optional(),
@@ -127,9 +127,9 @@ export const Station = z.object({
   id: z.string(),
   u: z.number(),
   v: z.number(),
-  name: z.string().optional().default(''),
+  name: z.string().optional(),
   kind: z.enum(['charge', 'loading', 'parking', 'custom']),
-  description: z.string().optional().default(''),
+  description: z.string().optional(),
   interactionNodeIds: z.array(z.string()).default([]),
 }).passthrough()
 export const MapEntity = z.object({

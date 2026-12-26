@@ -13,7 +13,7 @@ const props = defineProps({
   zone: { type: Object, required: true },
   map: { type: Object, required: true },
 })
-const emit = defineEmits(['update', 'delete', 'save'])
+const emit = defineEmits(['update', 'delete'])
 
 const meta = computed(() => zoneTypeMeta(props.zone.type))
 
@@ -53,7 +53,7 @@ function setVertex(idx, axis, value) {
   if (value === null || !Number.isFinite(value)) return
   const w = { ...verticesWorld.value[idx], [axis]: value }
   const { u, v } = worldToPixel(props.map.meta, w.x, w.y, props.map.height)
-  update({ vertices: props.zone.vertices.map((p, i) => (i === idx ? { u, v } : p)) })
+  update({ vertices: props.zone.vertices.map((p, i) => (i === idx ? { ...p, u, v } : p)) })
 }
 
 function removeVertex(idx) {
@@ -217,7 +217,6 @@ function setDirectionDeg(deg) {
       </div>
 
       <div class="mt-2 flex gap-2">
-        <button class="flex-1 rounded py-2 text-sm bg-(--ui-primary) text-(color:--ui-on-primary) hover:bg-(--ui-primary-hover)" @click="emit('save')">Save</button>
         <button class="rounded border border-red-300 dark:border-red-800 px-3 py-2 text-sm text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40" @click="emit('delete')">Delete</button>
       </div>
     </div>

@@ -1,27 +1,17 @@
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, watch, onBeforeUnmount } from 'vue'
 import { pixelToWorld, worldToPixel } from '../lib/nav2meta'
 
 const TICK_STEPS = [0.1, 0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 250, 500]
 
-/**
- * Метровые линейки (X сверху, Y слева) для канваса v-network-graph.
- * Опрашивает viewBox каждые pollMs — библиотека не эмитит pan-события.
- *
- * @param {Ref<any>} graphRef — ref на v-network-graph instance
- * @param {Ref<object>} mapRef — { width, height, meta } из store
- * @param {object} [options]
- * @param {number} [options.pollMs=200] — период опроса viewBox
- * @param {number} [options.targetTickPx=90] — желаемое расстояние между тиками
- */
+// Update the rulers at most once per frame and only when the camera or calibration changes.
 export function useAxisTicks(graphRef, mapRef, options = {}) {
-  const pollMs = options.pollMs ?? 200
   const targetPx = options.targetTickPx ?? 90
 
   const xTicks = ref([])
   const yTicks = ref([])
   // Экранная позиция мировой точки (0,0). visible=false если origin за viewBox.
   const originScreen = ref({ px: 0, py: 0, visible: false })
-  let timer = null
+  let frame = 0
 
   function pickTickStep(metersPerPx) {
     const desired = metersPerPx * targetPx
@@ -84,17 +74,14 @@ export function useAxisTicks(graphRef, mapRef, options = {}) {
       originLayout.v >= vb.top && originLayout.v <= vb.bottom
     originScreen.value = { px: Math.round(originPx), py: Math.round(originPy), visible }
   }
-  function start() {
-    if (timer) return
-    compute()
-    timer = setInterval(compute, pollMs)
+  function refresh() {
+    if (frame) return
+    frame = requestAnimationFrame(() => {
+      frame = 0
+      compute()
+    })
   }
-  function stop() {
-    if (timer) { clearInterval(timer); timer = null }
-  }
-
-  onMounted(start)
-  onBeforeUnmount(stop)
-
-  return { xTicks, yTicks, originScreen, compute, start, stop }
+  watch([graphRef, () => mapRef.value?.meta], refresh, { flush: 'post' })
+  onBeforeUnmount(() => cancelAnimationFrame(frame))
+  return { xTicks, yTicks, originScreen, refresh }
 }

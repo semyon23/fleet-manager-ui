@@ -3,7 +3,7 @@ import {
   sampleSegment, arcThrough3, arcTangent, arcEndDirection, sampleArc, arcLength,
   filletCorner, snapDirection, snapToRay, arcFixedRadius, arcPoint, clampArcSweep,
 } from '../../src/lib/geometry'
-import { cornerAt, roundCorner } from '../../src/lib/roadEdit'
+import { connectRoadCrossings, cornerAt, distanceToFirstCrossing, nearestRoadPoint, roundCorner } from '../../src/lib/roadEdit'
 
 const dist = (p, q) => Math.hypot(p.x - q.x, p.y - q.y)
 const close = (p, q, eps = 1e-6) => expect(dist(p, q)).toBeLessThan(eps)
@@ -100,6 +100,12 @@ describe('roads: fillet', () => {
     expect(f.maxR).toBeCloseTo(2)
   })
 
+  it('accepts a radius that exactly consumes the shorter straight leg', () => {
+    const f = filletCorner({ x: 0, y: 2 }, { x: 0, y: 0 }, { x: 10, y: 0 }, 2)
+    close(f.t1, { x: 0, y: 2 })
+    close(f.t2, { x: 2, y: 0 })
+  })
+
   it('straight line has no corner', () => {
     expect(filletCorner({ x: -1, y: 0 }, { x: 0, y: 0 }, { x: 1, y: 0 }, 1).error).toBe('straight')
   })
@@ -126,19 +132,24 @@ function lRoad({ doubleWay = false } = {}) {
 const idGen = () => { let k = 0; return (n) => Array.from({ length: n }, () => 'x' + ++k) }
 const at = (m, id) => m.waypoints.find((w) => w.id === id)
 
-// Путь по рёбрам from → to (только прямые рёбра), или null
+// Путь по направленным рёбрам from → to, или null. На перекрёстке проверяем все ветки.
 function walk(m, from, to) {
   const out = new Map()
   for (const e of m.edges) out.set(e.from, [...(out.get(e.from) || []), e.to])
-  const path = [from]
-  const seen = new Set([from])
-  let cur = from
-  while (cur !== to) {
-    const next = (out.get(cur) || []).find((x) => !seen.has(x))
-    if (!next) return null
-    seen.add(next); path.push(next); cur = next
+  const previous = new Map([[from, null]])
+  const queue = [from]
+  for (let i = 0; i < queue.length && !previous.has(to); i++) {
+    const node = queue[i]
+    for (const next of out.get(node) || []) {
+      if (previous.has(next)) continue
+      previous.set(next, node)
+      queue.push(next)
+    }
   }
-  return path
+  if (!previous.has(to)) return null
+  const path = []
+  for (let node = to; node !== null; node = previous.get(node)) path.push(node)
+  return path.reverse()
 }
 
 describe('roads: round corner on a road with dense nodes', () => {
@@ -211,6 +222,84 @@ describe('roads: round corner on a road with dense nodes', () => {
     const m = lRoad()
     m.waypoints = m.waypoints.map((w) => (w.id === 'a2' ? { ...w, actions: [{ actionType: 'pick' }] } : w))
     expect(cornerAt(m, 'c').maxRPx).toBeCloseTo(40)
+  })
+
+  it('does not extend a reverse lane through a one-way exit', () => {
+    const m = lRoad()
+    const a = m.edges.find(e => e.from === 'a1' && e.to === 'c')
+    m.edges.push({ ...a, id: 'reverse', from: 'c', to: 'a1', maxSpeed: 0.3 })
+    const rounded = roundCorner(m, 'c', 20, 20, idGen(), 7)
+    expect(walk(rounded, 'a10', 'b10')).not.toBeNull()
+    expect(walk(rounded, 'b10', 'a10')).toBeNull()
+    const back = walk(rounded, 'c', 'a1')
+    expect(back).not.toBeNull()
+    for (let i = 1; i < back.length; i++) {
+      expect(rounded.edges.find(e => e.from === back[i - 1] && e.to === back[i]).maxSpeed).toBe(0.3)
+    }
+  })
+
+  it('caps radius before an intersection and keeps the branch and junction in place', () => {
+    const m = lRoad()
+    m.waypoints.push({ id: 'branch', u: 170, v: 240 })
+    const branch = { id: 'branch_a2', from: 'branch', to: 'a2' }
+    m.edges.push(branch)
+    expect(cornerAt(m, 'c').maxRPx).toBeCloseTo(40)
+    const rounded = roundCorner(m, 'c', 40, 20, idGen())
+    expect(rounded.edges).toContain(branch)
+    expect(at(rounded, 'a2')).toEqual(at(m, 'a2'))
+    expect(walk(rounded, 'branch', 'b10')).not.toBeNull()
+  })
+})
+
+describe('roads: intersections', () => {
+  const waypoint = (id, u, v) => ({ id, u, v })
+  const edge = (from, to, fields = {}) => ({ id: from + '_' + to, from, to, ...fields })
+  const horizontal = [waypoint('west', 0, 10), waypoint('east', 30, 10)]
+
+  it('creates one shared node and keeps each direction, speed, cost and action', () => {
+    const waypoints = [...horizontal, waypoint('north', 10, 0), waypoint('south', 10, 20)]
+    const actions = [{ actionId: 'signal' }]
+    const directed = edge('west', 'east', { cost: 3, maxSpeed: .7, actions })
+    const forward = edge('north', 'south'), backward = edge('south', 'north')
+    const result = connectRoadCrossings({ waypoints, edges: [directed, forward, backward] }, [forward, backward], idGen())
+    const junction = result.waypoints.find(w => w.id === 'x1')
+    expect(junction).toMatchObject({ u: 10, v: 10 })
+    expect(result.edges.map(e => e.from + '→' + e.to).sort()).toEqual([
+      'north→x1', 'south→x1', 'west→x1', 'x1→east', 'x1→north', 'x1→south',
+    ])
+    expect(result.edges.find(e => e.from === 'west')).toMatchObject({ cost: 3, maxSpeed: .7, actions })
+    const exit = result.edges.find(e => e.to === 'east')
+    expect(exit).toMatchObject({ cost: 0, maxSpeed: .7 })
+    expect(exit.actions).toBeUndefined()
+  })
+
+  it('reuses an existing node when a new sampled road crosses at that point', () => {
+    const waypoints = [...horizontal, waypoint('hub', 10, 10), waypoint('north', 10, 0), waypoint('sample', 10, 10), waypoint('south', 10, 20)]
+    const added = [edge('north', 'sample'), edge('sample', 'south')]
+    const result = connectRoadCrossings({
+      waypoints, edges: [edge('west', 'hub'), edge('hub', 'east'), ...added],
+    }, added, idGen())
+    expect(result.replacements.get('sample')).toBe('hub')
+    expect(result.waypoints.filter(w => w.u === 10 && w.v === 10).map(w => w.id)).toEqual(['hub'])
+    expect(walk(result, 'north', 'south')).toEqual(['north', 'hub', 'south'])
+  })
+
+  it('splits an existing road when a branch starts inside its edge', () => {
+    const waypoints = [...horizontal, waypoint('branch', 12, 10), waypoint('south', 12, 30)]
+    const added = edge('branch', 'south')
+    const map = { waypoints, edges: [edge('west', 'east'), added] }
+    expect(nearestRoadPoint(map, { x: 4, y: 11 }, 2)).toMatchObject({ x: 4, y: 10 })
+    expect(distanceToFirstCrossing(map, { x: 4, y: 0 }, { x: 4, y: 30 })).toBeCloseTo(10)
+    const result = connectRoadCrossings(map, [added], idGen())
+    expect(result.waypoints).toEqual(waypoints)
+    expect(result.edges).toEqual(expect.arrayContaining([edge('west', 'branch'), edge('branch', 'east'), added]))
+  })
+
+  it('leaves existing crossings elsewhere on the map untouched', () => {
+    const waypoints = [...horizontal, waypoint('north', 10, 0), waypoint('south', 10, 20), waypoint('a', 50, 0), waypoint('b', 50, 30)]
+    const added = edge('a', 'b')
+    const map = { waypoints, edges: [edge('west', 'east'), edge('north', 'south'), added] }
+    expect(connectRoadCrossings(map, [added], idGen())).toBe(map)
   })
 })
 

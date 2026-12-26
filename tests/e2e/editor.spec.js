@@ -4,6 +4,8 @@ test.describe('Map Editor — базовые сценарии', () => {
   test.beforeEach(async ({ page, context }) => {
     // Чистая сессия — сбрасываем localStorage
     await context.clearCookies()
+    await page.route('**/config.js', route => route.fulfill({ contentType: 'application/javascript',
+      body: 'window.__FLEET_CONFIG__ = { useMocks: true, mqttUrl: "" }' }))
     await page.goto('maps')
     await page.evaluate(() => localStorage.clear())
     await page.reload()
