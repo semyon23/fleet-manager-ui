@@ -85,6 +85,9 @@ async function openEvents(page, target = offline, robotAlarm = alarm) {
 
 test('an alarm opens the correct robot map and then its reported mission', async ({ page }) => {
   await openEvents(page)
+  const events = page.getByRole('navigation').getByRole('link', { name: /Events/ })
+  await expect(events.getByTitle('Unacknowledged alarms')).toHaveText(/2/)
+  await expect(page.getByRole('contentinfo')).toContainText('FMS Server · Online')
   const row = page.getByRole('listitem').filter({ hasText: alarm.title })
   const systemRow = page.getByRole('listitem').filter({ hasText: serviceAlarm.title })
   await expect(systemRow).toBeVisible()

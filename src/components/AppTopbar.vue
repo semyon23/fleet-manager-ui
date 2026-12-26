@@ -1,95 +1,89 @@
 <script setup>
 import { useRoute } from 'vue-router'
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
-import { useBackendHealth } from '../composables/useBackendHealth'
-import { useRobotMqtt } from '../composables/useRobotMqtt'
-import { useRobotsStore } from '../stores/robots'
-import { livePositionsStatus, LEVEL_COLORS } from '../lib/livePositions'
 import { useAlarmsStore } from '../stores/alarms'
 import AppClock from './AppClock.vue'
 import FleetStatusTag from './FleetStatusTag.vue'
 
 const route = useRoute()
-const title = computed(() => route.meta?.title || 'Fleet Manager')
-
-// Индикатор соединения возвращён по просьбе Семёна (2026-09-08):
-// кружок состояния + latency в мс. Переключатель темы убран — он в Settings.
-const health = useBackendHealth()
-const healthTitle = computed(() => {
-  const parts = [health.label.value]
-  if (health.latencyMs.value != null) parts.push(`${health.latencyMs.value} ms`)
-  if (health.lastCheckedAt.value) parts.push(`checked ${health.lastCheckedAt.value.toLocaleTimeString()}`)
-  return parts.join(' · ')
-})
-
-// Живые позы роботов из MQTT: идут ли они на самом деле (пароль, топики), а не только «подключено»
 const alarms = useAlarmsStore()
-const alarmsTitle = computed(() => (alarms.badge
-  ? `${alarms.badge.count} alarm${alarms.badge.count === 1 ? '' : 's'} not acknowledged — open Events`
-  : 'No alarms waiting'))
-const mqtt = useRobotMqtt()
-const robots = useRobotsStore()
-const now = ref(Date.now())
-let tick = null
-onMounted(() => { tick = setInterval(() => { now.value = Date.now() }, 2000) })
-onBeforeUnmount(() => clearInterval(tick))
-const live = computed(() => livePositionsStatus({
-  state: mqtt.state.value,
-  lastError: mqtt.lastError.value,
-  lastPoseAt: mqtt.lastPoseAt.value,
-  onlineRobots: robots.robots.filter((r) => r.connection === 'ONLINE').length,
-  hasPassword: !!window.__FLEET_CONFIG__?.mqttPassword,
-  prefix: mqtt.topicPrefix(),
-  now: now.value,
-}))
+const sections = [
+  { to: '/live', label: 'Live Map' },
+  { to: '/robots', label: 'Robots' },
+  { to: '/missions', label: 'Missions' },
+  { to: '/events', label: 'Events' },
+  { to: '/maps', label: 'Maps' },
+  { to: '/dashboard', label: 'Dashboard' },
+]
 </script>
 
 <template>
-  <header
-    class="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-(--ui-border) bg-(--ui-surface) px-4 lg:px-6"
-  >
-    <div class="flex min-w-0 items-center gap-4">
-      <h1 class="truncate text-lg font-semibold text-(color:--ui-text)">{{ title }}</h1>
-    </div>
-    <div class="flex items-center gap-3 lg:gap-4">
-      <router-link
-        to="/events"
-        class="flex items-center gap-1.5 rounded px-2 py-0.5 font-mono text-xs text-(color:--ui-muted) hover:bg-(--ui-hover)"
-        :title="alarmsTitle"
-        :aria-label="alarmsTitle"
-      >
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
-        </svg>
-        <FleetStatusTag v-if="alarms.badge" size="tiny" :color="alarms.badge.color">{{ alarms.badge.count }}</FleetStatusTag>
-      </router-link>
-      <span
-        v-if="live.level !== 'off'"
-        class="flex cursor-help items-center gap-1.5 font-mono text-xs text-(color:--ui-muted)"
-        :title="live.hint"
-      >
-        <span class="inline-block h-2.5 w-2.5 rounded-full" :style="{ backgroundColor: LEVEL_COLORS[live.level] }" />
-        {{ live.label }}
-      </span>
-      <router-link
-        to="/settings"
-        class="flex items-center gap-2 font-mono text-xs text-(color:--ui-muted) hover:text-(color:--ui-link)"
-        :title="healthTitle"
-      >
-        <span
-          class="relative inline-block h-2.5 w-2.5 rounded-full"
-          :style="{ backgroundColor: health.color.value }"
-        >
-          <span
-            v-if="health.state.value === 'mock' || health.state.value === 'offline'"
-            class="absolute inset-0 rounded-full animate-ping"
-            :style="{ backgroundColor: health.color.value, opacity: 0.55 }"
-          ></span>
-        </span>
-        <span v-if="health.latencyMs.value != null" class="w-12">{{ health.latencyMs.value }} ms</span>
-        <span v-else class="w-12">—</span>
-      </router-link>
-      <AppClock class="border-l border-(--ui-border) pl-3 lg:pl-4" />
-    </div>
+  <header class="topbar">
+    <img class="logo" src="../assets/header/logo.svg" width="150" height="28" alt="COMPASS Fleet Manager System" />
+    <nav aria-label="Main">
+      <RouterLink v-for="section in sections" :key="section.to" :to="section.to"
+                  :class="{ 'router-link-active': section.to === '/maps' && route.name === 'map-editor' }">
+        {{ section.label }}
+        <FleetStatusTag v-if="section.to === '/events' && alarms.badge"
+                        :color="alarms.badge.color" size="tiny" title="Unacknowledged alarms">
+          {{ alarms.badge.count }}<span class="sr-only">unacknowledged alarms</span>
+        </FleetStatusTag>
+      </RouterLink>
+    </nav>
+    <AppClock />
+    <RouterLink class="settings" to="/settings" title="Settings" aria-label="Settings">
+      <img src="../assets/header/settings.svg" width="18" height="18" alt="" />
+    </RouterLink>
   </header>
 </template>
+
+<style scoped>
+.topbar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  background: #27313e;
+  color: #eff4fa;
+  border-bottom: 1px solid #414f60;
+}
+.logo { margin: 0 16px 0 12px; }
+nav { display: flex; margin-right: auto; }
+a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  height: 42px;
+  padding: 0 14px;
+  gap: 6px;
+  font-size: 14px;
+  white-space: nowrap;
+}
+nav a + a::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  height: 18px;
+  border-left: 1px solid #465361;
+}
+a:hover, a:focus-visible, .router-link-active { background: #354253; }
+a:focus-visible { outline: 1px solid #afd1fb; outline-offset: -2px; }
+.router-link-active { box-shadow: inset 0 -2px #f3a043; }
+.settings { width: 44px; padding: 0; }
+
+@media (max-width: 899px) {
+  .topbar { flex-wrap: wrap; }
+  .logo { margin-right: auto; }
+  nav {
+    order: 1;
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    border-top: 1px solid #414f60;
+  }
+  nav a { height: 36px; padding: 0 4px; }
+}
+@media (max-width: 579px) {
+  nav { grid-template-columns: repeat(3, 1fr); }
+  nav a:nth-child(4)::before { display: none; }
+}
+</style>

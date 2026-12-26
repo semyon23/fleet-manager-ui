@@ -1,21 +1,27 @@
 <script setup>
-import { computed } from 'vue'
 import { useNow } from '@vueuse/core'
 
 const now = useNow({ interval: 1000 })
-
-const time = computed(() =>
-  now.value.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }),
-)
-const date = computed(() =>
-  now.value.toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: 'numeric' }),
-)
+const date = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })
+const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 </script>
 
 <template>
-  <!-- Время устройства, на котором открыт UI -->
-  <div class="flex flex-col items-end font-mono leading-tight tabular-nums">
-    <span class="text-sm font-semibold text-(color:--ui-text)">{{ time }}</span>
-    <span class="text-[11px] text-(color:--ui-muted)">{{ date }}</span>
-  </div>
+  <time class="clock" :datetime="now.toISOString()">
+    <span>{{ date.format(now) }}</span>
+    <span>{{ time.format(now) }}</span>
+  </time>
 </template>
+
+<style scoped>
+.clock {
+  display: grid;
+  padding: 0 12px;
+  border-left: 1px solid #465361;
+  color: #d9e3ef;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+</style>

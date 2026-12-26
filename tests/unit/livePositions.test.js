@@ -6,28 +6,28 @@ const status = (fields) => livePositionsStatus({ ...base, ...fields })
 
 describe('livePositionsStatus — are robot positions really arriving', () => {
   it('poses are arriving — ok', () => {
-    expect(status({}).level).toBe('ok')
+    expect(status({})).toMatchObject({ level: 'ok', label: 'Online' })
   })
 
-  it('mock mode or no mqttUrl — off, hidden', () => {
-    expect(status({ state: 'disabled' }).level).toBe('off')
+  it('mock mode or no mqttUrl — off', () => {
+    expect(status({ state: 'disabled' })).toMatchObject({ level: 'off', label: 'Off' })
   })
 
   it('broker refused — error, the hint names the empty password', () => {
     const s = status({ state: 'error', lastError: 'Connection refused: Not authorized', hasPassword: false })
-    expect(s.level).toBe('error')
+    expect(s).toMatchObject({ level: 'error', label: 'Offline' })
     expect(s.hint).toMatch(/Not authorized/)
     expect(s.hint).toMatch(/mqttPassword is empty/)
   })
 
   it('reconnecting after an error stays an error, not a blinking "connecting"', () => {
     expect(status({ state: 'connecting', lastError: 'x' }).level).toBe('error')
-    expect(status({ state: 'connecting', lastError: null }).level).toBe('warn')
+    expect(status({ state: 'connecting', lastError: null })).toMatchObject({ level: 'warn', label: 'Connecting…' })
   })
 
   it('connected but robots publish nothing on our topics — warn about interface / version', () => {
     const s = status({ lastPoseAt: null })
-    expect(s.level).toBe('warn')
+    expect(s).toMatchObject({ level: 'warn', label: 'No positions' })
     expect(s.hint).toMatch(/amr\/v3\/\+\/\+\/visualization/)
     expect(status({ now: 1000 + NO_DATA_MS + 1 }).level).toBe('warn')
   })

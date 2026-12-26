@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
 const routes = [
-  { path: '/', redirect: '/dashboard' },
+  { path: '/', redirect: '/live' },
   { path: '/dashboard', name: 'dashboard', component: () => import('../views/DashboardView.vue'), meta: { title: 'Dashboard' } },
   { path: '/live', name: 'live', component: () => import('../views/LiveMapView.vue'), meta: { title: 'Live Map' } },
   { path: '/maps', name: 'maps', component: () => import('../views/MapsListView.vue'), meta: { title: 'Maps' } },

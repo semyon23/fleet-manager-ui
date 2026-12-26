@@ -1,8 +1,7 @@
 <script setup>
 import { NConfigProvider, NMessageProvider, NDialogProvider, darkTheme } from 'naive-ui'
-import { onMounted, onBeforeUnmount, computed, ref, watch } from 'vue'
-import { useMediaQuery } from '@vueuse/core'
-import AppSidebar from './components/AppSidebar.vue'
+import { onMounted, onBeforeUnmount, computed } from 'vue'
+import AppStatusbar from './components/AppStatusbar.vue'
 import AppTopbar from './components/AppTopbar.vue'
 import { useRobotsStore } from './stores/robots'
 import { useMapsStore } from './stores/maps'
@@ -47,7 +46,10 @@ const naiveTheme = computed(() => {
         textColor2: text,
         textColor3: muted,
         placeholderColor: muted,
-        borderRadius: '6px',
+        borderRadius: '4px',
+        fontSize: '13px',
+        fontSizeMedium: '13px',
+        fontWeightStrong: '500',
         fontFamily: 'var(--font-sans)',
         fontFamilyMono: 'var(--font-mono)',
       },
@@ -60,11 +62,6 @@ const naiveTheme = computed(() => {
 const health = useBackendHealth()
 const robotMqtt = useRobotMqtt()
 
-// Как в Compass: на экранах уже 1280 px меню по умолчанию свёрнуто до иконок.
-const wide = useMediaQuery('(min-width: 1280px)')
-const collapsed = ref(!wide.value)
-watch(wide, (w) => (collapsed.value = !w))
-
 onMounted(() => {
   // Глобальный опрос GET /fms/robots раз в 5 с: всё, что считает fms (статус, готовность, миссия).
   robots.startPolling()
@@ -72,7 +69,7 @@ onMounted(() => {
   useAlarmsStore().startPolling()
   // Список карт — один раз: меняются редко, экран Maps перечитывает его сам
   useMapsStore().load().catch((e) => console.warn('[maps] list not loaded:', e.message))
-  // Health-ping /api/health каждые 3 сек — sidebar footer показывает индикатор.
+  // Состояние FMS Server в строке состояния.
   health.startPing()
   // MQTT over WS: живая поза и связь роботов напрямую от брокера. Подписки следуют за списком
   // роботов из опроса. Пустой mqttUrl в config.js или mock-режим → выключено.
@@ -90,18 +87,21 @@ onBeforeUnmount(() => {
 <template>
   <NConfigProvider :theme="naiveTheme.base" :theme-overrides="naiveTheme.overrides">
     <NMessageProvider>
-    <NDialogProvider>
-      <div class="flex h-screen w-screen overflow-hidden bg-(--ui-canvas) text-(color:--ui-text)">
-        <AppSidebar :collapsed="collapsed" @toggle="collapsed = !collapsed" />
-        <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <NDialogProvider>
+        <div class="flex h-dvh flex-col overflow-hidden bg-(--ui-canvas) text-(color:--ui-text)">
           <AppTopbar />
-          <main class="flex-1 overflow-auto p-6">
+          <main class="min-h-0 flex-1 overflow-auto" :class="$route.name === 'map-editor' ? 'editor-area' : 'p-3'">
+            <h1 class="sr-only">{{ $route.meta.title }}</h1>
             <RouterView />
           </main>
+          <AppStatusbar />
         </div>
-      </div>
-    </NDialogProvider>
+      </NDialogProvider>
     </NMessageProvider>
   </NConfigProvider>
 </template>
 
+<style scoped>
+/* Редактор занимает пространство между панелями при любой высоте меню. */
+.editor-area :deep(.editor-root) { height: 100%; }
+</style>
