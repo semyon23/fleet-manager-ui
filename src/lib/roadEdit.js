@@ -156,7 +156,8 @@ export function connectRoadCrossings(map, newEdges, newIds, protectedIds = new S
       const ordered = e.from === s.from ? chain : [...chain].reverse()
       for (let i = 1; i < ordered.length; i++) {
         const from = ordered[i - 1], to = ordered[i]
-        const id = reserveEdgeId(from, to, usedIds)
+        const id = i === 1 && protectedIds.has(e.from) && protectedIds.has(e.to)
+          ? e.id : reserveEdgeId(from, to, usedIds)
         // Cost and actions apply once, when entering the original edge.
         const part = { ...e, id, from, to }
         if (i > 1) {

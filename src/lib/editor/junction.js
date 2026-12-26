@@ -86,10 +86,9 @@ export function previewJunction(network, center, config, resolution) {
 
 // Split only the roads under the hub and arm tips. Preserve the first edge ID,
 // charge its cost once, and never duplicate an entry action on a second segment.
-export function buildJunction(map, preview, config, reserve) {
-  if (preview.error) throw Error(preview.error)
+export function attachPoints(map, points, reserve) {
   const waypoints = [...map.waypoints]
-  const ids = reserve(1 + preview.arms.length)
+  const ids = reserve(points.length)
   const used = new Set(map.edges.map(e => e.id))
   let edges = map.edges
   function attach(p) {
@@ -108,8 +107,14 @@ export function buildJunction(map, preview, config, reserve) {
     })
     return id
   }
-  const center = attach(preview.center)
-  const tips = preview.arms.map(attach)
+  const attached = points.map(attach)
+  return { waypoints, edges, attached, used }
+}
+
+export function buildJunction(map, preview, config, reserve) {
+  if (preview.error) throw Error(preview.error)
+  const { waypoints, edges, attached, used } = attachPoints(map,[preview.center,...preview.arms],reserve)
+  const [center,...tips] = attached
   const add = (from,to) => {
     if (from === to || edges.some(e => e.from===from && e.to===to)) throw Error('Overlapping junction arms.')
     edges.push({ id:reserveEdgeId(from,to,used), from, to, cost:0, maxSpeed:config.speed })

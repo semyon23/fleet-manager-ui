@@ -1,4 +1,10 @@
 <script setup>
+import PrecisionPanel from '../components/editor/PrecisionPanel.vue'
+import EditPreview from '../components/editor/EditPreview.vue'
+import RoadDimension from '../components/editor/RoadDimension.vue'
+import { editLabels, usePrecisionEdits } from '../composables/usePrecisionEdits'
+import { exactTarget, roadSnap } from '../lib/editor/precision'
+import { junctionNetwork } from '../lib/editor/junction'
 import RoutePanel from '../components/editor/RoutePanel.vue'
 import RouteOverlay from '../components/editor/RouteOverlay.vue'
 import JunctionPanel from '../components/editor/JunctionPanel.vue'
@@ -653,7 +659,7 @@ const dynamicConfig = computed(() => ({
   ...graphConfigs,
   node: {
     ...graphConfigs.node,
-    draggable: tool.value === 'select' && !pickingStation.value,
+    draggable: tool.value === 'select' && !pickingStation.value && !edit.mode,
     selectable: !pickingStation.value && ['node', 'batch-points', 'batch-lines', 'select', 'station'].includes(tool.value),
     normal: { ...graphConfigs.node.normal, radius: n => simplePoint(n) ? 2.5 : 5 },
     label: { ...graphConfigs.node.label, visible: n => showLabels.value && !simplePoint(n) &&
@@ -685,6 +691,9 @@ const eventHandlers = {
   'view:fit': refresh,
   'view:resize': refresh,
   'view:click': onViewClick,
+  'view:contextmenu': evt => openContext(evt),
+  'node:contextmenu': evt => openContext(evt),
+  'edge:contextmenu': evt => openContext(evt),
   'view:dblclick': onViewDblClick,
   'node:click': onNodeClick,
   'edge:click': (evt) => {
@@ -1190,6 +1199,20 @@ function onKey(e) {
   if (!map.value) return
   const tag = e.target?.tagName
   if (showPreview.value || showHelp.value || showConflict.value || showCopy.value || showReview.value || saving.value) return
+  if (context.value && e.key==='Escape') { context.value = null; return }
+  if (edit.mode && (e.key==='Delete' || e.key==='Backspace') && tag!=='INPUT') { e.preventDefault(); return }
+  if (edit.mode && e.key==='Escape') { edit.cancel(); return }
+  if (edit.mode && e.key==='Enter' && !['BUTTON','SELECT'].includes(tag)) {
+    e.preventDefault()
+    edit.apply()
+    return
+  }
+  if (exact.value && e.key==='Escape') { exact.value = false; return }
+  if (exact.value && e.key==='Enter' && !['BUTTON','SELECT'].includes(tag)) {
+    e.preventDefault()
+    placeExact()
+    return
+  }
   if (['route','smooth','junction'].includes(tool.value) && e.key === 'Escape') { choose('select'); return }
   if (['junction','smooth'].includes(tool.value) && e.key === 'Enter' && tag !== 'BUTTON') {
     e.preventDefault()
@@ -1305,6 +1328,18 @@ const ROAD_KEEP_RAD = degToRad(4)        // почти по продолжени
 // dir — направление, в котором дорога выходит из start; end — конец дуги по трём точкам.
 const pathDraft = ref(null)
 const pathCursor = ref(null)
+const guides = ref(true)
+const snapNetwork = computed(() => junctionNetwork(map.value))
+const exact = ref(false)
+const dimensions = reactive({ length:5, angle:0 })
+const numericEnd = computed(() => exact.value && pathDraft.value && map.value
+  ? exactTarget(pathDraft.value.start,dimensions.length,dimensions.angle,map.value.meta.resolution,snapNetwork.value.points) : null)
+function placeExact() {
+  if (!numericEnd.value || !pathPreview.value?.dots.length) return
+  onPathClick(numericEnd.value)
+  pathCursor.value = null
+}
+watch([tool, pathDraft], () => { exact.value = false })
 const shiftHeld = ref(false)
 
 const isPathTool = (t) => t === 'road' || t === 'arc'
@@ -1354,8 +1389,12 @@ function nearestNode(x, y, maxDist) {
 function pathTarget(pos) {
   const distance = NODE_SNAP_PX / (zoomLevel.value || 1)
   const node = nearestNode(pos.x, pos.y, distance)
-  if (node) return pathPoint(node.x, node.y, node.id)
-  if (joinCrossings.value) {
+  if (node) return { ...pathPoint(node.x,node.y,node.id), kind:'Point' }
+  if (tool.value==='road' && guides.value && joinCrossings.value) {
+    const snap = roadSnap(snapNetwork.value,pos,pathDraft.value?.start,distance*.65)
+    if (snap) return snap
+  }
+  if (joinCrossings.value && !(tool.value==='road' && guides.value)) {
     const road = nearestRoadPoint(map.value, pos, distance * 0.65)
     if (road) return { ...pathPoint(road.x, road.y), onRoad: true }
   }
@@ -1385,24 +1424,26 @@ function pathSegment(target, shift) {
   if (!d || !target) return null
   if (tool.value === 'road') {
     let end = target
-    if (!target.nodeId && !target.onRoad) {
+    if (!target.nodeId && !target.onRoad && !target.exact) {
       const right = d.dir && { x: -d.dir.y, y: d.dir.x }
-      const snapped = shift ? snapDirection(d.start, target, ROAD_SNAP_RAD) : d.dir && (
+      const snapped = shift ? snapDirection(d.start, target, ROAD_SNAP_RAD) : guides.value && d.dir && (
         snapToRay(d.start, d.dir, target, ROAD_KEEP_RAD) ||
         snapToRay(d.start, right, target, ROAD_KEEP_RAD) ||
         snapToRay(d.start, { x: -right.x, y: -right.y }, target, ROAD_KEEP_RAD)
       )
-      if (snapped) end = pathPoint(snapped.x, snapped.y)
-      else if (!shift && !snapToGrid.value) {
+      if (snapped) {
+        const along = d.dir && (snapped.x-d.start.x)*d.dir.x+(snapped.y-d.start.y)*d.dir.y
+        end = { ...pathPoint(snapped.x,snapped.y), kind:shift ? '15° snap' : Math.abs(along)<1e-6 ? 'Perpendicular' : 'Extension' }
+      } else if (guides.value && !shift && !snapToGrid.value) {
         const tolerance = 5 / zoomLevel.value
         end = pathPoint(Math.abs(target.x - d.start.x) < tolerance ? d.start.x : target.x,
           Math.abs(target.y - d.start.y) < tolerance ? d.start.y : target.y)
       }
     }
     const length = Math.hypot(end.x - d.start.x, end.y - d.start.y)
-    if (length < 1) return null
+    if (length < (target.exact ? 1e-6 : 1)) return null
     if (length / roadStepPx.value > 2000) return { tooLong: true, end, points: [d.start, end], pending: true }
-    const turn = roadTurn(d, end)
+    const turn = target.exact ? null : roadTurn(d, end)
     return {
       points: sampleSegment(d.start, end, roadStepPx.value),
       end,
@@ -1447,6 +1488,7 @@ function pathSegment(target, shift) {
 }
 
 function onPathClick(p) {
+  if (exact.value && !p.exact) return
   const d = pathDraft.value
   if (!d) {
     pathDraft.value = {
@@ -1567,7 +1609,7 @@ watch(tool, (t, prev) => {
 const pathPreview = computed(() => {
   const d = pathDraft.value
   if (!d || !isPathTool(tool.value)) return null
-  const cur = pathCursor.value
+  const cur = exact.value ? numericEnd.value : pathCursor.value
   const seg = cur ? pathSegment(cur, shiftHeld.value) : null
   const points = seg?.preview || seg?.points || []
   const res = map.value.meta.resolution
@@ -1577,6 +1619,7 @@ const pathPreview = computed(() => {
   }
   return {
     start: d.start,
+    end: seg?.end || cur,
     anchor: d.end,
     polyline: points.map(p => `${p.x},${p.y}`).join(' '),
     dots: seg?.pending ? [] : points,
@@ -2027,6 +2070,8 @@ function clearSelection() {
   selectedZoneId.value = null
 }
 function resetTools() {
+  context.value = null
+  edit.cancel()
   stopZoom()
   clearSelection()
   tool.value = 'select'
@@ -2042,6 +2087,8 @@ function resetTools() {
   historyIdx.value = -1
 }
 function choose(next) {
+  context.value = null
+  edit.cancel()
   checking.value = browserOpen.value = inspectorHidden.value = false
   pickingStation.value = null
   if (tool.value !== next) clearSelection()
@@ -2107,6 +2154,58 @@ const chosenEdges = computed(() => {
   const points = new Set(selectedNodes.value)
   return map.value.edges.filter(e => ids.has(e.id) || (points.has(e.from) && points.has(e.to)))
 })
+const edit = usePrecisionEdits({ map, tool, selectedNodes, selectedEdges, chosenEdges, reserveNodeIds, applyEdit, clearSelection })
+const context = ref(null)
+const pointTools = ['move','copy','mirror']
+const roadTools = ['offset','branches','extend','trim']
+function openContext({ event, node, edge }) {
+  event.preventDefault()
+  event.stopPropagation()
+  if (tool.value!=='select' || pickingStation.value) return
+  if (node && !selectedNodes.value.includes(node)) {
+    clearSelection()
+    selectedNodes.value = [node]
+  } else if (edge && !selectedEdges.value.includes(edge) && !chosenEdges.value.some(e=>e.id===edge)) {
+    clearSelection()
+    selectedEdges.value = [edge]
+  }
+  const items = []
+  const divider = () => items.push({ type:'divider', key:'divider'+items.length })
+  const add = (label,run) => items.push({ label, key:items.length, run })
+  if (node || edge) {
+    inspectorHidden.value = checking.value = false
+    add('Edit properties', () => edit.cancel())
+    if (selectedEdge.value) add('Select section',selectSection)
+    divider()
+    for (const key of pointTools) add(editLabels[key],()=>edit.begin(key))
+    if (chosenEdges.value.length) {
+      divider()
+      for (const key of roadTools) add(editLabels[key],()=>edit.begin(key))
+      if (selectedEdge.value) add('Split road',splitSelected)
+      add('Reverse direction',()=>directions('reverse'))
+      add('Make two-way',()=>directions('both'))
+    }
+    divider()
+    add('Delete selection',deleteSelected)
+  } else {
+    add('Draw road',()=>choose('road'))
+    add('Intersection',()=>choose('junction'))
+    add('Route Check',()=>choose('route'))
+    add('Box select',startBoxSelect)
+    add('Fit to map',fitToMap)
+  }
+  const box = mainRef.value.getBoundingClientRect()
+  const height = Math.min(box.height-12,items.reduce((h,item)=>h+(item.type==='divider'?10:29),12))
+  context.value = { x:event.clientX, y:Math.min(event.clientY,box.bottom-height-6), items, height }
+}
+function selectContext(key) {
+  const item = context.value?.items[key]
+  context.value = null
+  item?.run()
+}
+function selectSection() {
+  if (selectedEdge.value) selectedEdges.value = sectionIds(map.value,selectedEdge.value)
+}
 const commonSpeed = computed(() => {
   const values = new Set(chosenEdges.value.map(e => e.maxSpeed))
   return values.size === 1 ? [...values][0] : ''
@@ -2212,6 +2311,8 @@ const cornerPreview = computed(() => {
   return f.arc ? pointsAttr(arcSample(f.arc)) : ''
 })
 const hint = computed(() => {
+  if (edit.mode) return 'Blue · proposed geometry   Orange · previous geometry   Enter to apply · Esc to cancel'
+  if (exact.value) return '0° points right · 90° points up · Enter to apply · Esc to cancel'
   if (pickingStation.value) return 'Click an approach point · Esc to cancel'
   if (tool.value === 'route') return 'Route Check · click A and B · Esc to exit'
   if (tool.value === 'junction') return 'Choose the center · Enter to apply · Esc to cancel'
@@ -2533,6 +2634,8 @@ const hint = computed(() => {
 
           <!-- Ручки выбранной зоны — поверх узлов. pointerdown.prevent гасит и pan графа. -->
           <template #handles>
+            <EditPreview v-if="edit.mode" :preview="edit.preview" :zoom="zoomLevel"/>
+            <RoadDimension v-if="pathPreview?.end" :path="pathPreview" :zoom="zoomLevel" :bounds="graph?.getViewBox()"/>
             <RouteOverlay v-if="tool==='route'" :check="routeCheck" :zoom="zoomLevel"/>
             <RoadPreview v-if="tool==='smooth' || tool==='junction'" :roads="roads" :zoom="zoomLevel"/>
             <g v-if="selectedZoneHandles">
@@ -2661,15 +2764,19 @@ const hint = computed(() => {
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/></svg>
           </button>
         </div>
+        <NDropdown v-if="context" trigger="manual" :show="true" :x="context.x" :y="context.y"
+          placement="bottom-start" size="small" scrollable :style="{ maxHeight:context.height+'px' }"
+          :options="context.items" @clickoutside="context=null" @select="selectContext"/>
       </main>
 
       <aside v-if="inspectionVisible" class="studio-inspector">
         <div class="studio-inspector-bar">
           <span>{{ checking ? 'Validation' : 'Properties' }}</span>
-          <button title="Hide panel" @click="checking = false; inspectorHidden = true">×</button>
+          <button title="Hide panel" @click="edit.cancel(); checking = false; inspectorHidden = true">×</button>
         </div>
-        <div class="studio-content" :key="checking ? 'checks' : tool">
-          <NetworkCheck v-if="checking" :map="map" :issues="issues" @locate="locate" @route="showRoute"/>
+        <div class="studio-content" :key="edit.mode || (checking ? 'checks' : tool)">
+          <PrecisionPanel v-if="edit.mode" :edit="edit"/>
+          <NetworkCheck v-else-if="checking" :map="map" :issues="issues" @locate="locate" @route="showRoute"/>
           <RoutePanel v-else-if="tool==='route'" :check="routeCheck" @fit="fitRoute"/>
           <JunctionPanel v-else-if="tool==='junction'" :roads="roads" @apply="tryEdit(roads.apply)"/>
           <template v-else>
@@ -2700,9 +2807,24 @@ const hint = computed(() => {
               </template>
               <template v-if="isPathTool(tool) || tool==='smooth'">
                 <label class="studio-check"><input type="checkbox" v-model="joinCrossings">Connect crossings</label>
-                <label v-if="tool==='road'" class="studio-check"><input type="checkbox" v-model="autoRound">Round corners</label>
+                <template v-if="tool==='road'">
+                  <label class="studio-check"><input type="checkbox" v-model="guides">Geometry snaps</label>
+                  <button v-if="pathDraft" :aria-pressed="exact" @click="exact=!exact; $event.currentTarget.blur()">Exact length and angle</button>
+                  <template v-if="exact">
+                    <div class="studio-pair">
+                      <label>Length (m)<input type="number" min="0.001" step="0.1" v-model.number="dimensions.length"></label>
+                      <label>Angle (°)<input type="number" step="15" v-model.number="dimensions.angle"></label>
+                    </div>
+                    <p v-if="!numericEnd || !pathPreview?.dots.length" role="alert">Check length, angle, spacing and overlapping points.</p>
+                    <div class="preview-actions">
+                      <button :disabled="!pathPreview?.dots.length" @click="placeExact">Apply straight ↵</button>
+                      <button @click="exact=false">Cancel</button>
+                    </div>
+                  </template>
+                  <label v-else class="studio-check"><input type="checkbox" v-model="autoRound">Round corners</label>
+                </template>
                 <CurvePanel v-if="tool==='smooth'" :roads="roads" :resolution="map.meta.resolution" @apply="tryEdit(roads.apply)"/>
-                <template v-else-if="tool==='arc' || autoRound">
+                <template v-else-if="tool==='arc' || (autoRound && !exact)">
                   <label>Turn radius (m)<NInputNumber v-model:value="turnRadius" size="small" :min="0.05" :step="0.25" placeholder="Free arc" :clearable="tool==='arc'" /></label>
                   <input aria-label="Adjust radius" type="range" min="0.05" :max="Math.max(10,turnRadius || 0)" step="0.05" v-model.number="turnRadius">
                   <details><summary>Advanced</summary>
@@ -2714,7 +2836,7 @@ const hint = computed(() => {
                   <span v-if="pathPreview.angle != null">{{ pathPreview.angle.toFixed(1) }}°</span>
                   <span v-if="pathPreview.radiusM">R {{ pathPreview.radiusM.toFixed(2) }} m</span>
                 </div>
-                <button v-if="pathDraft" @click="pathDraft = null">Finish road ↵</button>
+                <button v-if="pathDraft && !exact" @click="pathDraft = null">Finish road ↵</button>
               </template>
             </div>
             <div v-if="tool === 'measure'" class="studio-form">
@@ -2751,6 +2873,14 @@ const hint = computed(() => {
               <label class="studio-check"><input type="checkbox" v-model="sequentialIds">Sequential IDs</label>
               <label v-if="tool==='node'" class="studio-check"><input type="checkbox" v-model="fastCreate">Connect to previous point</label>
             </div>
+            <div v-if="tool==='select' && (selectedNodes.length || chosenEdges.length)" class="studio-form operations">
+              <div v-if="chosenEdges.length" class="studio-pair">
+                <button v-for="key in roadTools" :key="key" @click="edit.begin(key)">{{ editLabels[key] }}</button>
+              </div>
+              <div class="placement-tools">
+                <button v-for="key in pointTools" :key="key" @click="edit.begin(key)">{{ editLabels[key] }}</button>
+              </div>
+            </div>
             <div v-if="selectedNodes.length > 1" class="studio-form">
               <h3>{{ selectedNodes.length }} points</h3>
               <div class="studio-pair">
@@ -2768,7 +2898,7 @@ const hint = computed(() => {
             <div v-if="chosenEdges.length && tool==='select'" class="studio-form">
               <h3>{{ chosenEdges.length }} directed {{ chosenEdges.length===1 ? 'edge' : 'edges' }}</h3>
               <div class="studio-pair" v-if="selectedEdge">
-                <button @click="selectedEdges=sectionIds(map, selectedEdge)">Select section</button>
+                <button @click="selectSection">Select section</button>
                 <button @click="splitSelected">Split in half</button>
               </div>
               <div v-if="chosenEdges.length>1" class="flex items-center gap-1">

@@ -103,3 +103,7 @@
 .preview-actions { display:flex; gap:5px; position:sticky; bottom:0; background:var(--ui-surface); padding-block:4px }
 .preview-actions button:first-child { flex:1; background:var(--ui-primary); color:var(--ui-on-primary) }
 .preview-actions button:first-child:enabled:hover { background:var(--ui-primary-hover) }
+.studio-form.operations { gap:6px; padding-bottom:12px; border-bottom:1px solid var(--ui-border) }
+.placement-tools { display:grid; grid-template-columns:1fr auto 1fr; gap:5px }
+.placement-tools button { font-size:12px; padding-inline:5px }
+.precision-panel [role=alert],.studio-form [role=alert] { color:var(--ui-text); border-left:3px solid #d78040; padding-left:8px }
