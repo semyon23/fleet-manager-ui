@@ -22,8 +22,7 @@ function save() {
 </script>
 
 <template>
-  <section class="rounded border border-(--ui-border) p-4" aria-label="Work shifts">
-    <h3 class="text-sm font-medium">Work shifts</h3>
+  <section class="setting-block" aria-label="Work shifts">
     <p>Local time. Each shift ends when the next one starts. Changes apply to reports in this browser.</p>
     <div class="shift"><span>Name</span><span>Start</span><span>End</span></div>
     <div v-for="(s,i) in shifts" :key="i" class="shift">

@@ -1,5 +1,6 @@
 import { ref, readonly } from 'vue'
 import mqtt from 'mqtt'
+import { brokerOptions, connections } from '../lib/connections'
 import { getMockMode } from '../api/client'
 import { useRobotsStore } from '../stores/robots'
 import { robotPathOf } from '../lib/robotPath'
@@ -125,19 +126,24 @@ function doUnsubscribe(key) {
 }
 
 export function connect() {
-  const { mqttUrl, mqttUser, mqttPassword } = cfg()
+  const { mqttUrl } = connections()
   if (getMockMode() || !mqttUrl || !String(mqttUrl).trim()) { state.value = 'disabled'; return }
   if (client) return
 
   state.value = 'connecting'
-  client = mqtt.connect(String(mqttUrl).trim(), {
-    username: mqttUser || undefined,
-    password: mqttPassword || undefined,
-    clientId: `fleet-ui-${Math.random().toString(16).slice(2, 10)}`,
-    clean: true,
-    reconnectPeriod: 2000,
-    connectTimeout: 10000,
-  })
+  try {
+    client = mqtt.connect(String(mqttUrl).trim(), {
+      ...brokerOptions(mqttUrl),
+      clientId: `fleet-ui-${Math.random().toString(16).slice(2, 10)}`,
+      clean: true,
+      reconnectPeriod: 2000,
+      connectTimeout: 10000,
+    })
+  } catch {
+    state.value = 'error'
+    lastError.value = 'Invalid broker configuration'
+    return
+  }
 
   client.on('connect', () => {
     state.value = 'open'

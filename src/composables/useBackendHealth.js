@@ -1,4 +1,5 @@
 import { ref, computed, onMounted, onBeforeUnmount, readonly } from 'vue'
+import { checkServer } from '../lib/connections'
 import { getMockMode, getBaseUrl } from '../api/client'
 
 /**
@@ -14,7 +15,7 @@ import { getMockMode, getBaseUrl } from '../api/client'
  */
 
 const PING_MS = 3000
-const TIMEOUT_MS = 2000
+const TIMEOUT_MS = 2800
 const DEGRADED_MS = 2000
 const FAIL_THRESHOLD = 3
 
@@ -35,21 +36,12 @@ async function pingOnce() {
   const to = setTimeout(() => controller.abort(), TIMEOUT_MS)
   const t0 = performance.now()
   try {
-    const res = await fetch(`${getBaseUrl()}/health`, {
-      method: 'GET',
-      signal: controller.signal,
-      cache: 'no-store',
-    })
+    const status = await checkServer(getBaseUrl(), controller.signal)
     const dt = performance.now() - t0
     latencyMs.value = Math.round(dt)
     lastCheckedAt.value = new Date()
-    if (!res.ok) {
-      failStreak++
-      if (failStreak >= FAIL_THRESHOLD) state.value = 'offline'
-    } else {
-      failStreak = 0
-      state.value = dt >= DEGRADED_MS ? 'degraded' : 'online'
-    }
+    failStreak = 0
+    state.value = status === 'DEGRADED' || dt >= DEGRADED_MS ? 'degraded' : 'online'
   } catch (_e) {
     latencyMs.value = null
     lastCheckedAt.value = new Date()

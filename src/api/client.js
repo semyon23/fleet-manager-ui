@@ -2,7 +2,7 @@
  * HTTP-клиент Fleet Manager.
  *
  * Единая точка входа для всех запросов к бэку. Управляет:
- * - Base URL из env
+ * - Base URL из Settings, config.js или env
  * - JWT-заголовком (auth interceptor)
  * - Автоматическим refresh токена при 401
  * - Единой обработкой ошибок
@@ -12,52 +12,24 @@
  * функций из api/* проверяет флаг и вместо `client(...)` возвращает мок.
  */
 
-const LS_TOKEN_KEY = 'fm.auth.token'
-const LS_REFRESH_KEY = 'fm.auth.refreshToken'
-const LS_MOCK_KEY = 'fm.api.useMocks'
+import { connections } from '../lib/connections'
 
-// === Config ===
-// Runtime-config через public/config.js: файл лежит в dist/ и подключается
-// в index.html ПЕРЕД bundle. Позволяет Семёну и на любом деплое поменять
-// адрес бэка / mock-режим без пересборки — просто отредактировать один
-// файл рядом с index.html. Приоритет: runtime > env > default.
-function runtimeCfg() {
-  return (typeof window !== 'undefined' && window.__FLEET_CONFIG__) || {}
-}
+export const getBaseUrl = () => connections().apiBaseUrl
+export const getMockMode = () => connections().useMocks
 
-export function getBaseUrl() {
-  const rt = runtimeCfg().apiBaseUrl
-  if (rt && String(rt).trim()) return String(rt).trim()
-  return import.meta.env.VITE_API_BASE_URL || '/api'
-}
-
-// === Mock mode ===
-// Приоритет: localStorage (можно менять из UI) → runtime config → env → default true (пока бэка нет)
-export function getMockMode() {
-  const ls = localStorage.getItem(LS_MOCK_KEY)
-  if (ls === '1' || ls === 'true') return true
-  if (ls === '0' || ls === 'false') return false
-  const rt = runtimeCfg().useMocks
-  if (rt === true) return true
-  if (rt === false) return false
-  const envVal = import.meta.env.VITE_USE_MOCKS
-  if (envVal === 'false' || envVal === '0') return false
-  return true  // default пока Семён не поднял бэк
-}
-export function setMockMode(useMocks) {
-  localStorage.setItem(LS_MOCK_KEY, useMocks ? '1' : '0')
-}
+// Never forward the current session to a different FMS server.
+const tokenKey = kind => 'fm.auth.' + kind + '.' + (getMockMode() ? 'mock' : getBaseUrl())
 
 // === Token storage ===
-export function getToken() { return localStorage.getItem(LS_TOKEN_KEY) }
+export function getToken() { return localStorage.getItem(tokenKey('token')) }
 export function setToken(t) {
-  if (t) localStorage.setItem(LS_TOKEN_KEY, t)
-  else localStorage.removeItem(LS_TOKEN_KEY)
+  if (t) localStorage.setItem(tokenKey('token'), t)
+  else localStorage.removeItem(tokenKey('token'))
 }
-export function getRefreshToken() { return localStorage.getItem(LS_REFRESH_KEY) }
+export function getRefreshToken() { return localStorage.getItem(tokenKey('refreshToken')) }
 export function setRefreshToken(t) {
-  if (t) localStorage.setItem(LS_REFRESH_KEY, t)
-  else localStorage.removeItem(LS_REFRESH_KEY)
+  if (t) localStorage.setItem(tokenKey('refreshToken'), t)
+  else localStorage.removeItem(tokenKey('refreshToken'))
 }
 
 // === API error ===

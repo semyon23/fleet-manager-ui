@@ -115,7 +115,7 @@ test('applies the selected robot and exports all matching outcomes beyond the fi
 test('shift validation and saved local times control the current and previous reports', async ({ page }) => {
   const calls = await open(page)
   await page.goto('settings')
-  await page.getByText('General', { exact: true }).click()
+  await page.getByText('Work Shifts', { exact: true }).click()
   await page.getByLabel('Start time 1').fill('14:00')
   await tab(page, 'Save shifts')
   await expect(page.getByText('Use a unique start time for each shift.')).toBeVisible()

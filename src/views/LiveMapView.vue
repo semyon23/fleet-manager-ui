@@ -16,6 +16,7 @@ import { labelLayout, metricGrid } from '../lib/liveMap'
 import { diagnoseRobot } from '../lib/robotDiagnostics'
 import { worldToPixel } from '../lib/nav2meta'
 import { useSelectedRobotMission } from '../composables/useSelectedRobotMission'
+import { useMapLayers } from '../lib/mapLayers'
 import MapLayers from '../components/live/MapLayers.vue'
 import MapNetwork from '../components/live/MapNetwork.vue'
 import MapTools from '../components/live/MapTools.vue'
@@ -177,19 +178,7 @@ const positionedRobots = computed(() =>
 const elsewhereCount = computed(() => matchingFleet.value.filter((r) => r.mapId !== selectedMapId.value).length)
 
 // === Слои карты: что показывать — выбирает оператор, запоминаем в этом браузере ===
-const LAYERS_KEY = 'fm.liveMap.layers'
-function loadLayers() {
-  const defaults = {
-    background: true, grid: true, zones: true, roads: true, nodeLabels: false, stations: true,
-    routes: true, planned: true, goals: true, robotLabels: true, missions: true, robotPath: true, intermediate: true,
-  }
-  try {
-    const saved = JSON.parse(localStorage.getItem(LAYERS_KEY) || '{}')
-    return { ...defaults, intermediate: saved.robotPath ?? true, ...saved }
-  } catch { return defaults }
-}
-const layers = ref(loadLayers())
-watch(layers, (v) => { try { localStorage.setItem(LAYERS_KEY, JSON.stringify(v)) } catch { /* приватный режим */ } }, { deep: true })
+const layers = useMapLayers()
 const showRobotRoutes = computed(() => layers.value.routes || layers.value.planned || layers.value.goals)
 
 // === Маршруты роботов (контракт 7.4): опрос, пока страница открыта и вкладка видна (9.1) ===

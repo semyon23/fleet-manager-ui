@@ -1,15 +1,9 @@
 <script setup>
 import { NCheckbox, NPopover } from 'naive-ui'
 
+import { layerGroups as sections } from '../../lib/mapLayers'
+
 const layers = defineModel({ type: Object, required: true })
-const sections = [
-  ['Map', [['background', 'Floor plan'], ['grid', 'Metric grid'], ['zones', 'Zones'],
-    ['roads', 'Roads'], ['nodeLabels', 'Node names'], ['stations', 'Stations']]],
-  ['FMS routes', [['routes', 'Released route'], ['planned', 'Planned route · pending release'],
-    ['goals', 'Mission goals']]],
-  ['Robots', [['robotLabels', 'Robot names'], ['missions', 'Mission labels'],
-    ['robotPath', 'Path planned by the robot'], ['intermediate', 'Intermediate path']]],
-]
 </script>
 
 <template>

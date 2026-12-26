@@ -1,146 +1,68 @@
 <script setup>
-import { ref } from 'vue'
+import { computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import GeneralSettings from '../components/settings/GeneralSettings.vue'
+import ConnectionSettings from '../components/settings/ConnectionSettings.vue'
 import ShiftSettings from '../components/statistics/ShiftSettings.vue'
-import { NCard, NInput, NButton, NTabs, NTabPane, NSwitch, NTag, NRadioGroup, NRadioButton, useMessage } from 'naive-ui'
-import { getMockMode, setMockMode, getBaseUrl } from '../api'
-import { FLEET_INTERVALS, useRobotsStore } from '../stores/robots'
-import { MISSION_INTERVALS, missionSeconds, setMissionSeconds } from '../composables/useMissionPolling'
-import { EVENT_INTERVALS, eventSeconds, setEventSeconds } from '../composables/useEventPolling'
-import { useTheme } from '../composables/useTheme'
-import { askBeforeRisky, setAskBeforeRisky } from '../composables/useRiskyAction'
+import MapSettings from '../components/settings/MapSettings.vue'
+import NotificationSettings from '../components/settings/NotificationSettings.vue'
 
-const msg = useMessage()
-const robots = useRobotsStore()
-const useMocks = ref(getMockMode())
-const baseUrl = ref(getBaseUrl())
-const { mode: themeMode, setMode: setThemeMode } = useTheme()
-const askRisky = ref(askBeforeRisky())
-
-function toggleAskRisky(v) {
-  askRisky.value = v
-  setAskBeforeRisky(v)
-}
-
-function toggleMocks(v) {
-  useMocks.value = v
-  setMockMode(v)
-  msg.success(v ? 'Mock mode ON — data from localStorage' : 'Real mode — live HTTP requests to backend')
-}
+const route = useRoute()
+const router = useRouter()
+const pages = [
+  { id: 'general', heading: 'General settings', title: 'General', view: GeneralSettings, icon: 'M3 5h4m4 0h10M3 12h10m4 0h4M3 19h4m4 0h10M7 3h4v4H7zM13 10h4v4h-4zM7 17h4v4H7z' },
+  { id: 'connection', heading: 'Server connections', title: 'Connection', view: ConnectionSettings, icon: 'M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4' },
+  { id: 'shifts', heading: 'Shift schedule', title: 'Work Shifts', view: ShiftSettings, icon: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2' },
+  { id: 'map', heading: 'Live Map layers', title: 'Map Display', view: MapSettings, icon: 'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5' },
+  { id: 'notifications', heading: 'Alarm notifications', title: 'Notifications', view: NotificationSettings, icon: 'M5 10a7 7 0 1 1 14 0v4l2 3H3l2-3zM10 20q2 3 4 0' },
+]
+const current = computed(() => pages.find(p => p.id === route.query.tab) || pages[0])
 </script>
 
 <template>
-  <NCard title="Settings" size="small">
-    <NTabs type="line">
-      <NTabPane name="api" tab="API">
-        <div class="grid max-w-2xl grid-cols-1 gap-6">
-          <div class="rounded border border-(--ui-border) p-4">
-            <div class="mb-3 flex items-center justify-between">
-              <div>
-                <div class="text-sm font-semibold">Mock mode</div>
-                <div class="text-xs text-(color:--ui-muted)">
-                  ON — all requests go to localStorage stubs.
-                  OFF — real HTTP requests to the backend.
-                </div>
-              </div>
-              <NSwitch :value="useMocks" @update:value="toggleMocks" />
-            </div>
-            <div class="flex items-center gap-2 text-xs">
-              Status:
-              <NTag v-if="useMocks" type="warning" size="small">MOCKS</NTag>
-              <NTag v-else type="success" size="small">REAL</NTag>
-              <span class="text-(color:--ui-muted)">·</span>
-              <span class="font-mono text-(color:--ui-muted)">{{ baseUrl }}</span>
-            </div>
-          </div>
-
-          <label class="text-sm text-(color:--ui-muted)">
-            REST API base URL
-            <NInput v-model:value="baseUrl" placeholder="/api" class="mt-1" />
-            <div class="mt-1 text-[10px] text-(color:--ui-muted)">
-              Configured via <code class="rounded bg-(--ui-raised) px-1">VITE_API_BASE_URL</code> at build time.
-              Runtime override — planned for the next iteration.
-            </div>
-          </label>
-        </div>
-      </NTabPane>
-
-      <NTabPane name="conn" tab="Backend connection">
-        <div class="grid max-w-lg grid-cols-1 gap-4">
-          <label class="text-sm text-(color:--ui-muted)">
-            MQTT broker URL
-            <NInput placeholder="mqtt://backend.local:1883" class="mt-1" />
-          </label>
-          <label class="text-sm text-(color:--ui-muted)">
-            WebSocket endpoint (visualization)
-            <NInput placeholder="ws://backend.local:9090" class="mt-1" />
-          </label>
-          <NButton type="primary" class="self-start" disabled>
-            Save & reconnect (coming soon)
-          </NButton>
-        </div>
-      </NTabPane>
-
-      <NTabPane name="users" tab="Users">
-        <p class="text-sm text-(color:--ui-muted)">Admin can register operators / engineers here.</p>
-      </NTabPane>
-
-      <NTabPane name="general" tab="General">
-        <div class="grid max-w-lg grid-cols-1 gap-6">
-          <ShiftSettings />
-          <div class="rounded border border-(--ui-border) p-4">
-            <div id="fleet-interval" class="mb-2 text-sm font-medium">Robot polling interval</div>
-            <NRadioGroup aria-labelledby="fleet-interval" size="small" :value="robots.pollSeconds" @update:value="robots.setPollSeconds">
-              <NRadioButton v-for="seconds in FLEET_INTERVALS" :key="seconds" :value="seconds">{{ seconds }} s</NRadioButton>
-            </NRadioGroup>
-            <p class="mt-2 text-xs text-(color:--ui-muted)">
-              Updates robot status from FMS Server. MQTT positions are independent.
-            </p>
-          </div>
-
-          <div class="rounded border border-(--ui-border) p-4">
-            <div id="mission-interval" class="mb-2 text-sm font-medium">Mission polling interval</div>
-            <NRadioGroup aria-labelledby="mission-interval" size="small" :value="missionSeconds" @update:value="setMissionSeconds">
-              <NRadioButton v-for="seconds in MISSION_INTERVALS" :key="seconds" :value="seconds">{{ seconds }} s</NRadioButton>
-            </NRadioGroup>
-            <p class="mt-2 text-xs text-(color:--ui-muted)">Updates the queue, active mission details and timeline.</p>
-          </div>
-
-          <div class="rounded border border-(--ui-border) p-4">
-            <div id="events-interval" class="mb-2 text-sm font-medium">Events polling interval</div>
-            <NRadioGroup aria-labelledby="events-interval" size="small" :value="eventSeconds" @update:value="setEventSeconds">
-              <NRadioButton v-for="seconds in EVENT_INTERVALS" :key="seconds" :value="seconds">{{ seconds }} s</NRadioButton>
-            </NRadioGroup>
-            <p class="mt-2 text-xs text-(color:--ui-muted)">Updates open alarms and the live journal.</p>
-          </div>
-
-          <div class="rounded border border-(--ui-border) p-4">
-            <div class="flex items-center justify-between gap-4">
-              <div>
-                <div class="text-sm font-semibold">Ask before risky actions</div>
-                <div class="text-xs text-(color:--ui-muted)">
-                  When an action has consequences — a map save leaves a dead end or removes the node a robot
-                  stands on, deleting a robot cancels its mission — show them and ask first.
-                  Off — do it at once and show the consequences as a notification.
-                  Saved in this browser.
-                </div>
-              </div>
-              <NSwitch :value="askRisky" @update:value="toggleAskRisky" />
-            </div>
-          </div>
-
-          <div class="rounded border border-(--ui-border) p-4">
-            <div class="mb-3 text-sm font-semibold">Theme</div>
-            <NRadioGroup :value="themeMode" @update:value="setThemeMode">
-              <NRadioButton value="light">☀ Light</NRadioButton>
-              <NRadioButton value="dark">🌙 Dark</NRadioButton>
-              <NRadioButton value="system">🖥 System</NRadioButton>
-            </NRadioGroup>
-            <div class="mt-2 text-[10px] text-(color:--ui-muted)">
-              System follows your device theme. Your choice is saved in this browser.
-            </div>
-          </div>
-        </div>
-      </NTabPane>
-    </NTabs>
-  </NCard>
+  <div class="preferences">
+    <aside aria-label="Settings">
+      <h2>Settings</h2>
+      <button v-for="page in pages" :key="page.id" @click="router.replace({ query: { tab: page.id } })"
+                  :class="{ selected: current === page }" :aria-current="current === page ? 'page' : 'false'">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+          <path :d="page.icon" />
+        </svg>{{ page.title }}
+      </button>
+    </aside>
+    <div class="preference-body">
+      <h2>{{ current.heading }}</h2>
+      <component :is="current.view" />
+    </div>
+  </div>
 </template>
+
+<style>
+.preferences { display: grid; grid-template-columns: 215px minmax(0, 1fr); min-height: 100%; font-size: 13px; }
+.preferences aside { border-right: 1px solid var(--ui-border); background: var(--ui-surface); }
+.preferences h2 { font-size: 15px; font-weight: 500; }
+.preferences aside h2 { padding: 18px 22px; border-bottom: 1px solid var(--ui-border); margin-bottom: 8px; }
+.preferences aside button { cursor: pointer; width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 19px; border-left: 3px solid transparent; }
+.preferences aside svg { width: 17px; height: 17px; color: var(--ui-muted); }
+.preferences aside button:hover, .preferences aside button.selected { background: var(--ui-hover); }
+.preferences aside button.selected { border-color: var(--color-accent); }
+.preferences aside button.selected svg { color: var(--ui-link); }
+.preference-body { width: 100%; max-width: 820px; padding: 19px 28px; min-width: 0; }
+.preference-body > h2 { margin-bottom: 16px; }
+.preferences .setting-block { padding: 18px 20px; border: 1px solid var(--ui-border); border-radius: 5px; background: var(--ui-surface); margin-bottom: 14px; }
+.preferences h3 { font-weight: 500; font-size: 13px; }
+.preferences p { color: var(--ui-muted); font-size: 12px; line-height: 1.55; }
+.preferences h3 + p, .preferences .check + p { margin-top: 6px; }
+.preferences .setting-line, .preferences .settings-actions { display: flex; gap: 10px 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+.preferences .setting-line > div:first-child:not(.n-radio-group) { flex: 1; }
+.preferences .settings-actions { gap: 8px; margin-top: 14px; }
+.preferences .settings-actions > :first-child { margin-right: auto; }
+@media (max-width: 700px) {
+  .preferences { grid-template-columns: minmax(0, 1fr); align-content: start; }
+  .preferences aside { display: flex; flex-wrap: wrap; padding: 5px; border-right: none; border-bottom: 1px solid var(--ui-border); }
+  .preferences aside h2, .preferences aside svg { display: none; }
+  .preferences aside button { width: auto; padding: 7px 9px; border-left: 0; border-bottom: 2px solid transparent; }
+  .preference-body { padding: 14px 12px; }
+  .preferences .setting-block { padding: 13px; }
+}
+</style>

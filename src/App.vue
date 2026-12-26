@@ -94,7 +94,7 @@ onBeforeUnmount(() => {
             'editor-area': $route.name === 'map-editor',
             'overflow-hidden': ['live', 'robots', 'missions', 'events'].includes($route.name),
             'overflow-auto': !['live', 'robots', 'missions', 'events'].includes($route.name),
-            'p-3': !['live', 'robots', 'missions', 'events', 'dashboard', 'map-editor'].includes($route.name),
+            'p-3': !['live', 'robots', 'missions', 'events', 'dashboard', 'settings', 'map-editor'].includes($route.name),
           }">
             <h1 class="sr-only">{{ $route.meta.title }}</h1>
             <RouterView />

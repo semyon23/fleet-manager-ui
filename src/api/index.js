@@ -5,8 +5,7 @@
  *   import { maps, robots } from '@/api'
  *   const list = await maps.listMaps()
  *
- * Мок-режим включается в Settings экране или через
- * localStorage.setItem('fm.api.useMocks', '0')
+ * Мок-режим включается в Settings → Connection.
  */
 
 export * as auth from './auth'
@@ -21,7 +20,6 @@ export {
   ApiError,
   getBaseUrl,
   getMockMode,
-  setMockMode,
   getToken,
   setToken,
 } from './client'

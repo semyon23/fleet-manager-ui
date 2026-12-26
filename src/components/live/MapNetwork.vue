@@ -65,7 +65,7 @@ const arrows = computed(() => roads.value.map(road => {
         <path v-if="s.icon === 'bolt'" d="M2-6 -4 1H0L-2 6 4-1H0Z" fill="var(--ui-text)" />
         <path v-else-if="s.icon === 'loading'" d="M-5-3 0-5 5-3V3L0 5-5 3ZM-5-3 0-1 5-3M0-1V5" stroke="var(--ui-text)" fill="none" />
         <text v-else y="4">{{ s.icon === 'p' ? 'P' : '◆' }}</text>
-        <text y="22">{{ s.name || s.id }}</text>
+        <text v-if="layers.stationLabels" y="22">{{ s.name || s.id }}</text>
       </g>
     </g>
   </g>

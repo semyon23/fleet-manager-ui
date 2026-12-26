@@ -10,16 +10,16 @@ export const NO_DATA_MS = 10_000
  */
 export function livePositionsStatus({ state, lastError, lastPoseAt, onlineRobots, hasPassword, prefix, now }) {
   if (state === 'disabled' || state === 'idle') {
-    return { level: 'off', label: 'Off', hint: 'Live positions are off: mock mode or no mqttUrl in config.js' }
+    return { level: 'off', label: 'Off', hint: 'Live positions are off. Check demo mode and MQTT in Settings → Connection.' }
   }
   const brokerHint = hasPassword
-    ? 'Check mqttUrl, mqttUser and mqttPassword in config.js'
-    : 'mqttPassword is empty in config.js — the broker lets nobody in without it'
+    ? 'Check Settings → Connection and the configured broker credentials'
+    : 'mqttPassword is empty for this broker. Check Settings → Connection and broker access'
   if (state === 'error' || state === 'closed' || (state === 'connecting' && lastError)) {
     return {
       level: 'error',
       label: 'Offline',
-      hint: `No connection to the MQTT broker${lastError ? ` (${lastError})` : ''}. ${brokerHint}. Robots move only every 5 s.`,
+      hint: `No connection to the MQTT broker${lastError ? ` (${lastError})` : ''}. ${brokerHint}. Positions update through FMS Server only.`,
     }
   }
   if (state === 'connecting') return { level: 'warn', label: 'Connecting…', hint: 'Connecting to the MQTT broker' }
