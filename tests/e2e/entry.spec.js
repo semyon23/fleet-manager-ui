@@ -1,5 +1,18 @@
 import { expect, test } from '@playwright/test'
 
+// The page clock controls the session timer. Seek CSS animations separately.
+const frame = (page, ms) => page.locator('main').evaluate((main, ms) => {
+  for (const animation of main.getAnimations({ subtree: true })) {
+    animation.pause()
+    animation.currentTime = ms
+  }
+  const center = selector => {
+    const { x, y, width, height } = main.querySelector(selector).getBoundingClientRect()
+    return { x: x + width / 2, y: y + height / 2, width }
+  }
+  return { east: center('.east'), south: center('.south'), compass: center('.compass'), needle: center('.needle') }
+}, ms)
+
 for (const reducedMotion of ['no-preference', 'reduce']) {
   test(`demo sign-in opens the original route after the traffic splash (${reducedMotion})`, async ({ page }) => {
     const apiCalls = []
@@ -33,27 +46,38 @@ for (const reducedMotion of ['no-preference', 'reduce']) {
     await password.fill('admin')
     await page.clock.pauseAt(new Date('2026-01-01T09:00:00Z'))
     await password.press('Enter')
-    const splash = page.getByRole('status').filter({ hasText: 'FMS traffic control' })
+    const splash = page.getByRole('status').filter({ hasText: 'Starting COMPASS...' })
     await expect(splash).toBeVisible()
-    const fleet = page.locator('.ce-fleet:visible')
-    await expect(fleet.locator('[data-amr]')).toHaveCount(3)
-    const loadedRobot = fleet.locator('[data-amr="01"]')
-    await expect(loadedRobot.locator('.ce-cargo')).toHaveCount(1)
-    await expect(fleet.locator('.ce-cargo')).toHaveCount(1)
-    const initialPose = await loadedRobot.getAttribute('transform')
-    await page.clock.runFor(900)
+    await expect(splash).toContainText(/v\d+\.\d+\.\d+/)
+    await expect(splash.locator('.traffic > g')).toHaveCount(6)
     if (reducedMotion === 'reduce') {
-      await expect(loadedRobot).toHaveAttribute('transform', initialPose)
+      expect(await page.locator('main').evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0)
     } else {
-      await expect(loadedRobot).not.toHaveAttribute('transform', initialPose)
+      const before = await frame(page, 1650)
+      const crossing = await frame(page, 1800)
+      const after = await frame(page, 1950)
+      expect(before.south.y).toBeLessThan(before.east.y)
+      expect(crossing.south.y).toBeCloseTo(crossing.east.y)
+      expect(after.south.y).toBeGreaterThan(after.east.y)
+      expect(before.east.x).toBeLessThan(crossing.south.x)
+      expect(after.east.x).toBeCloseTo(before.east.x)
+      expect((await frame(page, 2500)).east.x).toBeGreaterThan(after.south.x)
+      const end = await frame(page, 3000)
+      expect(end.needle.x).toBeGreaterThan(end.compass.x)
+      expect(end.needle.y).toBeLessThan(end.compass.y)
+      expect(end.needle.x).not.toBeCloseTo(crossing.needle.x)
+      for (const { needle, compass } of [before, crossing, after, end]) {
+        expect(Math.hypot(needle.x - compass.x, needle.y - compass.y)).toBeLessThan(compass.width / 8)
+      }
     }
-    await page.clock.fastForward(2599)
+    await page.clock.fastForward(3499)
     await expect(splash).toBeVisible()
     expect(apiCalls).toEqual([])
     expect(mqttConnections).toBe(0)
     await page.clock.fastForward(1)
     const settings = page.getByRole('heading', { name: 'Settings', level: 1 })
     await expect(settings).toBeVisible()
+    await expect(splash).toHaveCount(0)
     await page.clock.resume()
     await expect(page).toHaveURL(originalUrl)
     await expect.poll(() => apiCalls.length).toBeGreaterThan(0)
@@ -94,7 +118,7 @@ test('login uses the saved theme and fits a narrow screen', async ({ page }) => 
   await expect(root).toHaveAttribute('data-theme', 'dark')
   await expect(login).toHaveCSS('background-color', 'rgb(38, 47, 61)')
   await expect(logo).toBeVisible()
-  await expect(page.locator('.ce-fleet')).toHaveCount(0)
+  await expect(page.getByRole('status')).toHaveCount(0)
   expect((await logo.boundingBox()).x).toBeLessThan((await form.boundingBox()).x)
 
   await page.setViewportSize({ width: 320, height: 568 })

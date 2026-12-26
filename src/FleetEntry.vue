@@ -1,10 +1,11 @@
 <script setup>
-import { nextTick, onBeforeUnmount, ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import App from './App.vue'
 import EntryLogin from './components/EntryLogin.vue'
-import warehouseSvg from './assets/entry/warehouse.svg?raw'
-import { playWarehouseTraffic, SPLASH_DURATION_MS } from './assets/entry/traffic'
+import EntrySplash from './components/EntrySplash.vue'
+import logo from './assets/header/logo.svg?raw'
 
+const splashDurationMs = 3500
 const sessionKey = 'fm.demo.signedIn'
 
 function initialPhase() {
@@ -15,140 +16,137 @@ function initialPhase() {
 }
 
 const phase = ref(initialPhase())
-const warehouse = ref(null)
 let splashTimer
-let stopTraffic
 
-async function signIn() {
+function signIn() {
   if (phase.value !== 'login') return
   phase.value = 'splash'
-  await nextTick()
-  if (!warehouse.value) return
-  stopTraffic = playWarehouseTraffic(warehouse.value.querySelector('svg'))
   splashTimer = window.setTimeout(() => {
-    stopTraffic()
     try {
       sessionStorage.setItem(sessionKey, '1')
     } catch { /* Keep this document signed in without persisting the demo flag. */ }
     phase.value = 'workspace'
-  }, SPLASH_DURATION_MS)
+  }, splashDurationMs)
 }
 
-onBeforeUnmount(() => {
-  window.clearTimeout(splashTimer)
-  stopTraffic?.()
-})
+onBeforeUnmount(() => window.clearTimeout(splashTimer))
 </script>
 
 <template>
   <App v-if="phase === 'workspace'" />
-  <EntryLogin v-else-if="phase === 'login'" @signed-in="signIn" />
-  <div v-else class="entry is-splash">
-    <header class="entry-header">
-      <svg width="24" height="24" viewBox="43 29 28 27" aria-hidden="true">
-        <path d="M45 43h9l6-12h9L57 54h-9Z" fill="#b4ed72" />
-      </svg>
-      <span>FLEET MANAGER</span>
-    </header>
-    <main class="entry-layout">
-      <section class="entry-brand" aria-labelledby="entry-title">
-        <div class="entry-identity">
-          <h1 id="entry-title" class="entry-title" aria-label="COMPASS Fleet Control">
-            <span class="wordmark">COMPASS</span>
-            <span class="entry-divider" aria-hidden="true"></span>
-            <span class="entry-product">Fleet<br />Control</span>
-          </h1>
-          <p class="entry-subtitle">Manage your robot fleet</p>
-        </div>
-        <!-- Inline the bundled artwork so its three robots can move independently. -->
-        <div ref="warehouse" class="entry-warehouse" aria-hidden="true" v-html="warehouseSvg"></div>
-      </section>
-      <div class="entry-status" role="status">
-        FMS traffic control
-        <span class="sr-only">Opening fleet workspace. A robot carrying a carton crosses first, followed by two more robots.</span>
-        <div class="entry-track" aria-hidden="true">
-          <div :style="{ animationDuration: SPLASH_DURATION_MS + 'ms' }"></div>
-        </div>
+  <main v-else :class="phase">
+    <div class="layout">
+      <EntrySplash v-if="phase === 'splash'" />
+      <div v-once class="identity">
+        <svg class="compass" viewBox="-80 -80 160 160" fill="none" aria-hidden="true">
+          <g stroke="currentColor">
+            <line v-for="tick in 60" :key="tick" :transform="`rotate(${tick * 6})`"
+                  y1="-70" :y2="tick % 5 ? -65 : -61" />
+            <path d="M0-78V-57M0 57V78M-78 0H-57M57 0H78" stroke-width="1.5" />
+          </g>
+          <path transform="rotate(45)" d="M0-76V-63" stroke="var(--color-accent)" stroke-width="2.5" />
+          <path class="needle" transform="rotate(45)" d="M0-33 16.5 18 0 4.5-16.5 18Z" fill="currentColor" />
+        </svg>
+        <div class="logo" v-html="logo"></div>
       </div>
-    </main>
-  </div>
+      <Transition name="form">
+        <EntryLogin v-if="phase === 'login'" @signed-in="signIn" />
+      </Transition>
+    </div>
+  </main>
 </template>
 
 <style scoped>
-.entry {
-  --ui-wordmark-start: #bfdbfe;
-  --ui-wordmark-end: #60a5fa;
-  display: flex;
-  min-height: 100%;
-  min-height: 100dvh;
-  flex-direction: column;
-  color-scheme: dark;
-  color: #eaf2f4;
-  background: radial-gradient(ellipse at 36% 62%, #233b49, #172831 42%, #10171f 92%);
-}
-.entry-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 21px clamp(18px, 4vw, 46px);
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: .065em;
-}
-.entry-layout {
+main {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(244px, .85fr);
+  place-items: center;
+  min-height: 100dvh;
+  padding: 32px;
+  background: var(--ui-canvas);
+  color: var(--ui-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.login { background-image: url('./assets/entry/routes.svg'); background-size: cover; background-position: center; }
+.layout {
+  display: grid;
+  width: min(100%, 924px);
+  grid-template-columns: minmax(0, 1fr) 360px;
   align-items: center;
-  gap: clamp(14px, 3vw, 42px);
-  width: min(100%, 1080px);
-  margin: auto;
-  padding: 24px clamp(20px, 5vw, 58px) 72px;
+  gap: clamp(64px, 11vw, 164px);
 }
-.entry-brand { min-width: 0; container-type: inline-size; }
-.entry-identity { width: fit-content; text-align: left; }
-.entry-title {
-  display: flex;
-  align-items: center;
-  gap: .65em;
-  font-size: clamp(18px, 7.2cqi, 34px);
-  line-height: 1;
+.identity {
+  display: grid;
+  justify-items: center;
+  gap: 34px;
+  background: var(--ui-canvas);
+  box-shadow: 0 0 28px 18px var(--ui-canvas);
 }
-.entry-title .wordmark {
-  font-weight: 400;
+.compass { width: 150px; color: var(--ui-link); }
+.logo { width: min(100%, 368px); }
+.logo :deep(svg) { width: 100%; height: auto; }
+/* Обводка цветом фона утончает только буквы увеличенного логотипа. */
+.logo :deep(path) {
+  stroke: var(--ui-canvas);
+  stroke-width: .42px;
+  stroke-linejoin: round;
 }
-.entry-divider {
-  width: .13em;
-  height: 1.2em;
-  border-radius: 99px;
-  background: var(--color-accent);
+@media (max-width: 740px) {
+  .login { padding: 24px 16px; }
+  .layout { grid-template-columns: minmax(0, 360px); justify-content: center; gap: 32px; }
+  .identity { gap: 18px; }
+  .compass { width: 88px; }
+  .logo { width: min(84%, 272px); }
 }
-.entry-product {
-  color: #b3c8cf;
-  font-size: .55em;
-  font-weight: 600;
-  line-height: 1.1;
-  letter-spacing: .18em;
-  text-transform: uppercase;
+@media (max-height: 540px) and (max-width: 740px) {
+  .login .compass { display: none; }
+  .layout { gap: 20px; }
 }
-.entry-subtitle { margin-top: 6px; color: #b3c8cf; font-size: clamp(13px, 4cqi, 18px); }
-.entry-warehouse { margin-top: 14px; }
-.entry-warehouse :deep(svg) { display: block; width: 100%; height: auto; max-height: 250px; }
-.is-splash .entry-layout { display: flex; flex-direction: column; gap: 10px; text-align: center; }
-.is-splash .entry-brand { width: min(580px, 100%); }
-.is-splash .entry-identity { margin-inline: auto; }
-.is-splash .entry-warehouse { margin-top: 4px; }
-.is-splash .entry-warehouse :deep(svg) { height: clamp(160px, 26vw, 245px); }
-.entry-status { width: min(240px, 82%); color: #c5d6dc; font-size: 13px; }
-.entry-track { height: 3px; margin-top: 9px; overflow: hidden; border-radius: 4px; background: #364c58; }
-.entry-track > div { height: 100%; background: #b4ed72; transform-origin: left; animation: fill-track linear both; }
-@keyframes fill-track { from { transform: scaleX(0); } to { transform: scaleX(1); } }
-@media (prefers-reduced-motion: reduce) {
-  .entry-track > div { animation: none; }
+
+.splash {
+  --scene-width: min(100vw, 177.778dvh);
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
 }
-@media (max-width: 570px) {
-  .entry-header { padding: 15px 20px; }
-  .entry-layout { grid-template-columns: minmax(0, 1fr); gap: 15px; padding: 12px 20px 32px; }
-  .is-splash .entry-layout { padding-inline: 6px; }
-  .is-splash .entry-warehouse { margin-top: 14px; }
+.splash .identity {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: var(--scene-width);
+  aspect-ratio: 16 / 9;
+  display: block;
+  background: none;
+  box-shadow: none;
+  pointer-events: none;
+}
+.splash .logo, .splash .compass {
+  position: absolute;
+  transform: translate(-50%, -50%);
+}
+.splash .logo { left: 29%; top: 42%; width: 40%; }
+.splash .compass { left: 71.5%; top: 43%; width: 16%; }
+@media (max-aspect-ratio: 1/1) {
+  .splash .identity { width: 100%; height: 100%; }
+  .splash .logo { left: 50%; top: 50%; width: min(76vw, 400px); }
+  .splash .compass { left: 50%; top: 32%; width: min(32vw, 18dvh); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .form-leave-active { grid-column: -2; animation: disappear .2s ease-out forwards; pointer-events: none; }
+  .splash .identity { animation: appear .28s ease-out .12s backwards; }
+  .splash { animation: disappear .5s ease-in 3s forwards; }
+  .splash .needle {
+    animation: align 2.6s cubic-bezier(.36, 0, .18, 1) .4s both;
+  }
+}
+@media (max-width: 740px) {
+  .form-leave-active { display: none; }
+}
+@keyframes appear { from { opacity: 0; } }
+@keyframes disappear { to { opacity: 0; } }
+@keyframes align {
+  from { transform: rotate(45deg); }
+  to { transform: rotate(405deg); }
 }
 </style>
