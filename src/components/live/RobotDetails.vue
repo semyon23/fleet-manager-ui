@@ -18,7 +18,6 @@ const props = defineProps({
   stale: Boolean,
   routesStale: Boolean,
   pollError: Boolean,
-  updatesPaused: Boolean,
 })
 const alarms = useAlarmsStore()
 const active = computed(() => alarms.sorted.filter(a => a.active && a.robotId === props.robot.id))
@@ -35,7 +34,6 @@ const step = computed(() => {
   return null
 })
 const reason = computed(() => {
-  if (props.updatesPaused) return 'Fleet updates paused'
   if (props.diagnosis.kind !== 'unexplained') return props.diagnosis.title
   if (props.snapshot.status === 'loading') return 'Checking the current mission step…'
   if (props.snapshot.status === 'unavailable') return 'Current mission details unavailable'
@@ -104,7 +102,7 @@ const placing = ref(false)
           style="width: min(610px, 96vw)" :bordered="true" @update:show="v => !v && (diagnostics = '')">
     <DiagnosticsPanel v-if="diagnostics" :initial-tab="diagnostics" :robot="robot" :snapshot="snapshot"
                       :active="active" :stale="stale" :positioned="positioned" :poll-error="pollError"
-                      :updates-paused="updatesPaused" :route="route" :routes-stale="routesStale" />
+                      :route="route" :routes-stale="routesStale" />
   </NModal>
 </template>
 

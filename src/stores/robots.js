@@ -2,6 +2,17 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { availabilityStateOf } from '../lib/availability'
 
+export const FLEET_INTERVALS = [1, 2, 5, 10, 30]
+const INTERVAL_KEY = 'fm.fleet.pollSeconds'
+
+function savedInterval() {
+  try {
+    const seconds = Number(localStorage.getItem(INTERVAL_KEY))
+    if (FLEET_INTERVALS.includes(seconds)) return seconds
+  } catch { /* Хранилище браузера недоступно. */ }
+  return 5
+}
+
 export const useRobotsStore = defineStore('robots', () => {
   // Стартуем ВСЕГДА с пустого списка — и в mock, и в real.
   // Демо-роботы удалены по фидбеку Семёна 2026-08-31: пользователь должен
@@ -26,20 +37,21 @@ export const useRobotsStore = defineStore('robots', () => {
 
   // === Глобальный polling: GET /fms/robots ===
   // Запускается один раз из App.vue.onMounted, доступен во всех views.
-  // Статус парка обновляем раз в 5 секунд. Позиции дополнительно поступают по MQTT.
-  const POLL_MS = 5000
-  const pollingActive = ref(false)
+  const pollSeconds = ref(savedInterval())
+  let pending = false
   const lastPollAt = ref(null)
   const lastPollError = ref(null)
   let pollTimer = null
   let revision = 0
 
   async function pollOnce() {
+    if (pending) return
+    pending = true
     // Старый ответ GET не должен отменять регистрацию, изменение или удаление.
     const started = revision
     // Ленивый импорт — иначе циклическая зависимость stores/api.
-    const api = await import('../api')
     try {
+      const api = await import('../api')
       const fresh = await api.robots.listRobots()
       if (started !== revision) return
       mergeRobots(fresh)
@@ -52,34 +64,42 @@ export const useRobotsStore = defineStore('robots', () => {
     } catch (e) {
       if (started !== revision) return
       lastPollError.value = e.code ? `${e.code} — ${e.message}` : (e.message || 'poll failed')
+    } finally {
+      pending = false
     }
   }
 
-  function startTimer() {
-    if (pollTimer) return
-    pollOnce()
-    pollTimer = setInterval(pollOnce, POLL_MS)
+  function schedulePoll() {
+    clearInterval(pollTimer)
+    pollTimer = setInterval(pollOnce, pollSeconds.value * 1000)
   }
+
+  function setPollSeconds(seconds) {
+    if (!FLEET_INTERVALS.includes(seconds) || pollSeconds.value === seconds) return
+    pollSeconds.value = seconds
+    try { localStorage.setItem(INTERVAL_KEY, String(seconds)) } catch { /* Только для текущей сессии. */ }
+    if (pollTimer !== null) schedulePoll()
+  }
+
   function stopTimer() {
-    if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+
+  function syncVisibility() {
+    if (typeof document !== 'undefined' && document.hidden) return stopTimer()
+    if (pollTimer !== null) return
+    pollOnce()
+    schedulePoll()
   }
 
   function startPolling() {
-    pollingActive.value = true
-    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') startTimer()
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', syncVisibility)
+    syncVisibility()
   }
   function stopPolling() {
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', syncVisibility)
     stopTimer()
-    pollingActive.value = false
-  }
-
-  // Вкладка скрыта — не опрашиваем (контракт v2, раздел 9.1); вернулись — сразу опрос и дальше по таймеру
-  if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => {
-      if (!pollingActive.value) return
-      if (document.visibilityState === 'hidden') stopTimer()
-      else startTimer()
-    })
   }
 
   // Только что зарегистрированный робот (ответ api.robots.registerRobot) — сразу в список,
@@ -142,7 +162,7 @@ export const useRobotsStore = defineStore('robots', () => {
   return {
     robots, byId, byState, totalBattery,
     addRobot, updateConfiguration, mergeRobots, removeRobot, applyTelemetry,
-    pollingActive, lastPollAt, lastPollError,
+    pollSeconds, setPollSeconds, lastPollAt, lastPollError,
     startPolling, stopPolling, pollOnce,
   }
 })

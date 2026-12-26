@@ -34,3 +34,61 @@ describe('robots store — pose from MQTT is not overwritten by the older REST p
     expect(store.robots[0].x).toBe(2)
   })
 })
+
+vi.mock('../../src/api', () => ({ robots: { listRobots: vi.fn(async () => []) } }))
+vi.mock('../../src/composables/useRobotMqtt', () => ({ syncRobots: vi.fn() }))
+
+describe('Fleet polling interval', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.useFakeTimers()
+    vi.clearAllMocks()
+  })
+  afterEach(() => {
+    useRobotsStore().stopPolling()
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  it('reschedules one timer, skips hidden tabs and refreshes on return', async () => {
+    const { robots } = await import('../../src/api')
+    const tab = new EventTarget()
+    vi.stubGlobal('document', tab)
+    const store = useRobotsStore()
+    expect(store.pollSeconds).toBe(5)
+    store.startPolling()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(robots.listRobots).toHaveBeenCalledTimes(2)
+    store.setPollSeconds(2)
+    store.setPollSeconds(0)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(robots.listRobots).toHaveBeenCalledTimes(4)
+    tab.hidden = true
+    tab.dispatchEvent(new Event('visibilitychange'))
+    store.setPollSeconds(1)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(robots.listRobots).toHaveBeenCalledTimes(4)
+    tab.hidden = false
+    tab.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(robots.listRobots).toHaveBeenCalledTimes(6)
+    store.stopPolling()
+    tab.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(robots.listRobots).toHaveBeenCalledTimes(6)
+  })
+
+  it('does not overlap slow requests', async () => {
+    const { robots } = await import('../../src/api')
+    let finish
+    robots.listRobots.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const store = useRobotsStore()
+    store.startPolling()
+    store.setPollSeconds(1)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(robots.listRobots).toHaveBeenCalledTimes(1)
+    finish([])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(robots.listRobots).toHaveBeenCalledTimes(2)
+  })
+})

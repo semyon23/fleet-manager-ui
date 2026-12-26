@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { NButton, NInput, NSelect, NSwitch, useMessage } from 'naive-ui'
+import { NButton, NInput, NSelect, useMessage } from 'naive-ui'
 import { useRobotsStore } from '../stores/robots'
 import { useMapsStore } from '../stores/maps'
 import { useAlarmsStore } from '../stores/alarms'
@@ -50,7 +50,7 @@ function select(id) {
 watch(filters, () => {
   if (selected.value && !filtered.value.some(r => r.id === selected.value.id)) select()
 })
-const stale = computed(() => !selected.value || isLastReported(selected.value, store.lastPollError) || !store.pollingActive)
+const stale = computed(() => !selected.value || isLastReported(selected.value, store.lastPollError))
 const snapshot = useSelectedRobotMission(() => selected.value?.lastStateAt && !stale.value ? selected.value : null)
 const diagnosis = computed(() => diagnoseRobot(selected.value, snapshot.value.mission, { pollError: !!store.lastPollError }))
 const configuring = ref(false)
@@ -94,11 +94,6 @@ function registered(id) {
       <NSelect v-model:value="filters.mode" :options="modeOptions" size="small" aria-label="Mode filter" placeholder="All modes" clearable />
       <button type="button" class="reset" @click="resetFilters">Reset</button>
       <span class="result">{{ filtered.length }} / {{ rows.length }} robots</span>
-      <label class="updates"><NSwitch size="small" aria-label="Automatic updates" :value="store.pollingActive"
-             @update:value="v => v ? store.startPolling() : store.stopPolling()" />
-        {{ store.pollingActive ? 'Live · 5 s' : 'Updates paused' }}
-        <time v-if="store.lastPollAt">{{ store.lastPollAt.toLocaleTimeString('en-GB') }}</time>
-      </label>
     </div>
     <div v-if="store.lastPollError || alarms.error" class="notice" role="status">
       <span v-if="store.lastPollError">Robot updates unavailable. {{ store.lastPollAt ? 'Showing last known data.' : '' }}</span>
@@ -119,8 +114,7 @@ function registered(id) {
           <RouterLink :to="{ name: 'live', query: { robotId: selected.id } }">Show on map</RouterLink>
         </div>
         <RobotDetails :key="selected.id" :robot="selected" :snapshot="snapshot" :diagnosis="diagnosis"
-                      :positioned="hasPosition(selected)" :stale="stale" :poll-error="!!store.lastPollError"
-                      :updates-paused="!store.pollingActive">
+                      :positioned="hasPosition(selected)" :stale="stale" :poll-error="!!store.lastPollError">
           <template #actions>
             <NButton size="small" :loading="pending" :disabled="stale || selected.lifecycle !== 'ACTIVE'" @click="togglePause">
               {{ selected.paused ? 'Resume' : 'Pause' }}
@@ -141,14 +135,13 @@ function registered(id) {
 
 <style scoped>
 .fleet { height: 100%; display: flex; flex-direction: column; font-size: 13px; }
-.toolbar, .filters, .updates, header, .links { display: flex; align-items: center; gap: 10px; }
+.toolbar, .filters, header, .links { display: flex; align-items: center; gap: 10px; }
 .toolbar, .filters, header { padding: 6px 12px; background: var(--ui-surface); border-bottom: 1px solid var(--ui-border); }
 .toolbar, header { justify-content: space-between; }
 .filters { flex-wrap: wrap; gap: 8px; padding-block: 9px; }
 .filters .n-select { width: 148px; }
 .filters .search { width: 215px; }
-.updates, .result, .identity, .links { color: var(--ui-muted); font-size: 12px; }
-.updates { margin-left: auto; font-variant-numeric: tabular-nums; }
+.result, .identity, .links { color: var(--ui-muted); font-size: 12px; }
 .result { border-left: 1px solid var(--ui-border); padding-left: 12px; }
 a, .reset { color: var(--ui-link); cursor: pointer; }
 a:hover, .reset:hover { text-decoration: underline; }
@@ -167,7 +160,6 @@ aside :deep(.actions) { display: grid; grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 820px) {
   .filters .n-select, .filters .search { width: calc(50% - 4px); }
-  .updates time { display: none; }
   .toolbar, .filters { padding: 6px 8px; }
   .fleet { overflow-y: auto; }
   .workspace { min-height: 190px; }

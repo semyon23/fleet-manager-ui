@@ -831,7 +831,7 @@ GET /fms/events?source=&type=&robotId=&missionId=&alarmId=&from=&to=&limit=&befo
 
 | Что | Запрос | Интервал |
 |---|---|---|
-| Роботы | `GET /fms/robots` | 5 с |
+| Роботы | `GET /fms/robots` | 5 с по умолчанию. В Settings → General можно выбрать 1, 2, 5, 10 или 30 с |
 | Активные миссии | `GET /fms/missions?state=QUEUED,ASSIGNED,RUNNING,PAUSED,CANCELING` | 3 с |
 | Тревоги: неподтверждённые и активные (8.3) | `GET /fms/alarms?acknowledged=false`, `GET /fms/alarms?active=true` | 5 с |
 | Журнал — первая страница, пока он открыт | `GET /fms/events?...` (8.4) | 5 с |

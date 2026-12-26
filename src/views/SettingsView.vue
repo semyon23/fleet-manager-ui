@@ -2,10 +2,12 @@
 import { ref } from 'vue'
 import { NCard, NInput, NButton, NTabs, NTabPane, NSwitch, NTag, NRadioGroup, NRadioButton, useMessage } from 'naive-ui'
 import { getMockMode, setMockMode, getBaseUrl } from '../api'
+import { FLEET_INTERVALS, useRobotsStore } from '../stores/robots'
 import { useTheme } from '../composables/useTheme'
 import { askBeforeRisky, setAskBeforeRisky } from '../composables/useRiskyAction'
 
 const msg = useMessage()
+const robots = useRobotsStore()
 const useMocks = ref(getMockMode())
 const baseUrl = ref(getBaseUrl())
 const { mode: themeMode, setMode: setThemeMode } = useTheme()
@@ -81,6 +83,16 @@ function toggleMocks(v) {
 
       <NTabPane name="general" tab="General">
         <div class="grid max-w-lg grid-cols-1 gap-6">
+          <div class="rounded border border-(--ui-border) p-4">
+            <div id="fleet-interval" class="mb-2 text-sm font-medium">Robot polling interval</div>
+            <NRadioGroup aria-labelledby="fleet-interval" size="small" :value="robots.pollSeconds" @update:value="robots.setPollSeconds">
+              <NRadioButton v-for="seconds in FLEET_INTERVALS" :key="seconds" :value="seconds">{{ seconds }} s</NRadioButton>
+            </NRadioGroup>
+            <p class="mt-2 text-xs text-(color:--ui-muted)">
+              Updates robot status from FMS Server. MQTT positions are independent.
+            </p>
+          </div>
+
           <div class="rounded border border-(--ui-border) p-4">
             <div class="flex items-center justify-between gap-4">
               <div>

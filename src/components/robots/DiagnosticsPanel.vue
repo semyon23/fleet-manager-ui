@@ -12,7 +12,7 @@ import { diagnoseRobot } from '../../lib/robotDiagnostics'
 
 const props = defineProps({
   initialTab: String, robot: Object, snapshot: Object, active: Array, route: Object,
-  positioned: Boolean, stale: Boolean, routesStale: Boolean, pollError: Boolean, updatesPaused: Boolean,
+  positioned: Boolean, stale: Boolean, routesStale: Boolean, pollError: Boolean,
 })
 const tab = ref(props.initialTab)
 const alarms = useAlarmsStore()
@@ -33,10 +33,10 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
 
 <template>
   <div class="report">
-    <p v-if="stale" class="notice">{{ updatesPaused ? 'Fleet updates paused' : 'Last known robot data' }}</p>
+    <p v-if="stale" class="notice">Last known robot data</p>
     <NTabs v-model:value="tab" type="line" size="small">
       <NTabPane name="overview" tab="Overview">
-        <RobotDiagnostics v-if="!updatesPaused" :robot="robot" :mission-snapshot="snapshot" :poll-error="pollError" />
+        <RobotDiagnostics :robot="robot" :mission-snapshot="snapshot" :poll-error="pollError" />
         <dl>
           <dt>Model</dt><dd>{{ robot.model }}</dd>
           <dt>Connection</dt><dd>{{ robot.connection }}</dd>

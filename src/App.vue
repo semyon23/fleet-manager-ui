@@ -63,7 +63,7 @@ const health = useBackendHealth()
 const robotMqtt = useRobotMqtt()
 
 onMounted(() => {
-  // Глобальный опрос GET /fms/robots раз в 5 с: всё, что считает fms (статус, готовность, миссия).
+  // Глобальный опрос GET /fms/robots: всё, что считает fms (статус, готовность, миссия).
   robots.startPolling()
   // Открытые тревоги раз в 5 с: значок в шапке виден на любой странице (контракт 8.3)
   useAlarmsStore().startPolling()

@@ -167,3 +167,22 @@ test('Fleet combines selectors and follows changes in confirmed robot status', a
   await page.getByRole('button', { name: 'Reset', exact: true }).click()
   await expect(page.locator('tbody tr')).toHaveCount(2)
 })
+
+test('Fleet updates automatically and the browser remembers the interval from General settings', async ({ page }) => {
+  const { fleet } = await open(page)
+  await expect(page.getByRole('switch')).toHaveCount(0)
+  await expect(page.getByText('Updates paused')).toHaveCount(0)
+  await page.getByRole('link', { name: /Settings$/ }).click()
+  await page.getByText('General', { exact: true }).click()
+  await expect(page.getByRole('radio', { name: '5 s', exact: true })).toBeChecked()
+  const fast = page.getByRole('radio', { name: '1 s', exact: true })
+  await page.locator('label').filter({ has: fast }).click()
+  await expect(fast).toBeChecked()
+  await page.reload()
+  await page.getByText('General', { exact: true }).click()
+  await expect(fast).toBeChecked()
+  await page.getByRole('navigation').getByRole('link', { name: 'Robots', exact: true }).click()
+  await expect(page.locator('tbody')).toContainText('71%')
+  fleet[0].status.power.stateOfCharge = 69
+  await expect(page.locator('tbody')).toContainText('69%', { timeout: 3500 })
+})
