@@ -2,7 +2,9 @@
 import { computed } from 'vue'
 import { mapRoads } from '../../lib/liveMap'
 import { zoneTypeMeta } from '../../lib/vda5050'
-import { stationKindMeta } from '../../lib/theme'
+import { stationMeta, stationVisible, stationLabels } from '../../lib/stations'
+import StationSymbol from '../StationSymbol.vue'
+import StationGeometry from '../StationGeometry.vue'
 
 const props = defineProps({
   map: { type: Object, required: true },
@@ -24,7 +26,8 @@ const zones = computed(() => (props.map.zones || []).map(zone => {
     points: zone.vertices.map(p => [props.padding + p.u, props.padding + p.v].join(',')).join(' '),
   }
 }))
-const stations = computed(() => (props.map.stations || []).map(s => ({ ...s, ...stationKindMeta(s.kind) })))
+const stations = computed(() => (props.map.stations || []).filter(s=>stationVisible(s,props.layers)))
+const names = computed(()=>stationLabels(stations.value,props.unit))
 const at = point => `translate(${props.padding + point.u} ${props.padding + point.v}) scale(${props.unit})`
 const arrows = computed(() => roads.value.map(road => {
   const length = road.length / props.unit
@@ -58,14 +61,14 @@ const arrows = computed(() => roads.value.map(road => {
         <text v-if="layers.nodeLabels" y="-9">{{ node.name || node.id }}</text>
       </g>
     </g>
-    <g v-if="layers.stations">
+    <g :transform="'translate('+padding+' '+padding+')'">
+      <StationGeometry :stations="stations" :waypoints="map.waypoints" :links="layers.interactions" :unit="unit" :resolution="map.meta.resolution"/>
+    </g>
+    <g>
       <g v-for="s in stations" :key="s.id" class="station" :transform="at(s)">
-        <title>{{ s.label }} · {{ s.name || s.id }}</title>
-        <rect x="-9" y="-9" width="18" height="18" rx="4" fill="var(--ui-surface)" :stroke="s.color" stroke-width="1.6" />
-        <path v-if="s.icon === 'bolt'" d="M2-6 -4 1H0L-2 6 4-1H0Z" fill="var(--ui-text)" />
-        <path v-else-if="s.icon === 'loading'" d="M-5-3 0-5 5-3V3L0 5-5 3ZM-5-3 0-1 5-3M0-1V5" stroke="var(--ui-text)" fill="none" />
-        <text v-else y="4">{{ s.icon === 'p' ? 'P' : '◆' }}</text>
-        <text v-if="layers.stationLabels" y="22">{{ s.name || s.id }}</text>
+        <title>{{ stationMeta(s).label }} · {{ s.name || s.id }}</title>
+        <StationSymbol :meta="stationMeta(s)"/>
+        <text v-if="layers.stationLabels && names.has(s.id)" y="22">{{ s.name || s.id }}</text>
       </g>
     </g>
   </g>

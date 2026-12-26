@@ -1,4 +1,5 @@
 <script setup>
+import { stationVisible } from '../lib/stations'
 import { useRobotsStore } from '../stores/robots'
 import { useAlarmsStore } from '../stores/alarms'
 import { useMapsStore } from '../stores/maps'
@@ -364,7 +365,7 @@ const markersInDrawOrder = computed(() => selectedMarker.value
   : visibleMarkers.value)
 
 const labels = computed(() => {
-  const stations = layers.value.stations ? (activeMap.value?.stations || []).map(s => ({ x: PADDING + s.u, y: PADDING + s.v })) : []
+  const stations = (activeMap.value?.stations || []).filter(s=>stationVisible(s,layers.value)).map(s => ({ x: PADDING + s.u, y: PADDING + s.v }))
   return labelLayout([...markersInDrawOrder.value].reverse(), stations, perScreenPx.value, robotSize.value.length, layers.value)
 })
 

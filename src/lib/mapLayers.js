@@ -2,7 +2,8 @@ import { ref, watch } from 'vue'
 
 export const layerGroups = [
   ['Map', [['background', 'Floor plan'], ['grid', 'Metric grid'], ['zones', 'Zones'],
-    ['roads', 'Roads'], ['nodeLabels', 'Node names'], ['stations', 'Stations'], ['stationLabels', 'Station names']]],
+    ['roads', 'Roads'], ['nodeLabels', 'Node names'], ['stations', 'Stations'],
+    ['storage', 'Storage locations'], ['equipment', 'Equipment'], ['interactions', 'Interaction points'], ['stationLabels', 'Station names']]],
   ['FMS routes', [['routes', 'Released route'], ['planned', 'Planned route · pending release'],
     ['goals', 'Mission goals']]],
   ['Robots', [['robotLabels', 'Robot names'], ['missions', 'Mission labels'],
@@ -10,6 +11,7 @@ export const layerGroups = [
 ]
 export const defaultLayers = {
   background: true, grid: true, zones: true, roads: true, nodeLabels: false, stations: true, stationLabels: true,
+  storage:true, equipment:true, interactions:false,
   routes: true, planned: true, goals: true, robotLabels: true, missions: true, robotPath: true, intermediate: true,
 }
 const key = 'fm.liveMap.layers'

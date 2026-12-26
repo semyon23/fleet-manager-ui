@@ -16,6 +16,8 @@ const o = props.edit.options
         <label>ΔX (m)<input type="number" step="0.1" v-model.number="o.dx"></label>
         <label>ΔY (m)<input type="number" step="0.1" v-model.number="o.dy"></label>
       </div>
+      <label v-if="edit.hasApproaches" class="studio-check"><input type="checkbox" v-model="o.withApproaches">Include approach points</label>
+      <p v-if="edit.hasApproaches && !o.withApproaches">Unselected approach points stay in place. Copies share their links.</p>
       <p>Positive X moves right. Positive Y moves up.</p>
     </template>
     <template v-else-if="edit.mode==='extend' || edit.mode==='trim'">

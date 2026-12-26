@@ -557,3 +557,27 @@ test('wheel events animate together, stop at fit and keep a followed robot cente
   })
   expect(offset).toBeLessThan(2)
 })
+
+test('Live Map separates storage, equipment, interaction points and names from legacy stations',async({page})=>{
+  const profile={version:1,width:1.2,length:1,angle:30,side:'bottom',clearance:.5}
+  const stations=[
+    {id:'Old',u:20,v:50,kind:'parking'},
+    {id:'A01',u:60,v:50,kind:'custom',compassStation:{...profile,type:'storage'},interactionNodeIds:['p']},
+    {id:'CV01',u:120,v:50,kind:'custom',compassStation:{...profile,type:'conveyor'}},
+  ]
+  await openLiveMap(page,[],{stations,waypoints:[{id:'p',u:60,v:70,theta:1}]})
+  const svg=page.locator('svg.map')
+  await expect(svg.locator('.station')).toHaveCount(3)
+  await expect(svg.locator('.station-footprint')).toHaveCount(2)
+  await page.getByRole('button',{name:'Layers'}).click()
+  const toggle=name=>page.getByRole('checkbox',{name,exact:true}).click()
+  await toggle('Interaction points')
+  await expect(svg.locator('.interaction-point')).toHaveCount(1)
+  await toggle('Station names')
+  await expect(svg.locator('.station text')).toHaveCount(0)
+  await toggle('Equipment')
+  await expect(svg.locator('[data-station-type="conveyor"]')).toHaveCount(0)
+  await toggle('Storage locations')
+  await expect(svg.locator('.interaction-point, .station-footprint')).toHaveCount(0)
+  await expect(svg.locator('.station')).toHaveCount(1)
+})

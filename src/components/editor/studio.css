@@ -107,3 +107,8 @@
 .placement-tools { display:grid; grid-template-columns:1fr auto 1fr; gap:5px }
 .placement-tools button { font-size:12px; padding-inline:5px }
 .precision-panel [role=alert],.studio-form [role=alert] { color:var(--ui-text); border-left:3px solid #d78040; padding-left:8px }
+.station-palette button { justify-content:flex-start; padding-inline:5px; font-size:12px }
+.station-palette svg { flex:none }
+.station-access { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px }
+.station-access button { overflow-wrap:anywhere }
+.studio-content:has(.station-panel) { flex:1; min-height:0 }

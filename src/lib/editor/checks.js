@@ -1,3 +1,4 @@
+import { footprint, stationOverlaps, stationSpec } from '../stations'
 import { checkRoute, routeNetwork } from './routeCheck'
 import { validateMap } from '../validateMap'
 
@@ -32,13 +33,24 @@ export function networkIssues(map) {
     }
     if (++groups > 1) issues.push({ kind: 'node', id: start, message: 'Disconnected network · ' + queue.length + ' points near ' + start })
   }
+  for (const [a,b] of stationOverlaps(map.stations,map.meta?.resolution)) {
+    issues.push({ kind:'node',id:a.id,message:a.id+' · Overlaps '+b.id })
+  }
   for (const s of map.stations) {
+    if (stationSpec(s) && !footprint(s,map.meta?.resolution))
+      issues.push({ kind:'node',id:s.id,message:s.id+' · Invalid station dimensions or orientation' })
+    const direct = forward.get(s.id).length || backward.get(s.id).length
+    const used = new Set()
     for (const id of s.interactionNodeIds || []) {
       if (!ids.has(id) || id === s.id) {
         issues.push({ error: true, kind: 'node', id: s.id, message: s.id + ' · Invalid approach point ' + id })
-      } else if (!forward.get(id).length || !backward.get(id).length) {
-        issues.push({ kind: 'node', id: s.id, message: s.id + ' · Check access to ' + id })
+      } else if (used.has(id)) {
+        issues.push({ kind:'node',id:s.id,message:s.id+' · Duplicate approach '+id })
+      } else if (!direct && (!forward.get(id).length || !backward.get(id).length)) {
+        const missing = [!backward.get(id).length && 'entry', !forward.get(id).length && 'exit'].filter(Boolean)
+        issues.push({ kind:'node',id:s.id,message:s.id+' · '+id+' · Missing '+missing.join(' and ') })
       }
+      used.add(id)
     }
   }
   return issues
@@ -49,7 +61,7 @@ export function inspectMap(map) {
   const issue = (message, error) => {
     const match = /^(?:Duplicate )?(edge|node|station|waypoint|zones?)(?: ID:)? ([^: ]+)/i.exec(message)
     const type = match?.[1].toLowerCase()
-    return { message, error, id: match?.[2], kind: type === 'edge' ? 'edge' : type?.startsWith('zone') ? 'zone' : 'node' }
+    return { message, error, id: match?.[2] || /^Duplicate ID: (\S+)/.exec(message)?.[1], kind: type === 'edge' ? 'edge' : type?.startsWith('zone') ? 'zone' : 'node' }
   }
   return [...errors.map(m => issue(m, true)), ...networkIssues(map), ...warnings.map(m => issue(m, false))]
     .sort((a, b) => Number(!!b.error) - Number(!!a.error))

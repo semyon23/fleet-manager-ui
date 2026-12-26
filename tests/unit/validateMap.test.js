@@ -101,7 +101,7 @@ describe('validateMap', () => {
     const v = validateMap(makeMap({
       stations: [{ id: 's1', u: 0, v: 0, kind: 'charge', interactionNodeIds: [] }],
     }))
-    expect(v.warnings.some((w) => w.includes('interactionNodeIds пусто'))).toBe(true)
+    expect(v.warnings.some((w) => w.includes('No approach point or direct road'))).toBe(true)
   })
 
   it('ошибка на maxSpeed 0 — по такому ребру не проехать', () => {

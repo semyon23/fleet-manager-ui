@@ -35,7 +35,12 @@ import { parseLif } from '../lib/importLif'
 import { validateMap } from '../lib/validateMap'
 import { graphConfigs } from '../lib/graphConfig'
 import * as api from '../api'
-import { STATION_KINDS, stationColorFor, stationIconFor } from '../lib/theme'
+import StationSymbol from '../components/StationSymbol.vue'
+import StationGeometry from '../components/StationGeometry.vue'
+import StationPanel from '../components/editor/StationPanel.vue'
+import { stationTypes, stationMeta, stationSpec, stationLabels } from '../lib/stations'
+import { approachHeading } from '../lib/editor/stations'
+import { useStationEditor } from '../composables/useStationEditor'
 import { useSequentialIds } from '../composables/useSequentialIds'
 import { useAxisTicks } from '../composables/useAxisTicks'
 import ActionListEditor from '../components/editor/ActionListEditor.vue'
@@ -279,7 +284,6 @@ function applySnapshot(snap) {
   syncFromStore()
 }
 
-// STATION_KINDS/stationColorFor/stationIconFor теперь в lib/theme.js (единая палитра)
 const nextStationKind = ref('charge')
 
 // === sync store <-> v-network-graph ===
@@ -342,7 +346,8 @@ function onViewClick(evt) {
   } else if (tool.value === 'node' || tool.value === 'batch-points' || tool.value === 'batch-lines') {
     createNodeAt(u, v)
   } else if (tool.value === 'station') {
-    createStationAt(u, v)
+    if (station.mode) station.pin(u,v)
+    else createStationAt(u, v)
   } else if (tool.value === 'select') {
     selectedNodes.value = []
     selectedEdges.value = []
@@ -431,9 +436,9 @@ function addNodeToGraph(wp) {
 function addStationToGraph(s) {
   const name = s.name || s.id
   const old = nodes[s.id]
-  if (!old || old.name !== name || old.__stationKind !== s.kind) {
-    nodes[s.id] = { name, pointId: s.id, color: stationColorFor(s.kind), __kind: 'station',
-      __stationKind: s.kind, __stationIcon: stationIconFor(s.kind) }
+  const meta = stationMeta(s)
+  if (!old || old.name !== name || old.meta?.type !== meta.type) {
+    nodes[s.id] = { name, pointId:s.id, color:meta.color, __kind:'station', meta }
   }
   placePoint(s)
 }
@@ -655,14 +660,20 @@ const gridIntervalInLayout = computed(() => {
   return Math.max(0.5, gridInterval.value / res)
 })
 
+const approachIds = computed(()=>new Set((map.value?.stations || []).flatMap(s=>s.interactionNodeIds)))
+const orientedApproaches = computed(()=>new Set((map.value?.waypoints || [])
+  .filter(w=>approachIds.value.has(w.id) && Number.isFinite(w.theta)).map(w=>w.id)))
+const stationNames = computed(()=>stationLabels(map.value?.stations || [],1/zoomLevel.value))
 const dynamicConfig = computed(() => ({
   ...graphConfigs,
   node: {
     ...graphConfigs.node,
-    draggable: tool.value === 'select' && !pickingStation.value && !edit.mode,
+    draggable: tool.value === 'select' && !pickingStation.value && !edit.mode && !station.mode,
     selectable: !pickingStation.value && ['node', 'batch-points', 'batch-lines', 'select', 'station'].includes(tool.value),
     normal: { ...graphConfigs.node.normal, radius: n => simplePoint(n) ? 2.5 : 5 },
     label: { ...graphConfigs.node.label, visible: n => showLabels.value && !simplePoint(n) &&
+      (!orientedApproaches.value.has(n.pointId) || selectedIds.value.has(n.pointId) || !showNodeHints.value || showAllPoints.value) &&
+      (n.__kind !== 'station' || stationNames.value.has(n.pointId) || selectedStation.value?.id===n.pointId) &&
       !(tool.value === 'route' && routeCheck.ids.includes(n.pointId)) &&
       (!dense.value || n.__kind === 'station' || selectedIds.value.has(n.pointId)) },
   },
@@ -775,6 +786,7 @@ function doExportGeoJson() {
 }
 function doExportLif() {
   if (!checkBeforeExport()) return
+  if (map.value.stations.some(stationSpec)) msg.warning('LIF omits station geometry. Use COMPASS JSON for a full backup.')
   const l = exportLif(map.value)
   downloadJson(`${map.value.name.replace(/\s+/g, '_')}.lif.json`, l)
   msg.success(`Exported LIF ${l.metaInformation.lifVersion}`)
@@ -789,7 +801,9 @@ async function doExportLifMulti() {
   if (!store.maps.length) return
   // В списке карт нет графа — открываем все
   try { await Promise.all(store.maps.map(m => store.loadFull(m.id))) } catch (e) { return msg.error('Maps not loaded: ' + e.message) }
-  const l = exportLifMulti(store.maps.map(m => store.get(m.id)))
+  const layouts = store.maps.map(m => store.get(m.id))
+  if (layouts.some(m=>m.stations?.some(stationSpec))) msg.warning('LIF omits station geometry. Use COMPASS JSON for a full backup.')
+  const l = exportLifMulti(layouts)
   downloadJson(`fleet-manager-multi.lif.json`, l)
   msg.success(`Exported multi-layout LIF: ${l.layouts.length} layouts`)
 }
@@ -1008,7 +1022,7 @@ const filteredStations = computed(() => {
   if (!map.value) return []
   const q = search.value.toLowerCase()
   return (map.value.stations || []).filter((s) =>
-    !q || s.id.toLowerCase().includes(q) || (s.name || '').toLowerCase().includes(q)
+    !q || s.id.toLowerCase().includes(q) || (s.name || '').toLowerCase().includes(q) || stationMeta(s).label.toLowerCase().includes(q)
   )
 })
 const filteredZones = computed(() => {
@@ -1200,6 +1214,11 @@ function onKey(e) {
   const tag = e.target?.tagName
   if (showPreview.value || showHelp.value || showConflict.value || showCopy.value || showReview.value || saving.value) return
   if (context.value && e.key==='Escape') { context.value = null; return }
+  if (station.mode) {
+    if (e.key==='Escape') { station.cancel(); return }
+    if (e.key==='Enter' && !['BUTTON','SELECT'].includes(tag)) { e.preventDefault(); station.apply(); return }
+    if (!['INPUT','SELECT'].includes(tag)) return
+  }
   if (edit.mode && (e.key==='Delete' || e.key==='Backspace') && tag!=='INPUT') { e.preventDefault(); return }
   if (edit.mode && e.key==='Escape') { edit.cancel(); return }
   if (edit.mode && e.key==='Enter' && !['BUTTON','SELECT'].includes(tag)) {
@@ -1985,10 +2004,11 @@ const corridorShapes = computed(() => {
 })
 
 const nodeHints = computed(() => {
-  if (!showNodeHints.value || !map.value) return []
+  if (!map.value || (!showNodeHints.value && !selectedWaypoint.value)) return []
   const res = map.value.meta.resolution
   const out = []
   for (const w of map.value.waypoints) {
+    if (!showNodeHints.value && w!==selectedWaypoint.value) continue
     const p = layouts.nodes[w.id]
     if (!p) continue
     const d = w.allowedDeviationXY
@@ -2072,6 +2092,7 @@ function clearSelection() {
 function resetTools() {
   context.value = null
   edit.cancel()
+  station.cancel()
   stopZoom()
   clearSelection()
   tool.value = 'select'
@@ -2089,6 +2110,7 @@ function resetTools() {
 function choose(next) {
   context.value = null
   edit.cancel()
+  station.cancel()
   checking.value = browserOpen.value = inspectorHidden.value = false
   pickingStation.value = null
   if (tool.value !== next) clearSelection()
@@ -2155,6 +2177,15 @@ const chosenEdges = computed(() => {
   return map.value.edges.filter(e => ids.has(e.id) || (points.has(e.from) && points.has(e.to)))
 })
 const edit = usePrecisionEdits({ map, tool, selectedNodes, selectedEdges, chosenEdges, reserveNodeIds, applyEdit, clearSelection })
+const station = useStationEditor({map,tool,selectedNodes,choose,applyEdit,reserveNodeIds,newStationId})
+const linkedStations = computed(()=>selectedWaypoint.value
+  ? map.value.stations.filter(s=>s.interactionNodeIds.includes(selectedWaypoint.value.id)) : [])
+const directStation = computed(()=>selectedStation.value && map.value.edges.some(e=>
+  e.from===selectedStation.value.id || e.to===selectedStation.value.id))
+function pickType(t) {
+  nextStationKind.value=t.kind
+  if (t.type!==t.kind) station.begin(t.type)
+}
 const context = ref(null)
 const pointTools = ['move','copy','mirror']
 const roadTools = ['offset','branches','extend','trim']
@@ -2311,6 +2342,7 @@ const cornerPreview = computed(() => {
   return f.arc ? pointsAttr(arcSample(f.arc)) : ''
 })
 const hint = computed(() => {
+  if (station.mode) return station.editing ? 'Review station changes · Enter to apply · Esc to cancel' : 'Click the first center · Enter to apply · Esc to cancel'
   if (edit.mode) return 'Blue · proposed geometry   Orange · previous geometry   Enter to apply · Esc to cancel'
   if (exact.value) return '0° points right · 90° points up · Enter to apply · Esc to cancel'
   if (pickingStation.value) return 'Click an approach point · Esc to cancel'
@@ -2418,10 +2450,10 @@ const hint = computed(() => {
               ]"
               @click="selectNode(s.id)"
             >
-              <span class="h-3 w-3 rounded-sm" :style="`background: ${stationColorFor(s.kind)}`"></span>
+              <span class="h-3 w-3 rounded-sm" :style="`background: ${stationMeta(s).color}`"></span>
               <div class="flex flex-1 flex-col overflow-hidden">
                 <span class="truncate font-medium">{{ s.name || s.id }}</span>
-                <span class="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">{{ s.kind }} · {{ s.id }}</span>
+                <span class="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">{{ stationMeta(s).label }} · {{ s.id }}</span>
               </div>
             </button>
           </div>
@@ -2587,6 +2619,7 @@ const hint = computed(() => {
                 <circle v-for="(p,i) in arrayPreview.points" :key="'point'+i" :cx="p.u" :cy="p.v"
                   :r="4 / zoomLevel" fill="var(--ui-primary)" />
               </g>
+              <StationGeometry :stations="map.stations" :resolution="map.meta.resolution" :unit="1/zoomLevel"/>
               <line v-for="(p,i) in approachLines" :key="'access'+i"
                 :x1="selectedStation.u" :y1="selectedStation.v" :x2="p.x" :y2="p.y"
                 :stroke-width="2 / zoomLevel" stroke="#e9a23b" :stroke-dasharray="5 / zoomLevel" />
@@ -2634,6 +2667,14 @@ const hint = computed(() => {
 
           <!-- Ручки выбранной зоны — поверх узлов. pointerdown.prevent гасит и pan графа. -->
           <template #handles>
+            <g v-if="station.preview?.patch" class="station-preview" pointer-events="none">
+              <StationGeometry :stations="station.preview.changed" :waypoints="station.preview.patch.waypoints || map.waypoints"
+                :resolution="map.meta.resolution" :unit="1/zoomLevel" links preview/>
+              <line v-for="([a,b],i) in station.preview.links" :key="i" :x1="a.u" :y1="a.v" :x2="b.u" :y2="b.v"
+                stroke="var(--ui-primary)" :stroke-width="2/zoomLevel"/>
+            </g>
+            <StationGeometry v-if="edit.preview?.movedStations?.length" :stations="edit.preview.movedStations"
+              :waypoints="edit.preview.patch.waypoints" :resolution="map.meta.resolution" :unit="1/zoomLevel" links preview/>
             <EditPreview v-if="edit.mode" :preview="edit.preview" :zoom="zoomLevel"/>
             <RoadDimension v-if="pathPreview?.end" :path="pathPreview" :zoom="zoomLevel" :bounds="graph?.getViewBox()"/>
             <RouteOverlay v-if="tool==='route'" :check="routeCheck" :zoom="zoomLevel"/>
@@ -2667,37 +2708,13 @@ const hint = computed(() => {
             </g>
           </template>
 
-          <!-- Кастомный рендер нод: waypoint = круг (дефолт из config),
-               station = rounded square + белая иконка типа.
-               Реализовано через #override-node — координаты (0,0) уже
-               центрированы в позиции ноды через parent <g transform="…"> -->
           <template #override-node="{ nodeId, config }">
-            <template v-if="nodes[nodeId]?.__kind === 'station'">
-              <rect
-                x="-16" y="-16" width="32" height="32" rx="6"
-                :fill="nodes[nodeId].color"
-                stroke="#ffffff" stroke-width="1.5"
-              />
-              <!-- Иконка внутри квадрата -->
-              <g pointer-events="none" fill="#ffffff" stroke="none">
-                <template v-if="nodes[nodeId].__stationIcon === 'bolt'">
-                  <path d="M-3 -9 L 4 -1 L 0 -1 L 3 9 L -4 1 L 0 1 Z" />
-                </template>
-                <template v-else-if="nodes[nodeId].__stationIcon === 'p'">
-                  <text x="0" y="5" text-anchor="middle" font-size="16" font-weight="700" font-family="system-ui, sans-serif">P</text>
-                </template>
-                <template v-else-if="nodes[nodeId].__stationIcon === 'loading'">
-                  <path d="M0 -9 L 4 -3 L 1 -3 L 1 3 L 4 3 L 0 9 L -4 3 L -1 3 L -1 -3 L -4 -3 Z" />
-                </template>
-                <template v-else-if="nodes[nodeId].__stationIcon === 'star'">
-                  <polygon points="0,-9 2.6,-2.8 9,-2.8 3.9,1.2 5.9,7.4 0,3.6 -5.9,7.4 -3.9,1.2 -9,-2.8 -2.6,-2.8" />
-                </template>
-              </g>
-            </template>
+            <StationSymbol v-if="nodes[nodeId]?.__kind === 'station'" :meta="nodes[nodeId].meta"
+              :selected="selectedIds.has(nodeId)" :transform="'scale('+(1/zoomLevel)+')'"/>
             <!-- Waypoint (дефолтный кружок из config) -->
             <circle
               v-else
-              cx="0" cy="0"
+              cx="0" cy="0" :transform="approachIds.has(nodeId) ? 'scale('+(1/zoomLevel)+')' : null"
               :r="typeof config.radius === 'function' ? config.radius(nodes[nodeId]) : config.radius"
               :fill="typeof config.color === 'function' ? config.color(nodes[nodeId]) : config.color"
               :stroke="typeof config.strokeColor === 'function' ? config.strokeColor(nodes[nodeId]) : (config.strokeColor || '#ffffff')"
@@ -2772,10 +2789,11 @@ const hint = computed(() => {
       <aside v-if="inspectionVisible" class="studio-inspector">
         <div class="studio-inspector-bar">
           <span>{{ checking ? 'Validation' : 'Properties' }}</span>
-          <button title="Hide panel" @click="edit.cancel(); checking = false; inspectorHidden = true">×</button>
+          <button title="Hide panel" @click="station.cancel(); edit.cancel(); checking = false; inspectorHidden = true">×</button>
         </div>
-        <div class="studio-content" :key="edit.mode || (checking ? 'checks' : tool)">
-          <PrecisionPanel v-if="edit.mode" :edit="edit"/>
+        <div class="studio-content" :key="station.mode || edit.mode || (checking ? 'checks' : tool)">
+          <StationPanel v-if="station.mode" :draft="station"/>
+          <PrecisionPanel v-else-if="edit.mode" :edit="edit"/>
           <NetworkCheck v-else-if="checking" :map="map" :issues="issues" @locate="locate" @route="showRoute"/>
           <RoutePanel v-else-if="tool==='route'" :check="routeCheck" @fit="fitRoute"/>
           <JunctionPanel v-else-if="tool==='junction'" :roads="roads" @apply="tryEdit(roads.apply)"/>
@@ -2866,7 +2884,13 @@ const hint = computed(() => {
             </div>
             <div v-if="tool==='station'" class="studio-form">
               <h3>Place station</h3>
-              <button v-for="k in STATION_KINDS" :key="k.value" :aria-pressed="nextStationKind===k.value" @click="nextStationKind=k.value">{{ k.label }}</button>
+              <div class="studio-pair station-palette">
+                <button v-for="t in stationTypes" :key="t.type" :aria-pressed="nextStationKind===t.type" @click="pickType(t)">
+                  <svg width="20" height="20" viewBox="-11 -11 22 22" aria-hidden="true"><StationSymbol :meta="t"/></svg>{{ t.label }}
+                </button>
+              </div>
+              <p>Click to place a standard station. Storage and equipment open setup.</p>
+              <button @click="station.begin(nextStationKind)">Dimensions and array</button>
             </div>
             <div v-if="['node','batch-points'].includes(tool)" class="studio-form">
               <h3>Place point</h3>
@@ -2874,6 +2898,7 @@ const hint = computed(() => {
               <label v-if="tool==='node'" class="studio-check"><input type="checkbox" v-model="fastCreate">Connect to previous point</label>
             </div>
             <div v-if="tool==='select' && (selectedNodes.length || chosenEdges.length)" class="studio-form operations">
+              <button v-if="station.selected.length>1" @click="station.begin()">Edit stations ({{ station.selected.length }})</button>
               <div v-if="chosenEdges.length" class="studio-pair">
                 <button v-for="key in roadTools" :key="key" @click="edit.begin(key)">{{ editLabels[key] }}</button>
               </div>
@@ -2971,6 +2996,18 @@ const hint = computed(() => {
                 </div>
               </div>
               <button v-if="connectedNodes.length===2 && !cornerInfo" class="studio-control" @click="mergeSelected">Merge straight sections</button>
+              <div v-if="linkedStations.length" class="studio-form">
+                <h3>Interaction point</h3>
+                <div v-for="s in linkedStations" :key="s.id">
+                  <button @click="selectNode(s.id)">Station · {{ s.id }}</button>
+                  <div class="studio-pair mt-1">
+                    <button @click="setWaypointOptional('theta',approachHeading(s,selectedWaypoint,'face'))">Face station</button>
+                    <button @click="setWaypointOptional('theta',approachHeading(s,selectedWaypoint,'back'))">Back to station</button>
+                  </div>
+                </div>
+                <button @click="setWaypointOptional('theta',undefined)">Any heading</button>
+                <p>Set a fixed heading and tolerances below.</p>
+              </div>
               <details><summary>Advanced · VDA 5050</summary>
               <div class="rounded border border-slate-200 dark:border-slate-700 p-2">
                 <div class="grid grid-cols-2 gap-2">
@@ -3052,20 +3089,9 @@ const hint = computed(() => {
                 Name
                 <NInput :value="selectedStation.name || selectedStation.id" @update:value="(v) => updateStationField('name', v)" size="small" />
               </label>
-              <div>
-                <div class="mb-1 text-xs text-slate-500 dark:text-slate-400">Kind</div>
-                <div class="flex flex-wrap gap-1">
-                  <button
-                    v-for="k in STATION_KINDS"
-                    :key="k.value"
-                    :class="[
-                      'rounded border px-2 py-1 text-xs transition',
-                      selectedStation.kind === k.value ? 'border-(--ui-primary) bg-(--ui-primary) text-(color:--ui-on-primary)' : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800',
-                    ]"
-                    :style="selectedStation.kind === k.value ? null : { borderColor: k.color }"
-                    @click="updateStationField('kind', k.value)"
-                  >{{ k.label }}</button>
-                </div>
+              <div class="studio-form">
+                <button @click="station.begin()">{{ stationMeta(selectedStation).label }} · Station setup</button>
+                <p v-if="stationSpec(selectedStation)">{{ selectedStation.compassStation.width }} × {{ selectedStation.compassStation.length }} m · {{ selectedStation.compassStation.angle }}°</p>
               </div>
               <div class="studio-pair">
                 <label v-for="axis in ['x', 'y']" :key="axis">{{ axis.toUpperCase() }} (m)
@@ -3075,8 +3101,13 @@ const hint = computed(() => {
               <div class="studio-form">
                 <label>Description<NInput :value="selectedStation.description || ''" size="small" @update:value="v => updateStationField('description',v)"/></label>
                 <h3>Approach points</h3>
-                <button v-for="id in selectedStation.interactionNodeIds" :key="id" :title="'Remove ' + id"
-                  @click="updateStationField('interactionNodeIds', selectedStation.interactionNodeIds.filter(p => p !== id))">{{ id }} ×</button>
+                <p v-if="directStation">Roads connect directly. Route Check uses the station itself.</p>
+                <p v-else-if="!selectedStation.interactionNodeIds.length">Link a road point or add one in Station setup.</p>
+                <div v-for="id in selectedStation.interactionNodeIds" :key="id" class="station-access">
+                  <button :disabled="!nodes[id]" @click="selectNode(id)">{{ id }}</button>
+                  <button :title="'Remove ' + id" @click="updateStationField('interactionNodeIds', selectedStation.interactionNodeIds.filter(p => p !== id))">×</button>
+                </div>
+                <button @click="showRoute(null,selectedStation.id)">Check route to station</button>
                 <button :aria-pressed="!!pickingStation" @click="pickingStation = pickingStation ? null : selectedStation.id">
                   {{ pickingStation ? 'Cancel selection' : 'Pick on map' }}
                 </button>

@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { NAutoComplete, NInput, NCheckbox } from 'naive-ui'
 import {
   BLOCKING_TYPES, BLOCKING_HINTS, actionsForScope, predefinedAction, parseParamValue, formatParamValue,
@@ -31,6 +31,15 @@ function typeOptions(value) {
 
 function commit(list) {
   emit('update:actions', list)
+}
+
+const template = ref('pick')
+const deviceType = ref('')
+const deviceAction = computed(()=>['lift','lower'].includes(template.value))
+function addTemplate() {
+  const actionType = deviceAction.value ? deviceType.value.trim() : template.value
+  if (actionType) commit([...props.actions, { actionId:newActionId(), actionType, blockingType:'HARD', actionParameters:[] }])
+  deviceType.value=''
 }
 
 function addAction() {
@@ -92,6 +101,19 @@ function paramHint(a, key) {
     <div class="mb-1 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
       <span>{{ title }} ({{ actions.length }})</span>
     </div>
+    <details v-if="scope==='node' && !missionStep && withId">
+      <summary>Action templates</summary>
+      <div class="studio-form">
+        <p>Map actions apply on visits to this point. Use Missions for a single task.</p>
+        <label>Operation<select v-model="template" @change="deviceType=''">
+          <option value="pick">Pick</option><option value="drop">Drop</option>
+          <option value="lift">Lift</option><option value="lower">Lower</option>
+          <option value="startCharging">Start charging</option><option value="stopCharging">Stop charging</option>
+        </select></label>
+        <label v-if="deviceAction">Device action type<input class="studio-id" v-model="deviceType" placeholder="From robot configuration"></label>
+        <button :disabled="deviceAction && !deviceType.trim()" @click="addTemplate">Add template</button>
+      </div>
+    </details>
     <div class="space-y-2">
       <div v-for="(a, i) in actions" :key="a.actionId || i" class="rounded border border-slate-200 dark:border-slate-700 p-2">
         <div class="mb-1.5 flex items-center gap-1">

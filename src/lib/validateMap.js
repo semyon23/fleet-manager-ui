@@ -60,8 +60,8 @@ export function validateMap(map) {
 
   // 6. Station без interactionNodeIds — просто warning, не ошибка
   for (const s of stations) {
-    if (!(s.interactionNodeIds || []).length) {
-      warnings.push(`Station ${s.id}: interactionNodeIds пусто — робот не сможет к ней подъехать`)
+    if (!connected.has(s.id) && !(s.interactionNodeIds || []).length) {
+      warnings.push(`Station ${s.id}: No approach point or direct road`)
     }
   }
 

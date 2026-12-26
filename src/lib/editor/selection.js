@@ -1,3 +1,4 @@
+import { stationSpec } from '../stations'
 import { reserveEdgeId } from '../roadEdit'
 
 export function transformPoints(map, ids, operation, value = 0) {
@@ -18,7 +19,16 @@ export function transformPoints(map, ids, operation, value = 0) {
     const position = operation.startsWith('align') ? mean(axis) : points[0][axis] + step * index
     return [p.id, { [axis]: position }]
   }))
-  const move = p => positions.has(p.id) ? { ...p, ...positions.get(p.id) } : p
+  const move = p => {
+    if (!positions.has(p.id)) return p
+    const out = { ...p, ...positions.get(p.id) }
+    if (operation==='rotate') {
+      const spec = stationSpec(p)
+      if (spec) out.compassStation = { ...spec, angle:spec.angle+value }
+      if (Number.isFinite(p.theta)) out.theta = Math.atan2(Math.sin(p.theta+angle),Math.cos(p.theta+angle))
+    }
+    return out
+  }
   return { waypoints: map.waypoints.map(move), stations: map.stations.map(move) }
 }
 

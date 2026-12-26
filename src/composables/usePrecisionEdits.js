@@ -20,15 +20,17 @@ function changes(map, patch) {
   const after = new Map(patch.edges.map(e=>[e.id,e]))
   const lines = (edges,other,nodes) => edges.filter(e=>other.get(e.id)!==e || moved.has(e.from) || moved.has(e.to))
     .map(e=>[nodes.get(e.from),nodes.get(e.to)]).filter(([a,b])=>a && b)
-  return { patch, points, removed, lines:lines(patch.edges,before,next), oldLines:lines(map.edges,after,old) }
+  const movedStations = (patch.stations || []).filter(s=>moved.has(s.id) || s.compassStation!==old.get(s.id)?.compassStation)
+  return { patch, points, removed, movedStations, lines:lines(patch.edges,before,next), oldLines:lines(map.edges,after,old) }
 }
 
 export function usePrecisionEdits({ map, tool, selectedNodes, selectedEdges, chosenEdges, reserveNodeIds, applyEdit, clearSelection }) {
   const mode = ref('')
-  const options = reactive({ dx:1, dy:0, axis:'vertical', copy:false, distance:1.5, side:1, reverse:false,
+  const options = reactive({ withApproaches:false, dx:1, dy:0, axis:'vertical', copy:false, distance:1.5, side:1, reverse:false,
     first:1, spacing:2, count:3, length:2, direction:'both', speed:1, end:'end' })
   const edges = computed(() => selectedEdges.value.length ? selectedEdges.value : chosenEdges.value.map(e=>e.id))
   const points = computed(() => [...new Set([...selectedNodes.value,...chosenEdges.value.flatMap(e=>[e.from,e.to])])])
+  const hasApproaches = computed(()=>map.value?.stations.some(s=>points.value.includes(s.id) && s.interactionNodeIds.length))
   const preview = computed(() => {
     if (!map.value || !mode.value) return null
     try {
@@ -44,6 +46,7 @@ export function usePrecisionEdits({ map, tool, selectedNodes, selectedEdges, cho
       options.dx = next==='mirror' ? 0 : 1
       options.dy = 0
       options.copy = false
+      options.withApproaches = false
     }
     mode.value = next
   }
@@ -56,5 +59,5 @@ export function usePrecisionEdits({ map, tool, selectedNodes, selectedEdges, cho
   }
   watch([tool, () => map.value?.id, () => map.value?.edges, () => map.value?.waypoints,
     () => map.value?.stations, () => selectedNodes.value.slice(), () => selectedEdges.value.slice()],cancel)
-  return reactive({ mode, options, preview, begin, cancel, apply })
+  return reactive({ mode, options, hasApproaches, preview, begin, cancel, apply })
 }
