@@ -474,3 +474,82 @@ test('Live Map shows metric scale, stations and speed limits and remembers indiv
   await expect(page.getByRole('checkbox', { name: 'Intermediate path' })).not.toBeChecked()
   await expect(page.getByRole('checkbox', { name: 'Path planned by the robot' })).toBeChecked()
 })
+
+test('wheel zoom keeps the map point under the cursor and the readout uses map metres', async ({ page }) => {
+  await openLiveMap(page, [])
+  const svg = page.locator('svg.map')
+  const image = svg.locator('image')
+  const readout = page.locator('.coordinates')
+  await expect(image).toBeVisible()
+  const original = await image.boundingBox()
+  const x = Math.round(original.x + original.width * .35)
+  const y = Math.round(original.y + original.height * .25)
+  const world = box => ({
+    x: (x - box.x) * 20 / box.width,
+    y: (box.y + box.height - y) * 16 / box.height,
+  })
+  const point = world(original)
+  const expected = 'X ' + point.x.toFixed(2) + ' m Y ' + point.y.toFixed(2) + ' m'
+  await page.mouse.move(x, y)
+  await expect(readout).toHaveText(expected)
+  await page.mouse.wheel(0, -100)
+  await expect.poll(async () => (await image.boundingBox()).width / original.width).toBeCloseTo(1.12, 3)
+  const zoomed = world(await image.boundingBox())
+  expect(zoomed.x).toBeCloseTo(point.x, 3)
+  expect(zoomed.y).toBeCloseTo(point.y, 3)
+  await expect(readout).toHaveText(expected)
+  await page.mouse.wheel(0, 100)
+  await expect.poll(async () => (await image.boundingBox()).width).toBeCloseTo(original.width, 1)
+  await page.mouse.down()
+  await page.mouse.move(x + 60, y - 25, { steps: 4 })
+  await page.mouse.up()
+  await expect(readout).toHaveText(expected)
+  await page.mouse.move(10, 10)
+  await expect(readout).toHaveCount(0)
+  await page.getByRole('button', { name: 'Layers' }).click()
+  await page.getByRole('checkbox', { name: 'Metric grid' }).click()
+  await page.mouse.click(x + 60, y - 25)
+  await expect(page.locator('.scale')).toHaveCount(0)
+  await expect(readout).toHaveText(expected)
+})
+
+test('wheel events animate together, stop at fit and keep a followed robot centered', async ({ page }) => {
+  await openLiveMap(page)
+  const svg = page.locator('svg.map')
+  const first = page.getByRole('button', { name: 'AMR-07 · Idle', exact: true })
+  await expect(first).toBeVisible()
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const initial = await svg.evaluate(el => el.viewBox.baseVal.width)
+  const frames = await svg.evaluate(async el => {
+    const box = el.getBoundingClientRect()
+    const wheel = () => el.dispatchEvent(new WheelEvent('wheel', {
+      deltaY: -100, clientX: box.left + 100, clientY: box.top + 100,
+    }))
+    wheel()
+    wheel()
+    const widths = [el.viewBox.baseVal.width]
+    const end = performance.now() + 500
+    while (performance.now() < end) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      widths.push(el.viewBox.baseVal.width)
+    }
+    return widths
+  })
+  expect(frames[0]).toBe(initial)
+  expect(frames.some(width => width < initial && width > frames.at(-1))).toBe(true)
+  expect(initial / frames.at(-1)).toBeCloseTo(1.12 ** 2, 3)
+  await svg.dispatchEvent('wheel', { deltaY: 100 })
+  await page.getByTitle('Fit to map').click()
+  await expect.poll(() => svg.evaluate(el => el.viewBox.baseVal.width)).toBe(initial)
+  await first.click()
+  await expect(page.getByTitle('Stop following')).toBeVisible()
+  const before = await svg.evaluate(el => el.viewBox.baseVal.width)
+  await svg.dispatchEvent('wheel', { deltaY: -100, clientX: 50, clientY: 50 })
+  await expect.poll(() => svg.evaluate(el => el.viewBox.baseVal.width)).toBeCloseTo(before / 1.12, 2)
+  const offset = await first.evaluate(node => {
+    const box = node.ownerSVGElement.getBoundingClientRect()
+    const { e, f } = node.getScreenCTM()
+    return Math.hypot(e - box.left - box.width / 2, f - box.top - box.height / 2)
+  })
+  expect(offset).toBeLessThan(2)
+})

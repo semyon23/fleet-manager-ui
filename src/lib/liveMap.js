@@ -1,3 +1,10 @@
+// Normalize pixel, line and page deltas. A typical 100 px wheel tick zooms by 12%.
+export function wheelFactor(deltaY, deltaMode) {
+  const scale = deltaMode === 1 ? 32 : deltaMode === 2 ? 200 : 1
+  const pixels = Math.max(-240, Math.min(240, deltaY * scale))
+  return 1.12 ** (-pixels / 100)
+}
+
 // SVG uses map pixels. grid.metres is the side of a major square at the current zoom.
 export function metricGrid(resolution, pixelsPerScreenPx) {
   const metresPerPx = resolution * pixelsPerScreenPx

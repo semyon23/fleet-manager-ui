@@ -12,7 +12,7 @@ import { availabilityStateOf } from '../lib/availability'
 import { createLiveRoutePoller } from '../lib/liveRoutePolling'
 import { releasedPoints, plannedPoints, goalPoints, toPolyline, routePolylines, routeColorFor } from '../lib/robotRoutes'
 import * as api from '../api'
-import { labelLayout, metricGrid } from '../lib/liveMap'
+import { labelLayout, metricGrid, wheelFactor } from '../lib/liveMap'
 import { diagnoseRobot } from '../lib/robotDiagnostics'
 import { worldToPixel } from '../lib/nav2meta'
 import { useSelectedRobotMission } from '../composables/useSelectedRobotMission'
@@ -224,18 +224,65 @@ const ZOOM_STEP = 1.25
 const zoom = ref(1)
 const cameraCenter = ref(null)
 
-function changeZoom(direction, event) {
+const limitZoom = value => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, value))
+let wheelFrame = null
+let wheelTarget = 1
+let wheelAnchor
+let lastFrameAt
+
+function stopWheel() {
+  if (wheelFrame !== null) cancelAnimationFrame(wheelFrame)
+  wheelFrame = null
+}
+onBeforeUnmount(stopWheel)
+watch([following, svgBox], stopWheel)
+
+function changeZoom(direction) {
+  stopWheel()
+  zoom.value = limitZoom(zoom.value * ZOOM_STEP ** direction)
+}
+
+// Keep the same map point under the cursor at every frame. In follow mode the robot stays centered.
+function applyWheel(value) {
   const oldUnit = perScreenPx.value
-  zoom.value = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom.value * ZOOM_STEP ** direction))
-  if (!event || (following.value && selectedMarker.value)) return
-  const box = svgRef.value.getBoundingClientRect()
+  zoom.value = value
+  if (following.value && selectedMarker.value) return
   const delta = oldUnit - perScreenPx.value
   cameraCenter.value = {
-    x: center.value.x + (event.clientX - box.left - box.width / 2) * delta,
-    y: center.value.y + (event.clientY - box.top - box.height / 2) * delta,
+    x: center.value.x + wheelAnchor.x * delta,
+    y: center.value.y + wheelAnchor.y * delta,
+  }
+}
+
+function animateWheel(now) {
+  const elapsed = Math.max(0, now - lastFrameAt)
+  lastFrameAt = now
+  const remaining = Math.log(wheelTarget / zoom.value) * Math.exp(-elapsed / 45)
+  const done = Math.abs(remaining) < 0.001
+  applyWheel(done ? wheelTarget : wheelTarget * Math.exp(-remaining))
+  wheelFrame = done ? null : requestAnimationFrame(animateWheel)
+}
+
+function wheelZoom(event) {
+  const mode = event.deltaMode
+  if (!event.deltaY || !activeMap.value || isDragging.value) return
+  const factor = wheelFactor(event.deltaY, mode)
+  // Reverse immediately instead of finishing the pending zoom in the old direction.
+  if (wheelFrame === null || (wheelTarget - zoom.value) * (factor - 1) < 0) wheelTarget = zoom.value
+  wheelTarget = limitZoom(wheelTarget * factor)
+  if (wheelTarget === zoom.value) return stopWheel()
+  const box = event.currentTarget.getBoundingClientRect()
+  wheelAnchor = { x: event.clientX - box.left - box.width / 2, y: event.clientY - box.top - box.height / 2 }
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    stopWheel()
+    applyWheel(wheelTarget)
+  } else if (wheelFrame === null) {
+    lastFrameAt = performance.now()
+    wheelFrame = requestAnimationFrame(animateWheel)
   }
 }
 function centerMap() {
+  stopWheel()
   following.value = false
   cameraCenter.value = null
 }
@@ -245,6 +292,7 @@ function zoomReset() {
 }
 
 watch(selectedMapId, () => {
+  stopWheel()
   cameraCenter.value = null
   zoom.value = 1
 }, { flush: 'sync' })
@@ -268,6 +316,7 @@ const viewBox = computed(() => {
 const grid = computed(() => metricGrid(activeMap.value?.meta.resolution, perScreenPx.value))
 
 const svgRef = ref(null)
+const mapPlane = ref(null)
 const isDragging = ref(false)
 let dragStart = null
 
@@ -280,6 +329,7 @@ function pan(e) {
   const dy = e.clientY - dragStart.y
   if (!isDragging.value) {
     if (Math.hypot(dx, dy) < 4) return
+    stopWheel()
     dragStart.center = center.value
     isDragging.value = true
     following.value = false
@@ -402,7 +452,7 @@ const routeLines = computed(() => {
                      :empty-message="rosterEmptyMessage" @select="selectRobot" @close="listOpen = false; rosterToggle.focus()" />
       <div class="canvas">
         <svg ref="svgRef" class="map" :class="{dragging: isDragging}" :viewBox="viewBox"
-             @wheel.prevent="changeZoom($event.deltaY < 0 ? 1 : -1, $event)"
+             @wheel.prevent="wheelZoom"
              @pointerdown="startPan" @pointermove="pan" @pointerup="endPan" @pointercancel="endPan"
              @lostpointercapture.self="endPan" @pointerleave="!isDragging && endPan($event)">
           <defs>
@@ -423,7 +473,7 @@ const routeLines = computed(() => {
               <path d="M100 0H0V100" fill="none" stroke="var(--ui-border)" stroke-opacity=".68" :stroke-width="200 / grid.screen" />
             </pattern>
           </defs>
-          <g :class="{tracking: smoothCamera && following}" :style="{transform: `translate(${-center.x}px, ${-center.y}px)`}">
+          <g ref="mapPlane" :class="{tracking: smoothCamera && following}" :style="{transform: `translate(${-center.x}px, ${-center.y}px)`}">
             <image v-if="layers.background && activeMap?.pgmDataUrl" :href="activeMap.pgmDataUrl"
                    :x="PADDING" :y="PADDING" :width="activeMap.width" :height="activeMap.height"
                    preserveAspectRatio="none" filter="url(#floor-tones)" />
@@ -487,6 +537,7 @@ const routeLines = computed(() => {
           <span v-if="following && selectedMarker">{{ lastReported ? 'Last known position' : 'Following' }} · {{ selectedId }}</span>
         </div>
         <MapTools v-if="activeMap" :grid="layers.grid ? grid : null"
+                  :plane="mapPlane" :map="activeMap" :padding="PADDING" :viewport="viewport"
                   :following="following && !!selectedMarker && !lastReported" :can-follow="!!selectedMarker && !lastReported"
                   @zoom="changeZoom" @fit="zoomReset" @center="centerMap" @follow="following = !following" />
       </div>

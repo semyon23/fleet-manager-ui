@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { labelLayout, mapRoads, metricGrid, nearestHeading } from '../../src/lib/liveMap'
+import { labelLayout, mapRoads, metricGrid, nearestHeading, wheelFactor } from '../../src/lib/liveMap'
 
 describe('Live Map geometry', () => {
+  it('keeps wheel motion proportional, reversible and bounded for each delta mode', () => {
+    expect(wheelFactor(-100, 0)).toBeCloseTo(1.12)
+    expect(wheelFactor(100, 0) * wheelFactor(-100, 0)).toBeCloseTo(1)
+    expect(wheelFactor(0, 0)).toBe(1)
+    expect(wheelFactor(-1, 0)).toBeLessThan(1.002)
+    expect(wheelFactor(-3, 1)).toBeCloseTo(wheelFactor(-96, 0))
+    expect(wheelFactor(1, 2)).toBeCloseTo(wheelFactor(200, 0))
+    expect(wheelFactor(-10000, 0)).toBe(wheelFactor(-240, 0))
+  })
+
   it('uses the same physical distance for the scale bar and the major grid cell', () => {
     expect(metricGrid(.05, 1)).toEqual({ metres: 5, size: 100, screen: 100 })
     for (const zoom of [.25, .6, 1, 2, 5]) {
