@@ -139,11 +139,10 @@ export function connectRoadCrossings(map, newEdges, newIds, protectedIds = new S
       replacements.set(id, j.id)
     }
   }
-  const edges = []
+  const split = new Map()
   const usedIds = new Set(map.edges.map(e => e.id))
   for (const s of segments.values()) {
     if (!s.cuts.length && !replacements.has(s.from) && !replacements.has(s.to)) {
-      edges.push(...s.edges)
       continue
     }
     const from = replacements.get(s.from) || s.from
@@ -152,6 +151,8 @@ export function connectRoadCrossings(map, newEdges, newIds, protectedIds = new S
     const chain = [...new Set([from, ...cuts.map(c => c.junction.id), to])]
     for (const e of s.edges) {
       if (chain.length > 2 && e.trajectory) return { error: 'crossing-trajectory' }
+      const parts = []
+      split.set(e, parts)
       const ordered = e.from === s.from ? chain : [...chain].reverse()
       for (let i = 1; i < ordered.length; i++) {
         const from = ordered[i - 1], to = ordered[i]
@@ -162,10 +163,12 @@ export function connectRoadCrossings(map, newEdges, newIds, protectedIds = new S
           if (part.cost) part.cost = 0
           delete part.actions
         }
-        edges.push(part)
+        parts.push(part)
       }
     }
   }
+  // Keep the original order and all untouched records, including incomplete draft roads.
+  const edges = map.edges.flatMap(edge => split.get(edge) || [edge])
   return { ...map, waypoints: waypoints.filter(w => !replacements.has(w.id)), edges, replacements }
 }
 

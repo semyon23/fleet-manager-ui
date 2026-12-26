@@ -1,4 +1,11 @@
 <script setup>
+import RoutePanel from '../components/editor/RoutePanel.vue'
+import RouteOverlay from '../components/editor/RouteOverlay.vue'
+import JunctionPanel from '../components/editor/JunctionPanel.vue'
+import CurvePanel from '../components/editor/CurvePanel.vue'
+import RoadPreview from '../components/editor/RoadPreview.vue'
+import { useRoadTools } from '../composables/useRoadTools'
+import { useRouteCheck } from '../composables/useRouteCheck'
 import SaveReview from '../components/maps/SaveReview.vue'
 import MapCopyDialog from '../components/maps/MapCopyDialog.vue'
 import { downloadMap } from '../lib/mapFiles'
@@ -151,6 +158,9 @@ const conflictVersion = ref(null)
 const previewTab = ref('geojson')
 const showHelp = ref(false)  // ? cheatsheet
 const SHORTCUTS = [
+  { keys: 'P', desc: 'Route Check · pick A and B, then add intermediate stops as needed' },
+  { keys: 'J', desc: 'Intersection · pick a center and confirm with Enter' },
+  { keys: 'C', desc: 'Smooth road · drag or click two ends, then Enter to apply' },
   { keys: 'I / D', desc: 'Array of points / measure distance' },
   { keys: 'V', desc: 'Roam / Select — pan by drag, click node to select' },
   { keys: 'N', desc: 'Node — single point' },
@@ -296,6 +306,13 @@ function onViewClick(evt) {
   if (Date.now() - lastZoneDragEnd < 300) return
   const pos = eventToLayout(evt)
   if (!pos) return
+  if (tool.value === 'junction') return roads.place(pos)
+  if (tool.value === 'route') {
+    const near = nearestNode(pos.x, pos.y, NODE_SNAP_PX / zoomLevel.value)
+    if (near) routeCheck.pick(near.id)
+    return
+  }
+  if (tool.value === 'smooth') return
   // Origin и Calibrate работают с сырыми pixel-координатами (не snap)
   if (tool.value === 'set-origin') {
     handleSetOrigin(pos.x, pos.y)
@@ -409,7 +426,7 @@ function addStationToGraph(s) {
   const name = s.name || s.id
   const old = nodes[s.id]
   if (!old || old.name !== name || old.__stationKind !== s.kind) {
-    nodes[s.id] = { name, color: stationColorFor(s.kind), __kind: 'station',
+    nodes[s.id] = { name, pointId: s.id, color: stationColorFor(s.kind), __kind: 'station',
       __stationKind: s.kind, __stationIcon: stationIconFor(s.kind) }
   }
   placePoint(s)
@@ -497,6 +514,9 @@ function newEdgesBetween(a, b) {
 
 function onNodeClick({ node, event }) {
   if (event?.button > 0) return
+  if (tool.value === 'route') return routeCheck.pick(node)
+  if (tool.value === 'junction') return roads.place(layouts.nodes[node])
+  if (tool.value === 'smooth') return
   if (pickingStation.value) return pickApproach(node)
   if (tool.value === 'measure') return measure({ ...layouts.nodes[node] })
   if (tool.value === 'calibrate' || tool.value === 'set-origin') return onViewClick({ event })
@@ -637,6 +657,7 @@ const dynamicConfig = computed(() => ({
     selectable: !pickingStation.value && ['node', 'batch-points', 'batch-lines', 'select', 'station'].includes(tool.value),
     normal: { ...graphConfigs.node.normal, radius: n => simplePoint(n) ? 2.5 : 5 },
     label: { ...graphConfigs.node.label, visible: n => showLabels.value && !simplePoint(n) &&
+      !(tool.value === 'route' && routeCheck.ids.includes(n.pointId)) &&
       (!dense.value || n.__kind === 'station' || selectedIds.value.has(n.pointId)) },
   },
   edge: {
@@ -1169,6 +1190,12 @@ function onKey(e) {
   if (!map.value) return
   const tag = e.target?.tagName
   if (showPreview.value || showHelp.value || showConflict.value || showCopy.value || showReview.value || saving.value) return
+  if (['route','smooth','junction'].includes(tool.value) && e.key === 'Escape') { choose('select'); return }
+  if (['junction','smooth'].includes(tool.value) && e.key === 'Enter' && tag !== 'BUTTON') {
+    e.preventDefault()
+    tryEdit(roads.apply)
+    return
+  }
   if (e.key === 'Escape' && pickingStation.value) { pickingStation.value = null; return }
   if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
@@ -1207,7 +1234,7 @@ function onKey(e) {
   } else if (e.key === 'm') startBoxSelect()
   else if (e.key === '?') showHelp.value = true
   else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
-    const key = { v: 'select', z: 'zone', r: 'zone-rect', n: 'node', b: 'batch-points',
+    const key = { p: 'route', j: 'junction', c: 'smooth', v: 'select', z: 'zone', r: 'zone-rect', n: 'node', b: 'batch-points',
       l: 'batch-lines', e: 'edge', w: 'road', a: 'arc', s: 'station', o: 'set-origin',
       k: 'calibrate', i: 'array', d: 'measure' }[e.key]
     if (key) choose(key)
@@ -1964,6 +1991,31 @@ const ruler = ref([])
 const pickingStation = ref(null)
 const rotation = ref(90)
 const { wheel, startPan, movePan, stopZoom } = useEditorCamera(graph, zoomLevel, clientToLayout)
+const routeCheck = useRouteCheck(map, tool)
+const roads = useRoadTools({ map, tool, pointer, zoom: zoomLevel, snapUV, pathTarget, nodeTangent,
+  roadStepPx, reserveNodeIds, applyEdit, commitPath, pushHistory, clientToLayout, startPan, movePan })
+function fitRoute() {
+  const points = routeCheck.markers.map(m => m.node)
+  for (const r of routeCheck.result?.roads || routeCheck.result?.accessible || []) points.push(r.a,r.b)
+  if (!graph.value || !points.length) return
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
+  for (const p of points) {
+    left = Math.min(left,p.u)
+    right = Math.max(right,p.u)
+    top = Math.min(top,p.v)
+    bottom = Math.max(bottom,p.v)
+  }
+  const pad = Math.max(12,(right-left)*.13,(bottom-top)*.13)
+  stopZoom()
+  graph.value.setViewBox({ left:left-pad, right:right+pad, top:top-pad, bottom:bottom+pad })
+}
+async function showRoute(from, to) {
+  choose('route')
+  await nextTick()
+  routeCheck.pick(from,0)
+  routeCheck.pick(to,1)
+  fitRoute()
+}
 const issues = computed(() => map.value ? inspectMap(map.value) : [])
 const errorCount = computed(() => issues.value.filter(item => item.error).length)
 const inspectionVisible = computed(() => checking.value || (!inspectorHidden.value && (
@@ -1978,6 +2030,8 @@ function resetTools() {
   stopZoom()
   clearSelection()
   tool.value = 'select'
+  routeCheck.clear()
+  roads.reset()
   pickingStation.value = null
   pendingEdgeStart.value = pendingCalibrationStart.value = null
   pathDraft.value = pathCursor.value = zoneDraft.value = pointer.value = null
@@ -2159,6 +2213,11 @@ const cornerPreview = computed(() => {
 })
 const hint = computed(() => {
   if (pickingStation.value) return 'Click an approach point · Esc to cancel'
+  if (tool.value === 'route') return 'Route Check · click A and B · Esc to exit'
+  if (tool.value === 'junction') return 'Choose the center · Enter to apply · Esc to cancel'
+  if (tool.value === 'smooth') return roads.end && roads.curve.type === 'curve'
+    ? 'Drag handles to adjust tangents and bend · Enter to apply · Esc to cancel'
+    : 'Drag or pick two ends · Enter to apply · Esc to cancel'
   if (checking.value) return 'Choose an issue to locate it on the map'
   if (pathToolHint.value) return pathToolHint.value
   if (zoneToolHint.value) return zoneToolHint.value
@@ -2311,11 +2370,13 @@ const hint = computed(() => {
       </aside>
 
       <!-- CENTER GRAPH -->
-      <main ref="mainRef" class="relative min-w-0 flex-1 overflow-hidden bg-(--ui-canvas)" @mousemove="onGraphMouseMove"
-        @pointerdown.capture="startPan" @pointermove.capture="movePan" @wheel.capture="wheel" @auxclick.prevent>
+      <main ref="mainRef" tabindex="-1" class="relative min-w-0 flex-1 overflow-hidden bg-(--ui-canvas)" @mousemove="onGraphMouseMove"
+        @pointerdown.capture="roads.down" @pointermove.capture="roads.move" @pointerup.capture="roads.up"
+        @pointercancel="roads.reset" @wheel.capture="wheel" @auxclick.prevent>
         <button class="studio-reopen" v-if="inspectorHidden" @click="inspectorHidden=false">Properties ‹</button>
         <v-network-graph
           ref="graph"
+          :class="{ 'route-active': tool==='route' && routeCheck.result }"
           :nodes="nodes"
           :edges="edges"
           v-model:layouts="layouts"
@@ -2472,6 +2533,8 @@ const hint = computed(() => {
 
           <!-- Ручки выбранной зоны — поверх узлов. pointerdown.prevent гасит и pan графа. -->
           <template #handles>
+            <RouteOverlay v-if="tool==='route'" :check="routeCheck" :zoom="zoomLevel"/>
+            <RoadPreview v-if="tool==='smooth' || tool==='junction'" :roads="roads" :zoom="zoomLevel"/>
             <g v-if="selectedZoneHandles">
               <circle
                 v-for="(p, i) in selectedZoneHandles.midpoints" :key="'m' + i"
@@ -2606,9 +2669,11 @@ const hint = computed(() => {
           <button title="Hide panel" @click="checking = false; inspectorHidden = true">×</button>
         </div>
         <div class="studio-content" :key="checking ? 'checks' : tool">
-          <NetworkCheck v-if="checking" :map="map" :issues="issues" @locate="locate"/>
+          <NetworkCheck v-if="checking" :map="map" :issues="issues" @locate="locate" @route="showRoute"/>
+          <RoutePanel v-else-if="tool==='route'" :check="routeCheck" @fit="fitRoute"/>
+          <JunctionPanel v-else-if="tool==='junction'" :roads="roads" @apply="tryEdit(roads.apply)"/>
           <template v-else>
-            <div v-if="['road','arc','edge','batch-lines','array'].includes(tool)" class="studio-form">
+            <div v-if="['road','smooth','arc','edge','batch-lines','array'].includes(tool)" class="studio-form" :class="{ 'smooth-form': tool==='smooth' }">
               <template v-if="tool === 'array'">
                 <h3>Point array</h3>
                 <div class="studio-pair">
@@ -2621,20 +2686,23 @@ const hint = computed(() => {
               </template>
               <template v-else>
                 <h3>Draw road</h3>
-                <div class="studio-pair">
-                  <button v-for="mode of ['road','arc','edge','batch-lines']" :key="mode"
-                    :aria-pressed="tool===mode" @click="choose(mode)">{{ {road:'Straight',arc:'Arc',edge:'Connect','batch-lines':'Polyline'}[mode] }}</button>
+                <div class="studio-pair road-modes">
+                  <button v-for="mode of ['road','smooth','arc','edge','batch-lines']" :key="mode"
+                    :aria-pressed="tool===mode" @click="choose(mode)">{{ {road:'Straight',smooth:'Smooth',arc:'Arc',edge:'Connect','batch-lines':'Polyline'}[mode] }}</button>
                 </div>
               </template>
               <template v-if="tool !== 'array' || arrayOptions.links !== 'none'">
                 <label>Direction<select v-model="doubleWay"><option :value="false">One-way →</option><option :value="true">Two-way ↔</option></select></label>
-                <label>Max speed (m/s)<NInputNumber v-model:value="roadSpeed" size="small" :min="0.01" :step="0.1" :clearable="false" @blur="roadSpeed ||= 1" /></label>
+                <div :class="{ 'studio-pair': isPathTool(tool) || tool==='smooth' }">
+                  <label>Max speed (m/s)<NInputNumber v-model:value="roadSpeed" size="small" :min="0.01" :step="0.1" :clearable="false" @blur="roadSpeed ||= 1" /></label>
+                  <label v-if="isPathTool(tool) || tool==='smooth'">Point spacing (m)<NInputNumber v-model:value="roadSpacing" size="small" :min="0.05" :max="100" :step="0.25" /></label>
+                </div>
               </template>
-              <template v-if="isPathTool(tool)">
-                <label>Point spacing (m)<NInputNumber v-model:value="roadSpacing" size="small" :min="0.05" :max="100" :step="0.25" /></label>
+              <template v-if="isPathTool(tool) || tool==='smooth'">
                 <label class="studio-check"><input type="checkbox" v-model="joinCrossings">Connect crossings</label>
                 <label v-if="tool==='road'" class="studio-check"><input type="checkbox" v-model="autoRound">Round corners</label>
-                <template v-if="tool==='arc' || autoRound">
+                <CurvePanel v-if="tool==='smooth'" :roads="roads" :resolution="map.meta.resolution" @apply="tryEdit(roads.apply)"/>
+                <template v-else-if="tool==='arc' || autoRound">
                   <label>Turn radius (m)<NInputNumber v-model:value="turnRadius" size="small" :min="0.05" :step="0.25" placeholder="Free arc" :clearable="tool==='arc'" /></label>
                   <input aria-label="Adjust radius" type="range" min="0.05" :max="Math.max(10,turnRadius || 0)" step="0.05" v-model.number="turnRadius">
                   <details><summary>Advanced</summary>

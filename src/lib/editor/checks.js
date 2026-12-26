@@ -1,3 +1,4 @@
+import { checkRoute, routeNetwork } from './routeCheck'
 import { validateMap } from '../validateMap'
 
 // Check topology only. Actual traffic permissions remain the responsibility of Control.
@@ -55,16 +56,5 @@ export function inspectMap(map) {
 }
 
 export function reachable(map, start, end) {
-  const links = new Map()
-  for (const edge of map.edges) {
-    if (edge.maxSpeed === 0) continue
-    if (!links.has(edge.from)) links.set(edge.from, [])
-    links.get(edge.from).push(edge.to)
-  }
-  const seen = new Set([start])
-  for (const id of seen) {
-    if (id === end) return true
-    for (const next of links.get(id) || []) seen.add(next)
-  }
-  return false
+  return !!checkRoute(routeNetwork(map), [start, end])?.ok
 }

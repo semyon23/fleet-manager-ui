@@ -90,3 +90,16 @@
   .studio-inspector { position:absolute; inset:0 0 0 auto; z-index:16; max-width:76vw }
   .studio-top,.studio-bottom { scrollbar-width:thin }
 }
+.route-active :is(.v-ng-layer-edges,.v-ng-layer-edge-labels) { opacity:.32 }
+.route-active .v-ng-layer-nodes { opacity:.62 }
+@media(max-height:810px) {
+  .studio-rail button { min-height:40px; padding-block:3px; gap:2px }
+  .studio-rail { gap:2px }
+}
+.route-active .v-ng-layer-node-labels { opacity:.5 }
+.studio-form .road-modes { grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px }
+.studio-form .road-modes button { font-size:12px; padding-inline:3px }
+.studio-form.smooth-form { gap:8px }
+.preview-actions { display:flex; gap:5px; position:sticky; bottom:0; background:var(--ui-surface); padding-block:4px }
+.preview-actions button:first-child { flex:1; background:var(--ui-primary); color:var(--ui-on-primary) }
+.preview-actions button:first-child:enabled:hover { background:var(--ui-primary-hover) }
