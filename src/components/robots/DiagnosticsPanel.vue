@@ -100,7 +100,9 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
         <h3>{{ alarms.error ? 'Last known alarms' : 'Active alarms' }} · {{ alarms.hasLoaded ? active.length : '—' }}</h3>
         <p v-if="alarms.error || !alarms.hasLoaded">{{ alarms.error ? 'Alarm updates unavailable' : 'Checking alarms…' }}</p>
         <p v-for="a in active" :key="a.id" class="alarm" :style="{borderColor: severityOf(a).color}">
-          {{ formatEventTime(a.createdAt) }} · {{ a.title }}<br>{{ a.detail }}
+          {{ formatEventTime(a.createdAt) }} ·
+          <RouterLink :to="{ name: 'events', query: { alarmId: a.id, robotId: robot.id } }">{{ a.title }}</RouterLink>
+          <br>{{ a.detail }}
         </p>
         <h3>Robot errors</h3>
         <p v-if="!robot.errors.length">No errors reported</p>

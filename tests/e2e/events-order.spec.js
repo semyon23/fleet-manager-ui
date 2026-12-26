@@ -19,7 +19,7 @@ const saved = {
 
 async function expectTimestampFirst(page, title, iso, localTime) {
   const label = page.getByText(title, { exact: true })
-  const row = label.locator('xpath=ancestor::li[1]')
+  const row = label.locator('xpath=ancestor::*[self::tr or self::li][1]')
   const time = row.locator('time').first()
   await expect(time).toBeVisible()
   await expect(time).toHaveAttribute('datetime', iso)
@@ -58,14 +58,13 @@ test('Events shows the local date and time before each alarm and journal entry',
   const today = '23/11/2026 00:42:05'
   await expectTimestampFirst(page, alarm.title, alarm.createdAt, today)
   await expect(page.getByText('Critical', { exact: true })).toBeVisible()
-  const history = page.getByRole('button', { name: 'History', exact: true })
-  await history.click()
+  await page.getByRole('button', { name: alarm.title, exact: true }).click()
   const raisedTitle = 'Alarm: Robot offline'
   await expectTimestampFirst(page, raisedTitle, raised.at, today)
   await expect(page.getByText('Map saved', { exact: true })).toHaveCount(0)
-  await history.click()
+  await page.getByRole('button', { name: 'Close alarm details' }).click()
 
-  await page.locator('.n-tabs-tab').filter({ hasText: 'Journal' }).click()
+  await page.getByRole('button', { name: 'Journal', exact: true }).click()
   await expectTimestampFirst(page, raisedTitle, raised.at, today)
   await expectTimestampFirst(page, 'Map saved', saved.at, '22/11/2026 22:12:08')
 })

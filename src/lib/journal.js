@@ -72,10 +72,37 @@ function systemLine(e) {
 // → { title, detail, color }; кто (робот, миссия) — в отдельных полях события, их показывает лента
 export function formatJournalEvent(e) {
   if (e.source === 'MISSION') {
+    if (!['STATE', 'STEP', 'ACTION'].includes(e.type)) return { title: e.type, detail: '', color: GRAY }
     const line = formatEvent(e, null)
     return { ...line, title: `Mission ${line.title.toLowerCase()}` }
   }
   if (e.source === 'ROBOT') return robotLine(e)
   if (e.source === 'ALARM') return alarmLine(e)
   return systemLine(e)
+}
+
+export const EVENT_TYPES = [
+  'STATE', 'STEP', 'ACTION', 'CONNECTION', 'AVAILABILITY', 'ERROR', 'POSITION',
+  'PAUSED', 'RESUMED', 'REGISTERED', 'DELETED', 'RAISED', 'CLEARED', 'ACKED', 'MAP_SAVED', 'MAP_DELETED',
+]
+
+export function journalMatches(line, query) {
+  const text = query.trim().toLowerCase()
+  return !text || [line.title, line.detail, line.source, line.type, line.code, line.robotId, line.missionId, line.alarmId]
+    .join(' ').toLowerCase().includes(text)
+}
+
+export function eventFields(line) {
+  return [formatEventTime(line.at), line.title, line.source, line.robotId, line.missionId, line.detail, line.type, line.alarmId]
+}
+
+export function journalCsv(lines) {
+  const header = ['Date & time', 'Event', 'Source', 'Robot', 'Mission', 'Details', 'Type', 'Alarm ID']
+  // Keep robot-reported strings literal when opened in spreadsheet software.
+  function cell(value) {
+    const text = String(value ?? '')
+    const safe = /^\s*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text
+    return '"' + safe.replaceAll('"', '""') + '"'
+  }
+  return '\uFEFF' + [header, ...lines.map(eventFields)].map(row => row.map(cell).join(',')).join('\r\n')
 }

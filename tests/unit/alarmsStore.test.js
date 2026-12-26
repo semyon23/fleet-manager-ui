@@ -98,3 +98,82 @@ describe('active robot alarms', () => {
     expect([firstPage.items[0].id, secondPage.items[0].id].sort()).toEqual([firstRaised.id, secondRaised.id].sort())
   })
 })
+
+describe('operator acknowledgements', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.resetAllMocks()
+  })
+
+  it('counts cleared, unacknowledged alarms past page 1 without duplicating active ones', async () => {
+    const active = alarm('a', 'r1', { severity: 'ERROR' })
+    const older = alarm('b', 'r2', { active: false, severity: 'CRITICAL' })
+    api.listAlarms.mockImplementation(({ acknowledged, before }) => {
+      if (!acknowledged) return page([active])
+      return before ? page([older]) : page([active], 'cursor')
+    })
+    const store = useAlarmsStore()
+    await store.refresh()
+    expect(store.badge).toMatchObject({ count: 2, severity: 'CRITICAL' })
+    expect(store.activeRobotIds).toEqual(new Set(['r1']))
+    api.listAlarms.mockImplementation(({ acknowledged }) => acknowledged ? page([], 'again') : page([]))
+    await store.refresh()
+    expect(store.error).toMatch(/cursor/i)
+    expect(store.badge.count).toBe(2)
+  })
+
+  it('limits concurrent requests, retains failed alarms and applies each successful response once', async () => {
+    const alarms = Array.from({ length: 10 }, (_, i) => alarm(String(i), 'r1', { active: i !== 0 }))
+    api.listAlarms.mockResolvedValue(page(alarms))
+    const store = useAlarmsStore()
+    await store.refresh()
+    let active = 0
+    let peak = 0
+    api.ackAlarm.mockImplementation(async id => {
+      peak = Math.max(peak, ++active)
+      await Promise.resolve()
+      active--
+      if (id === '2') throw new Error('Rejected')
+      return { ...alarms[Number(id)], acknowledgedAt: '2026-12-26T14:00:00Z' }
+    })
+    const batch = store.ackMany([...alarms.map(a => a.id), '1'])
+    await expect(store.ack('1')).rejects.toThrow('in progress')
+    const result = await batch
+    expect(peak).toBeLessThanOrEqual(4)
+    expect(api.ackAlarm).toHaveBeenCalledTimes(10)
+    expect(result.failed.map(f => f.id)).toEqual(['2'])
+    expect(store.open).toHaveLength(9)
+    expect(store.open.find(a => a.id === '1')).toMatchObject({ active: true, acknowledgedAt: expect.any(String) })
+    expect(store.badge.count).toBe(1)
+  })
+})
+
+it('stops event polling in a hidden tab and refreshes immediately on return', async () => {
+  const { startEventPolling, eventSeconds } = await import('../../src/composables/useEventPolling')
+  const { nextTick } = await import('vue')
+  const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+  vi.stubGlobal('document', doc)
+  vi.useFakeTimers()
+  const refresh = vi.fn()
+  const stop = startEventPolling(refresh)
+  const previous = eventSeconds.value
+  try {
+    expect(refresh).toHaveBeenCalledTimes(1)
+    doc.visibilityState = 'hidden'
+    doc.dispatchEvent(new Event('visibilitychange'))
+    vi.advanceTimersByTime(60000)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    doc.visibilityState = 'visible'
+    doc.dispatchEvent(new Event('visibilitychange'))
+    expect(refresh).toHaveBeenCalledTimes(2)
+    eventSeconds.value = 2
+    await nextTick()
+    vi.advanceTimersByTime(2000)
+    expect(refresh).toHaveBeenCalledTimes(4)
+  } finally {
+    stop()
+    eventSeconds.value = previous
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})

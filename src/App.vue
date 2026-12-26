@@ -65,7 +65,7 @@ const robotMqtt = useRobotMqtt()
 onMounted(() => {
   // Глобальный опрос GET /fms/robots: всё, что считает fms (статус, готовность, миссия).
   robots.startPolling()
-  // Открытые тревоги раз в 5 с: значок в шапке виден на любой странице (контракт 8.3)
+  // Открытые тревоги: значок в шапке виден на любой странице (контракт 8.3)
   useAlarmsStore().startPolling()
   // Список карт — один раз: меняются редко, экран Maps перечитывает его сам
   useMapsStore().load().catch((e) => console.warn('[maps] list not loaded:', e.message))
@@ -92,9 +92,9 @@ onBeforeUnmount(() => {
           <AppTopbar />
           <main class="min-h-0 flex-1" :class="{
             'editor-area': $route.name === 'map-editor',
-            'overflow-hidden': ['live', 'robots', 'missions'].includes($route.name),
-            'overflow-auto': !['live', 'robots', 'missions'].includes($route.name),
-            'p-3': !['live', 'robots', 'missions', 'map-editor'].includes($route.name),
+            'overflow-hidden': ['live', 'robots', 'missions', 'events'].includes($route.name),
+            'overflow-auto': !['live', 'robots', 'missions', 'events'].includes($route.name),
+            'p-3': !['live', 'robots', 'missions', 'events', 'map-editor'].includes($route.name),
           }">
             <h1 class="sr-only">{{ $route.meta.title }}</h1>
             <RouterView />

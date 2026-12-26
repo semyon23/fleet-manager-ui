@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mergeById, sortAlarms, badgeOf, statusOf, SEVERITY } from '../../src/lib/alarms'
-import { formatJournalEvent } from '../../src/lib/journal'
+import { formatJournalEvent, journalCsv, journalMatches } from '../../src/lib/journal'
 import { AVAILABILITY } from '../../src/lib/availability'
 
 const alarm = (id, fields = {}) => ({
@@ -82,5 +82,24 @@ describe('journal — event lines', () => {
   it('unknown types do not break the journal', () => {
     expect(formatJournalEvent(e('ROBOT', 'SOMETHING_NEW')).title).toBe('SOMETHING_NEW')
     expect(formatJournalEvent(e('SYSTEM', 'SERVICE_UP')).title).toBe('SERVICE_UP')
+  })
+})
+
+describe('journal — local search and CSV', () => {
+  const line = { at: '2026-12-26T16:30:00Z', title: 'Door, "A"', source: 'ALARM', type: 'RAISED',
+    robotId: 'AMR-07', missionId: 'M-12', alarmId: 'al-70', code: 'DOOR_LOCKED', detail: '  =1+1' }
+
+  it('searches codes and linked IDs as well as readable text', () => {
+    for (const q of ['Door', ' amr-07', 'm-12', 'al-70', 'locked']) expect(journalMatches(line, q)).toBe(true)
+    expect(journalMatches(line, 'unrelated')).toBe(false)
+  })
+
+  it('escapes quotes and prevents server values from becoming spreadsheet formulas', () => {
+    const csv = journalCsv([line])
+    expect(csv.startsWith('\uFEFF')).toBe(true)
+    expect(csv.split('\r\n')).toHaveLength(2)
+    expect(csv).toContain('"Door, ""A"""')
+    expect(csv).toContain("'  =1+1")
+    expect(csv).toContain('"al-70"')
   })
 })

@@ -89,7 +89,9 @@ const placing = ref(false)
   <section v-if="active.length || alarms.error || !alarms.hasLoaded">
     <h3>{{ alarms.error ? 'Last known alarms' : 'Active alarms' }} · {{ alarms.hasLoaded ? active.length : '—' }}</h3>
     <p v-if="alarms.error || !alarms.hasLoaded" class="muted">{{ alarms.error ? 'Alarm updates unavailable' : 'Checking alarms…' }}</p>
-    <p v-for="alarm in active.slice(0, 2)" :key="alarm.id" class="alarm" :style="{borderColor: severityOf(alarm).color}">{{ alarm.title }}</p>
+    <p v-for="alarm in active.slice(0, 2)" :key="alarm.id" class="alarm" :style="{borderColor: severityOf(alarm).color}">
+      <RouterLink :to="{ name: 'events', query: { alarmId: alarm.id, robotId: robot.id } }">{{ alarm.title }}</RouterLink>
+    </p>
     <button v-if="active.length > 2" @click="diagnostics = 'alarms'">Show all alarms</button>
   </section>
   <div class="actions">
@@ -118,5 +120,6 @@ time { font-size: 11px; }
 a, button { color: var(--ui-link); white-space: nowrap; cursor: pointer; }
 a:hover { text-decoration: underline; }
 .actions { flex-wrap: wrap; padding: 14px; }
+.alarm a:hover { text-decoration: underline; }
 .alarm { margin-top: 8px; padding-left: 9px; border-left: 2px solid; }
 </style>

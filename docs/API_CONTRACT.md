@@ -729,7 +729,7 @@ GET /fms/routes?mapId=map-a1      // mapId необязателен: без не
 | `true` | `null` | Горит, никто не видел | Alarms, сверху; в значке шапки |
 | `true` | есть | Горит, оператор знает | Alarms |
 | `false` | `null` | Прошла, никто не видел | Alarms; в значке шапки |
-| `false` | есть | Закрыта | Только история (журнал, список с фильтрами) |
+| `false` | есть | Закрыта | Alarms → Closed и Journal |
 
 ### 8.2. Какие тревоги поднимает fms
 
@@ -770,7 +770,10 @@ GET /fms/routes?mapId=map-a1      // mapId необязателен: без не
 - Список — новые сверху, страницы — 2.3. `active`, `acknowledged` — `true` / `false`; `severity` — через
   запятую: `?severity=ERROR,CRITICAL`.
 - Вкладка Alarms — неподтверждённые и активные: `?acknowledged=false` и `?active=true`, объединить по `id`.
+  Для каждой выборки UI запрашивает по 200 записей до конца списка. При ошибке любой страницы сохраняется предыдущий полный снимок.
   Значок в шапке — сколько неподтверждённых (`?acknowledged=false`), цвет — по самой серьёзной.
+- Архив Closed использует `?active=false&acknowledged=true` со страницами по 50 записей и фильтрами `robotId` и `severity`.
+- При подтверждении группы UI фиксирует список ID в момент открытия диалога и отправляет до четырёх отдельных POST одновременно. Успешные ответы и ошибки учитываются отдельно.
 - **Подтверждение:** 200 и тревога с `acknowledgedAt`. Активную, уже подтверждённую — 200 как есть (повтор
   безопасен). Закрытую или неизвестную — 404 `NOT_FOUND`. Пока control загружает тревоги после старта —
   503 `UNAVAILABLE`.
@@ -836,8 +839,8 @@ GET /fms/events?source=&type=&robotId=&missionId=&alarmId=&from=&to=&limit=&befo
 | Роботы | `GET /fms/robots` | 5 с по умолчанию. В Settings → General можно выбрать 1, 2, 5, 10 или 30 с |
 | Активные миссии | `GET /fms/missions?state=QUEUED,ASSIGNED,RUNNING,PAUSED,CANCELING&limit=200` с переходом по `nextCursor` | 3 с по умолчанию. В Settings → General можно выбрать 1, 2, 3, 5, 10 или 30 с |
 | Карточка активной миссии и миссия выбранного робота | `GET /fms/missions/:id` | По интервалу миссий |
-| Тревоги: неподтверждённые и активные (8.3) | `GET /fms/alarms?acknowledged=false`, `GET /fms/alarms?active=true` | 5 с |
-| Журнал — первая страница, пока он открыт | `GET /fms/events?...` (8.4) | 5 с |
+| Тревоги: неподтверждённые и активные (8.3) | `GET /fms/alarms?acknowledged=false`, `GET /fms/alarms?active=true` | По умолчанию 5 с. В Settings → General можно выбрать 1, 2, 5, 10 или 30 с |
+| Журнал без заданного периода | `GET /fms/events?...` (8.4) | По интервалу Events. При чтении старых строк UI проверяет первую страницу до появления новых событий, затем ждёт нажатия New events |
 | Открытая карта (редактор) | `GET /fms/maps/:id` — только сравнить `version` | 10 с |
 | Маршруты, пока открыта Live Map | `GET /fms/routes?mapId=` (7.4) | 1–2 с |
 | События активной миссии при открытом Execution | `GET /fms/missions/:id/events` (7.3) | По интервалу миссий. Для FAILED и CANCELED карточка запрашивает причину однократно |

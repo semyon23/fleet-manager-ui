@@ -4,6 +4,7 @@ import { NCard, NInput, NButton, NTabs, NTabPane, NSwitch, NTag, NRadioGroup, NR
 import { getMockMode, setMockMode, getBaseUrl } from '../api'
 import { FLEET_INTERVALS, useRobotsStore } from '../stores/robots'
 import { MISSION_INTERVALS, missionSeconds, setMissionSeconds } from '../composables/useMissionPolling'
+import { EVENT_INTERVALS, eventSeconds, setEventSeconds } from '../composables/useEventPolling'
 import { useTheme } from '../composables/useTheme'
 import { askBeforeRisky, setAskBeforeRisky } from '../composables/useRiskyAction'
 
@@ -100,6 +101,14 @@ function toggleMocks(v) {
               <NRadioButton v-for="seconds in MISSION_INTERVALS" :key="seconds" :value="seconds">{{ seconds }} s</NRadioButton>
             </NRadioGroup>
             <p class="mt-2 text-xs text-(color:--ui-muted)">Updates the queue, active mission details and timeline.</p>
+          </div>
+
+          <div class="rounded border border-(--ui-border) p-4">
+            <div id="events-interval" class="mb-2 text-sm font-medium">Events polling interval</div>
+            <NRadioGroup aria-labelledby="events-interval" size="small" :value="eventSeconds" @update:value="setEventSeconds">
+              <NRadioButton v-for="seconds in EVENT_INTERVALS" :key="seconds" :value="seconds">{{ seconds }} s</NRadioButton>
+            </NRadioGroup>
+            <p class="mt-2 text-xs text-(color:--ui-muted)">Updates open alarms and the live journal.</p>
           </div>
 
           <div class="rounded border border-(--ui-border) p-4">

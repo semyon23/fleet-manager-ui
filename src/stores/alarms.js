@@ -1,16 +1,18 @@
 import { defineStore } from 'pinia'
 import { ref, shallowRef, computed } from 'vue'
+import { startEventPolling } from '../composables/useEventPolling'
 import { mergeById, sortAlarms, badgeOf } from '../lib/alarms'
 
 /**
  * Открытые тревоги (контракт 8.3): неподтверждённые и активные — для значка в шапке и вкладки Alarms.
- * Опрос раз в 5 с из App.vue, пока вкладка браузера видна (9.1).
+ * Общий опрос из App.vue, пока вкладка браузера видна (9.1).
  */
 export const useAlarmsStore = defineStore('alarms', () => {
-  const POLL_MS = 5000
+  const acknowledging = ref(false)
+  const checkedAt = ref(null)
   const snapshot = shallowRef(null)
   const error = ref(null)
-  let timer = null
+  let stop = null
   let pending = null
 
   const hasLoaded = computed(() => snapshot.value !== null)
@@ -19,15 +21,15 @@ export const useAlarmsStore = defineStore('alarms', () => {
   const sorted = computed(() => sortAlarms(open.value))
   const badge = computed(() => badgeOf(open.value))
 
-  async function loadActive(listAlarms, request) {
+  async function loadPages(listAlarms, filter, request) {
     const items = []
     const cursors = new Set()
     let before
     while (request === pending) {
-      const page = await listAlarms({ active: 'true', limit: 200, before })
-      items.push(...page.items.filter(a => a.active))
+      const page = await listAlarms({ ...filter, limit: 200, before })
+      items.push(...page.items.filter(a => filter.active ? a.active : !a.acknowledgedAt))
       if (page.nextCursor === null) break
-      if (cursors.has(page.nextCursor)) throw new Error('Repeated cursor while loading active alarms')
+      if (cursors.has(page.nextCursor)) throw new Error('Repeated cursor while loading alarms')
       cursors.add(page.nextCursor)
       before = page.nextCursor
     }
@@ -35,18 +37,19 @@ export const useAlarmsStore = defineStore('alarms', () => {
   }
 
   async function refresh() {
-    if (pending || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return
+    if (pending || acknowledging.value || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return
     const request = Symbol()
     pending = request
     try {
       const api = await import('../api')   // лениво — как в сторе роботов
       if (request !== pending) return
       const [unacked, active] = await Promise.all([
-        api.alarms.listAlarms({ acknowledged: 'false', limit: 200 }),
-        loadActive(api.alarms.listAlarms, request),
+        loadPages(api.alarms.listAlarms, { acknowledged: 'false' }, request),
+        loadPages(api.alarms.listAlarms, { active: 'true' }, request),
       ])
       if (request !== pending) return
-      snapshot.value = { unacknowledged: unacked.items, active }
+      snapshot.value = { unacknowledged: unacked, active }
+      checkedAt.value = Date.now()
       error.value = null
     } catch (e) {
       if (request === pending) error.value = e?.message || 'Failed to load alarms'
@@ -56,27 +59,56 @@ export const useAlarmsStore = defineStore('alarms', () => {
   }
 
   function startPolling() {
-    if (timer) return
-    refresh()
-    timer = setInterval(refresh, POLL_MS)
+    if (!stop) stop = startEventPolling(refresh)
   }
   function stopPolling() {
-    if (timer) { clearInterval(timer); timer = null }
+    stop?.()
+    stop = null
     pending = null
   }
 
-  // Подтвердить; ответ — сразу в список, не дожидаясь опроса. Закрытая уходит из открытых
-  async function ack(id) {
-    const api = await import('../api')
-    const alarm = await api.alarms.ackAlarm(id)
-    pending = null   // старый снимок может ещё содержать неподтверждённую тревогу
-    if (snapshot.value) {
-      const active = snapshot.value.active.filter(a => a.id !== id)
-      if (alarm.active) active.push(alarm)
-      snapshot.value = { active, unacknowledged: snapshot.value.unacknowledged.filter(a => a.id !== id) }
+  // Freeze the IDs at confirmation. Control accepts one POST per alarm.
+  async function ackMany(ids) {
+    if (acknowledging.value) throw new Error('Acknowledgement already in progress')
+    acknowledging.value = true
+    pending = null
+    const queue = [...new Set(ids)]
+    const updated = new Map()
+    const failed = []
+    try {
+      const api = await import('../api')
+      async function worker() {
+        while (queue.length) {
+          const id = queue.pop()
+          try {
+            const alarm = await api.alarms.ackAlarm(id)
+            if (alarm.id !== id || !alarm.acknowledgedAt) throw new Error('Acknowledgement not confirmed')
+            updated.set(id, alarm)
+          } catch (error) {
+            failed.push({ id, error })
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker))
+      if (snapshot.value && updated.size) {
+        const keep = a => !updated.has(a.id)
+        snapshot.value = {
+          active: [...snapshot.value.active.filter(keep), ...[...updated.values()].filter(a => a.active)],
+          unacknowledged: snapshot.value.unacknowledged.filter(keep),
+        }
+      }
+      return { updated, failed }
+    } finally {
+      acknowledging.value = false
     }
-    return alarm
   }
 
-  return { snapshot, hasLoaded, open, activeRobotIds, sorted, badge, error, refresh, startPolling, stopPolling, ack }
+  async function ack(id) {
+    const { updated, failed } = await ackMany([id])
+    if (failed.length) throw failed[0].error
+    return updated.get(id)
+  }
+
+  return { snapshot, hasLoaded, open, activeRobotIds, sorted, badge, error, checkedAt,
+    refresh, startPolling, stopPolling, acknowledging, ack, ackMany }
 })

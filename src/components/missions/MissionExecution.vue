@@ -93,7 +93,10 @@ const steps = computed(() => props.mission.steps.map((step, index) => {
         <p v-if="alarms.error || !alarms.hasLoaded">{{ alarms.error ? 'Alarm updates unavailable' : 'Checking alarms…' }}</p>
         <p v-else-if="!related.length" class="muted">No open alarms for this mission</p>
         <div v-for="alarm in related" :key="alarm.id" class="alarm" :style="{borderLeftColor: severityOf(alarm).color}">
-          <EventRow :at="alarm.createdAt">{{ alarm.title }} · {{ alarm.detail }}</EventRow>
+          <EventRow :at="alarm.createdAt">
+            <RouterLink :to="{ name: 'events', query: { alarmId: alarm.id, missionId: mission.id } }">{{ alarm.title }}</RouterLink>
+            · {{ alarm.detail }}
+          </EventRow>
         </div>
         <h3>Journal</h3>
         <JournalList v-if="tab === 'events'" :mission-id="mission.id" />

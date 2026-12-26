@@ -1,0 +1,65 @@
+.events-page {
+  display: flex; flex-direction: column; height: 100%; overflow: auto;
+  font-size: 13px; font-variant-numeric: tabular-nums; background: var(--ui-surface);
+}
+.events-page .event-bar, .events-page .event-tabs, #event-tools, .events-page .context, .events-page .event-more, .event-panel .event-links {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.events-page .event-bar { padding: 7px 12px; border-bottom: 1px solid var(--ui-border); }
+.events-page .event-tabs { gap: 2px; padding-right: 10px; border-right: 1px solid var(--ui-border); }
+.events-page button:not(:disabled) { cursor: pointer; }
+.events-page .event-tabs button { padding: 5px 10px; color: var(--ui-muted); border-radius: 4px; white-space: nowrap; }
+.events-page .event-tabs button[aria-pressed=true], .events-page .event-tabs button:hover { color: var(--ui-text); background: var(--ui-hover); }
+.events-page .event-tabs button[aria-pressed=true] { box-shadow: inset 0 -2px var(--ui-primary); }
+.events-page .event-tabs span { margin-left: 5px; font-size: 14px; color: var(--ui-text); }
+.events-page .event-bar .n-input { width: 176px; }
+.events-page .event-bar .n-select { width: 142px; }
+.events-page .event-bar .n-date-picker { width: min(335px, 100%); }
+.events-page .event-bar .n-date-picker .n-input { width: 100%; }
+#event-tools { margin-left: auto; }
+.events-page .context { padding: 2px 8px; background: var(--ui-raised); border-radius: 3px; overflow-wrap: anywhere; }
+.events-page .context button { font-size: 16px; }
+.events-page a, .events-page .event-link { color: var(--ui-link); }
+.events-page a:hover, .events-page .event-link:hover { text-decoration: underline; }
+.events-page .event-warning { padding: 8px 12px; background: color-mix(in srgb, #f3a043 12%, var(--ui-surface)); }
+.event-workspace { position: relative; display: flex; flex: 1; min-height: 230px; }
+.event-scroll { min-width: 0; flex: 1; overflow: auto; scrollbar-width: thin; }
+.event-table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.event-table th, .event-table td {
+  padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--ui-border);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.event-table th { position: sticky; top: 0; z-index: 1; font-weight: 400; background: var(--ui-raised); color: var(--ui-muted); font-size: 12px; }
+.event-table .stamp { width: 178px; }
+.event-table time, .event-table small, .events-page .event-muted { font-size: 12px; color: var(--ui-muted); }
+.event-table .event-title, .event-table small { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.event-table small { font-size: 11px; }
+.event-table tbody tr { cursor: pointer; }
+.event-table tbody tr:hover, .event-table .chosen { background: var(--ui-hover); }
+.event-table .chosen td:first-child { box-shadow: inset 3px 0 var(--ui-primary); }
+.events-page .event-empty, .events-page .event-more { padding: 20px; text-align: center; justify-content: center; color: var(--ui-muted); }
+.event-panel {
+  width: clamp(320px, 25vw, 380px); overflow: auto; overflow-wrap: anywhere; scrollbar-width: thin;
+  border-left: 1px solid var(--ui-border); background: var(--ui-surface);
+}
+.event-panel header, .event-panel section { padding: 14px 15px; border-bottom: 1px solid var(--ui-border); }
+.event-panel header { display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 1; background: var(--ui-surface); padding-block: 7px; font-size: 14px; }
+.event-panel header button { font-size: 19px; width: 26px; }
+.event-panel h2 { font-size: 14px; }
+.event-panel dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 9px; margin-top: 14px; }
+.event-panel dd { text-align: right; }
+.event-panel dt, .event-panel section > p { color: var(--ui-muted); }
+.event-panel section > p { margin-top: 7px; }
+.event-panel .event-links { gap: 10px 16px; font-size: 12px; }
+@media (max-width: 1190px) {
+  .event-panel { position: absolute; inset: 0 0 0 auto; z-index: 3; width: min(340px,100%); box-shadow: -7px 0 16px #0001; }
+}
+@media (max-width: 760px) {
+  .events-page .event-bar { padding: 6px 8px; }
+  .events-page .event-tabs { border: 0; padding: 0; }
+  .events-page .event-bar .n-select, .events-page .event-bar .n-input { width: calc(50% - 4px); }
+  #event-tools { max-width: 100%; }
+  #event-tools .n-input { flex: 1; min-width: 142px; }
+  .events-page .event-bar .n-date-picker { width: 100%; }
+  .events-page .event-tabs button { padding: 5px 7px; }
+}
