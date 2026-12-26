@@ -23,7 +23,7 @@ function robot(id, state, x, theta) {
 }
 
 async function openLiveMap(page, fleet = [robot('AMR-07', 'IDLE', 4, Math.PI / 2), robot('AMR-12', 'CHARGING', 16, 0)],
-                           { waypoints = [], edges = [], routes = [], missions = [], alarms = [] } = {}) {
+                           { waypoints = [], edges = [], stations = [], zones = [], routes = [], missions = [], alarms = [] } = {}) {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.route('**/config.js', route => route.fulfill({
     contentType: 'application/javascript',
@@ -32,7 +32,7 @@ async function openLiveMap(page, fleet = [robot('AMR-07', 'IDLE', 4, Math.PI / 2
   const responses = {
     '/api/health': { status: 'OK' },
     '/api/fms/maps': [map],
-    '/api/fms/maps/workshop': { ...map, waypoints, edges, pgmDataUrl: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="200" height="160"%3E%3Crect width="200" height="160" fill="gray"/%3E%3C/svg%3E' },
+    '/api/fms/maps/workshop': { ...map, waypoints, edges, stations, zones, pgmDataUrl: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="200" height="160"%3E%3Crect width="200" height="160" fill="gray"/%3E%3C/svg%3E' },
     '/api/fms/robots': fleet,
     '/api/fms/routes': { items: routes },
   }
@@ -63,33 +63,33 @@ test('Live Map selects an oriented chassis independently of hover and robot name
   await expect(details).toHaveAttribute('aria-expanded', 'false')
   const fullWidth = await mapWidth()
   await idle.click()
-  const portrait = page.getByRole('img', { name: 'AMR-07 · Idle', exact: true })
+  const panel = page.locator('#live-map-robot-details')
+  await expect(panel.getByRole('img')).toHaveCount(0)
   await expect(details).toHaveAttribute('aria-expanded', 'true')
   expect(await mapWidth()).toBeLessThan(fullWidth)
-  const chassis = 'g[transform^="rotate("]'
-  await expect(idle.locator(chassis)).toHaveAttribute('transform', /^rotate\(-90\)/)
-  await expect(portrait.locator(chassis)).toHaveAttribute('transform', /^rotate\(-90\)/)
+  await expect(idle.locator('.bearing')).toHaveCSS('transform', 'matrix(0, -1, 1, 0, 0, 0)')
+  await expect(panel.getByText('90.0°')).toBeVisible()
   await expect(idle.locator('.robot-chassis path[fill="#305df4"]')).toBeVisible()
   await expect(idle.locator('.robot-status-light')).toHaveAttribute('fill', '#22c55e')
   await expect(charging.locator('.robot-status-light')).toHaveAttribute('fill', '#eab308')
   await expect(idle.locator('.robot-hub')).toBeVisible()
   await expect(idle.locator('.robot-heading')).toHaveAttribute('fill', '#f7f8f9')
-  await expect(idle.locator('.robot-mission text')).toHaveText('No mission')
+  await expect(idle.locator('.robot-mission')).toHaveCount(0)
 
   await charging.hover()
   await expect(idle).toHaveAttribute('aria-pressed', 'true')
   await expect(charging).toHaveAttribute('aria-pressed', 'false')
   await expect(idle.locator('.selection-corners')).toBeVisible()
   await expect(charging.locator('.selection-corners')).toHaveCount(0)
-  await expect(portrait).toBeVisible()
+  await expect(panel).toBeVisible()
 
   await details.click()
   await expect(details).toHaveAttribute('aria-expanded', 'false')
-  await expect(portrait).toBeHidden()
+  await expect(panel).toBeHidden()
   await expect(idle).toHaveAttribute('aria-pressed', 'true')
   expect(await mapWidth()).toBe(fullWidth)
   await details.click()
-  await expect(portrait).toBeVisible()
+  await expect(panel).toBeVisible()
   await page.getByRole('button', { name: 'Hide robot details' }).click()
   await expect(details).toBeFocused()
   await expect(details).toHaveAttribute('aria-expanded', 'false')
@@ -97,7 +97,7 @@ test('Live Map selects an oriented chassis independently of hover and robot name
   await expect(details).toHaveAttribute('aria-expanded', 'true')
   await expect(charging).toHaveAttribute('aria-pressed', 'true')
   await expect(idle).toHaveAttribute('aria-pressed', 'false')
-  await expect(page.getByRole('img', { name: 'AMR-12 · Charging', exact: true })).toBeVisible()
+  await expect(page.locator('#live-map-robot-details h2')).toHaveText('AMR-12')
 
   const name = charging.getByText('AMR-12', { exact: true })
   await expect(name).toBeVisible()
@@ -110,7 +110,7 @@ test('Live Map selects an oriented chassis independently of hover and robot name
   await expect(name).toBeVisible()
 })
 
-test('Live Map shows reported loads independently of missions and updates the selected portrait', async ({ page }) => {
+test('Live Map shows reported loads independently of missions and updates diagnostics without a second robot image', async ({ page }) => {
   const loaded = robot('AMR-07', 'OFFLINE', 4, 0)
   // Driving in the last offline snapshot must not show current movement.
   Object.assign(loaded.status, { connection: 'OFFLINE', driving: true, loads: [{ loadId: '', loadType: '' }] })
@@ -137,16 +137,23 @@ test('Live Map shows reported loads independently of missions and updates the se
   await expect(offline).toHaveAttribute('aria-pressed', 'true')
   await search.press('Escape')
   await expect(roster).toHaveAttribute('aria-expanded', 'false')
-  await expect(details.locator('.robot-load')).toBeVisible()
-  await expect(details.getByText('Last reported load', { exact: true })).toBeVisible()
-  await expect(details.getByText('Load reported', { exact: true })).toBeVisible()
+  await expect(details.locator('.robot-chassis')).toHaveCount(0)
+  const report = page.getByRole('dialog')
+  const openReport = () => details.getByRole('button', { name: 'Diagnostics' }).click()
+  await openReport()
+  await expect(report.getByText('Last reported load', { exact: true })).toBeVisible()
+  await expect(report.getByText('Load reported', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(report).toBeHidden()
 
   await onMission.press('Enter')
   await expect(onMission.locator('.robot-mission text')).toHaveText('M-102')
-  await expect(details.getByText('No load reported')).toBeVisible()
   await page.getByRole('button', { name: /^Layers/ }).click()
-  await page.getByRole('checkbox', { name: 'Robot names' }).click()
+  await page.getByRole('checkbox', { name: 'Mission labels' }).click()
   await expect(page.locator('.robot-mission')).toHaveCount(0)
+  await page.getByRole('button', { name: /^Layers/ }).click()
+  await openReport()
+  await expect(report.getByText('No load reported')).toBeVisible()
   await expect(offline.locator('.robot-load')).toBeVisible()
 
   busy.status.driving = true
@@ -154,14 +161,12 @@ test('Live Map shows reported loads independently of missions and updates the se
   await expect(onMission.locator('.robot-load')).toBeVisible()
   await expect(onMission.locator('.robot-hub')).toHaveCount(0)
   await expect(onMission.locator('.robot-heading')).toHaveAttribute('fill', '#94e87d')
-  await expect(details.locator('.robot-heading')).toHaveAttribute('fill', '#94e87d')
-  await expect(details.locator('.robot-load')).toBeVisible()
-  await expect(details.getByText('ID · PAL-41')).toBeVisible()
-  await expect(details.getByText('Type · EUR')).toBeVisible()
-  await expect(details.getByText('ID · BOX-12')).toBeVisible()
+  await expect(report.getByText('ID · PAL-41')).toBeVisible()
+  await expect(report.getByText('Type · EUR')).toBeVisible()
+  await expect(report.getByText('ID · BOX-12')).toBeVisible()
   busy.status.loads = []
   await expect(onMission.locator('.robot-load')).toHaveCount(0)
-  await expect(details.locator('.robot-load')).toHaveCount(0)
+  await expect(report.getByText('No load reported')).toBeVisible()
   await expect(onMission.locator('.robot-hub')).toBeVisible()
 })
 
@@ -197,7 +202,7 @@ test('Live Map status counters filter the roster, map markers and routes as tele
   await expect(route).toHaveCount(0)
   await buttons.click()
   await expect(page.getByRole('button', { name: 'AMR-02 · Offline', exact: true })).toHaveAttribute('aria-pressed', 'true')
-  await expect(page.getByRole('img', { name: 'AMR-02 · Offline', exact: true })).toBeVisible()
+  await expect(page.locator('#live-map-robot-details h2')).toHaveText('AMR-02')
 
   await expect(filters.getByRole('button', { name: 'Charging (1)', exact: true })).toBeVisible()
   offline.availability.state = 'CHARGING'
@@ -255,6 +260,8 @@ test('Live Map alarm counter includes each registered robot with an active alarm
   await rows.filter({ hasText: fleet[1].id }).click()
   const details = page.locator('#live-map-robot-details')
   await expect(details).toContainText(fleet[1].id)
+  await expect(details).toContainText('Active alarms · 1')
+  await expect(details).toContainText('Lift blocked')
   await expect(details).toContainText(/position unavailable/i)
   await expect(page.getByRole('button', { name: /^AMR-02 ·/ })).toHaveCount(0)
 })
@@ -283,13 +290,22 @@ test('Live Map diagnoses the selected robot from its current mission and hides s
   const diagnostics = page.getByRole('region', { name: 'Robot diagnostics' })
   const traffic = diagnostics.getByText('Waiting for traffic clearance', { exact: true })
   await page.getByRole('button', { name: 'AMR-07 · Busy', exact: true }).press('Enter')
+  const summary = page.locator('#live-map-robot-details')
+  await expect(summary).toContainText('Waiting for traffic clearance')
+  await expect(summary).toContainText('2 / 2')
+  await expect(summary).toContainText('N-23')
+  await expect(page.locator('.robot-marker').getByText('Waiting', { exact: true })).toBeVisible()
+  await summary.getByRole('button', { name: 'Diagnostics' }).click()
   await expect(traffic).toBeVisible()
   await expect(diagnostics).toContainText('M-184')
   await expect(diagnostics).toContainText('N-23')
   await expect(diagnostics.locator(`time[datetime="${stateAt}"]`)).toBeVisible()
   await expect(diagnostics.locator(`time[datetime="${missionAt}"]`)).toBeVisible()
 
+  await page.keyboard.press('Escape')
+  await expect(diagnostics).toBeHidden()
   await page.getByRole('button', { name: 'AMR-12 · Error', exact: true }).press('Enter')
+  await summary.getByRole('button', { name: 'Diagnostics' }).click()
   await expect(diagnostics).toContainText(error.errorType)
   await expect(diagnostics).toContainText(error.description)
   await expect(diagnostics).toContainText(error.hint)
@@ -347,13 +363,13 @@ test('Live Map distinguishes road directions and released and planned routes for
   await expect(released).toHaveCSS('stroke', color)
 
   await page.getByRole('button', { name: /^Layers/ }).click()
-  await page.getByRole('checkbox', { name: 'Planned by traffic (waiting for release)' }).click()
+  await page.getByRole('checkbox', { name: 'Planned route · pending release' }).click()
   await expect(planned).toHaveCount(0)
   await expect(released).toBeVisible()
   await page.getByRole('checkbox', { name: 'Roads', exact: true }).click()
   await expect(page.locator('.map-road')).toHaveCount(0)
   await expect(released).toBeVisible()
-  await page.getByRole('checkbox', { name: 'Routes from fms (released)' }).click()
+  await page.getByRole('checkbox', { name: 'Released route' }).click()
   await expect(released).toHaveCount(0)
 })
 
@@ -417,9 +433,44 @@ test('Live Map covers the viewport with its grid and follows a moving robot', as
   expect(await imageLeft()).toBeCloseTo(afterPan, 0)
   await expectGridCoverage()
 
+  const follow = page.getByRole('button', { name: 'Follow selected robot' })
+  await expect(follow).toHaveAttribute('aria-pressed', 'false')
+  await follow.click()
+  await expect.poll(() => centerOffset(first)).toBeLessThan(2)
+  await expect(follow).toHaveAttribute('aria-pressed', 'true')
+  await page.getByTitle('Center map').click()
+  await expect(follow).toHaveAttribute('aria-pressed', 'false')
+  await expect.poll(() => centerOffset(first)).toBeGreaterThan(10)
   await second.press('Enter')
   await expect.poll(() => centerOffset(second)).toBeLessThan(2)
   await page.getByTitle('Fit to map', { exact: true }).click()
   await expect.poll(() => centerOffset(second)).toBeGreaterThan(20)
   await expectGridCoverage()
+})
+
+test('Live Map shows metric scale, stations and speed limits and remembers individual layers', async ({ page }) => {
+  const stations = [{ id: 'park', kind: 'parking', u: 35, v: 50 }, { id: 'dock', kind: 'charge', u: 90, v: 100 }]
+  const zones = [{ id: 'Z1', name: 'Dock', type: 'SPEED_LIMIT', maximumSpeed: .6,
+    vertices: [{ u: 10, v: 10 }, { u: 60, v: 10 }, { u: 60, v: 60 }] }]
+  await openLiveMap(page, [], { stations, zones })
+  const svg = page.locator('svg.map')
+  await expect(svg.locator('.station')).toHaveCount(2)
+  await expect(svg.getByText('Dock · 0.6 m/s')).toBeVisible()
+  await expect(page.getByText(/Large cell/)).toBeVisible()
+  const size = () => page.locator('pattern#live-map-grid').evaluate(el =>
+    Number(el.getAttribute('width')) * el.ownerSVGElement.getScreenCTM().a)
+  expect(await size()).toBeCloseTo((await page.locator('.scale i').boundingBox()).width, 1)
+  await page.getByTitle('Zoom in').click()
+  expect(await size()).toBeCloseTo((await page.locator('.scale i').boundingBox()).width, 1)
+  await page.getByRole('button', { name: 'Layers' }).click()
+  for (const name of ['Metric grid', 'Stations', 'Intermediate path']) {
+    await page.getByRole('checkbox', { name, exact: true }).click()
+  }
+  await page.reload()
+  await expect(svg.getByText('Dock · 0.6 m/s')).toBeVisible()
+  await expect(svg.locator('.station, #live-map-grid')).toHaveCount(0)
+  await expect(page.getByText(/Large cell/)).toHaveCount(0)
+  await page.getByRole('button', { name: 'Layers' }).click()
+  await expect(page.getByRole('checkbox', { name: 'Intermediate path' })).not.toBeChecked()
+  await expect(page.getByRole('checkbox', { name: 'Path planned by the robot' })).toBeChecked()
 })

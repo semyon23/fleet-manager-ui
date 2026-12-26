@@ -9,7 +9,7 @@ function missionStop(robot, mission) {
   const state = mission.stepStates[index]
   if (!step || state?.state !== 'RUNNING') return null
   const detail = `Mission ${mission.id} · step ${index + 1} · ${step.nodeId}`
-  if (state.waitingForTraffic === true) return { title: 'Waiting for traffic clearance', detail }
+  if (state.waitingForTraffic === true) return { title: 'Waiting for traffic clearance', waitingForTraffic: true, detail }
 
   // The order can also contain actions attached to map nodes or edges.
   if (!state.actions?.length || state.actions.length !== step.actions?.length) return null

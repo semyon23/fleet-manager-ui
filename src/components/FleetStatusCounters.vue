@@ -61,56 +61,32 @@ const counters = computed(() => {
 <style scoped>
 .fleet-counters {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.375rem;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  align-items: center;
+  gap: 2px;
 }
-
 .fleet-counter {
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
-  min-height: 2rem;
-  padding: 0.25rem 0.625rem;
-  border: 1px solid var(--ui-border);
-  border-radius: 0.375rem;
-  background: var(--ui-surface);
-  color: var(--ui-text);
-  font-size: 0.8125rem;
-  line-height: 1.25;
+  flex: none;
+  gap: 6px;
+  min-height: 30px;
+  padding: 3px 9px;
+  border-radius: 4px;
+  color: var(--ui-muted);
+  font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
 }
-
-.fleet-counter:enabled:hover {
-  border-color: var(--ui-primary);
+.fleet-counter:enabled:hover, .fleet-counter[aria-pressed='true'] {
   background: var(--ui-hover);
+  color: var(--ui-text);
 }
-
-.fleet-counter[aria-pressed='true'] {
-  border-color: var(--ui-primary);
-  background: color-mix(in srgb, var(--ui-primary) 14%, var(--ui-surface));
-  box-shadow: inset 0 -2px var(--ui-primary);
-}
-
-.fleet-counter:focus-visible {
-  outline: 2px solid var(--ui-primary);
-  outline-offset: 2px;
-}
-
-.fleet-counter:disabled {
-  color: var(--ui-muted);
-  cursor: default;
-}
-
-.state-dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 50%;
-}
-
-.count {
-  min-width: 1ch;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-}
+.fleet-counter[aria-pressed='true'] { box-shadow: inset 0 -2px var(--ui-primary); }
+.fleet-counter:focus-visible { outline: 1px solid var(--ui-link); outline-offset: -1px; }
+.fleet-counter:disabled { opacity: .7; cursor: default; }
+.state-dot { width: 7px; height: 7px; border-radius: 50%; }
+.count { font-size: 14px; font-variant-numeric: tabular-nums; color: var(--ui-text); }
 </style>

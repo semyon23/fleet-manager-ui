@@ -90,7 +90,12 @@ onBeforeUnmount(() => {
       <NDialogProvider>
         <div class="flex h-dvh flex-col overflow-hidden bg-(--ui-canvas) text-(color:--ui-text)">
           <AppTopbar />
-          <main class="min-h-0 flex-1 overflow-auto" :class="$route.name === 'map-editor' ? 'editor-area' : 'p-3'">
+          <main class="min-h-0 flex-1" :class="{
+            'editor-area': $route.name === 'map-editor',
+            'overflow-hidden': $route.name === 'live',
+            'overflow-auto': $route.name !== 'live',
+            'p-3': !['live', 'map-editor'].includes($route.name),
+          }">
             <h1 class="sr-only">{{ $route.meta.title }}</h1>
             <RouterView />
           </main>
