@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { it, expect } from 'vitest'
+import { backup, readMapFile, copyPayload, suggestId } from '../../src/lib/mapFiles'
+import { mapChanges } from '../../src/lib/editor/changes'
 import { createPinia, setActivePinia } from 'pinia'
 import { MapEntity } from '../../src/api/schemas'
 import { useMapsStore } from '../../src/stores/maps'
@@ -56,4 +58,49 @@ it('preserves supported LIF fields and exports the graph and zone set separately
   expect(imported.stations[0].interactionNodeIds).toEqual(['n002'])
   expect(buildZoneSet(original).zones).toHaveLength(1)
   expect(exportNav2GeoJson(original).features.filter(f => f.geometry.type === 'MultiLineString')).toHaveLength(2)
+})
+
+it('round trips a full COMPASS backup and a raw server map without losing extension fields', () => {
+  const full = { ...original, custom: { workArea: ['a'] } }
+  const file = backup({ ...full, dirty: true, full: true })
+  expect(readMapFile(JSON.stringify(file))).toEqual(full)
+  expect(readMapFile(JSON.stringify(full))).toEqual(full)
+  expect(() => readMapFile(JSON.stringify({ ...file, formatVersion: 2 }))).toThrow(/version/)
+  expect(() => readMapFile(JSON.stringify({ ...full, edges: undefined }))).toThrow(/roads/)
+  expect(() => readMapFile(JSON.stringify({ ...full, stations: [], waypoints: [] }))).toThrow(/endpoint/)
+  expect(() => readMapFile(JSON.stringify({ ...full, pgmDataUrl: 'https://other.invalid' }))).toThrow(/image/)
+  expect(() => readMapFile(JSON.stringify({ ...full, waypoints: [...full.waypoints, full.waypoints[0]] }))).toThrow(/duplicate/)
+})
+
+it('copies a map without transferring assignments or replacing external references', async () => {
+  const source = { ...original, full: true, dirty: true, updatedAt: '2026-03-03T00:00:00Z',
+    waypoints: original.waypoints.map((w, i) => ({ ...w, mapId: i ? 'elsewhere' : original.id })) }
+  const copy = copyPayload(source, ' Floor 2 ', 'm2')
+  expect(copy).toEqual({ ...original, id: 'm2', name: 'Floor 2', assignedRobots: [], version: undefined,
+    waypoints: [{ ...source.waypoints[0], mapId: 'm2' }, source.waypoints[1]] })
+  expect(copy).not.toHaveProperty('version')
+  expect(source.assignedRobots).toEqual(['r01'])
+  expect(source.waypoints[0].mapId).toBe('m1')
+  expect(() => copyPayload(source, 'Floor', '../bad')).toThrow(/Map ID/)
+  expect(suggestId('x'.repeat(64), [{ id: 'x'.repeat(59) + '-copy' }])).toBe('x'.repeat(57) + '-copy-2')
+  setActivePinia(createPinia())
+  const store = useMapsStore()
+  await store.create(copy)
+  setActivePinia(createPinia())
+  const reopened = useMapsStore()
+  await reopened.open('m2')
+  expect(reopened.get('m2')).toMatchObject({ ...copy, version: 1 })
+})
+
+it('counts changes by ID, including nested fields and station references', () => {
+  const modified = JSON.parse(JSON.stringify(original))
+  modified.stations[0].interactionNodeIds = ['entry']
+  modified.edges[0].corridor.extra++
+  modified.waypoints.unshift({ id: 'new', u: 1, v: 1 })
+  modified.zones = []
+  modified.meta.resolution = .1
+  const diff = mapChanges(original, modified)
+  expect(diff.rows.map(r => [r.added, r.changed, r.removed])).toEqual([[1,0,0],[0,1,0],[0,1,0],[0,0,1]])
+  expect(diff.fields).toEqual(['meta'])
+  expect(mapChanges(original, { ...original, edges: [...original.edges].reverse() }).changed).toBe(false)
 })

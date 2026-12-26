@@ -35,14 +35,14 @@ watch(() => props.show, (show) => {
 })
 
 watch(mapId, (id) => {
-  if (id) maps.open(id).catch((e) => { error.value = `Map ${id} is not loaded: ${e.message}` })
+  if (id) maps.loadFull(id).catch((e) => { error.value = `Map ${id} is not loaded: ${e.message}` })
 })
 
 const mapOptions = computed(() =>
   maps.maps.map((m) => ({ label: m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id, value: m.id })),
 )
 const map = computed(() => {
-  const m = mapId.value ? maps.get(mapId.value) : null
+  const m = mapId.value ? maps.saved(mapId.value) : null
   return m?.full ? m : null
 })
 // Узлы графа — waypoints и станции

@@ -109,7 +109,7 @@ watchEffect(() => {
     selectedMapId.value = selected.value.mapId
     return
   }
-  if (mapPicked.value && maps.get(selectedMapId.value)) return
+  if (mapPicked.value && maps.saved(selectedMapId.value)) return
   const withRobots = maps.maps.find((m) => robots.robots.some((r) => r.mapId === m.id))
   selectedMapId.value = (withRobots || maps.maps[0])?.id || null
 })
@@ -121,9 +121,9 @@ function pickMap(id) {
   mapPicked.value = true
 }
 
-// Граф и картинка — только у открытой карты (store.open); пока грузится — пустое поле
+// Граф и картинка — только у открытой карты (store.loadFull); пока грузится — пустое поле
 const activeMap = computed(() => {
-  const m = selectedMapId.value ? maps.get(selectedMapId.value) : null
+  const m = selectedMapId.value ? maps.saved(selectedMapId.value) : null
   return m?.full ? m : null
 })
 const mapUnavailable = ref(false)
@@ -131,7 +131,7 @@ async function loadMap(id) {
   mapUnavailable.value = false
   if (!id) return
   try {
-    await maps.open(id)
+    await maps.loadFull(id)
   } catch {
     if (selectedMapId.value === id) mapUnavailable.value = true
   }

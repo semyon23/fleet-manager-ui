@@ -1,4 +1,7 @@
 <script setup>
+import SaveReview from '../components/maps/SaveReview.vue'
+import MapCopyDialog from '../components/maps/MapCopyDialog.vue'
+import { downloadMap } from '../lib/mapFiles'
 import PropertyInput from '../components/editor/PropertyInput.vue'
 import ToolRail from '../components/editor/ToolRail.vue'
 import NetworkCheck from '../components/editor/NetworkCheck.vue'
@@ -6,6 +9,7 @@ import { useEditorCamera } from '../composables/useEditorCamera'
 import { sectionIds, changeDirection, splitRoad, mergeRoad, renameNode } from '../lib/editor/network'
 import { copyPoints, pastePoints, transformPoints, pointArray } from '../lib/editor/selection'
 import { sampledTurn, resizeTurn } from '../lib/editor/turn'
+import { issueCounts } from '../lib/editor/changes'
 import { inspectMap } from '../lib/editor/checks'
 import { computed, ref, watch, onMounted, onBeforeUnmount, reactive, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -96,8 +100,12 @@ const intermediate = computed(() => {
   for (const s of map.value?.stations || []) for (const id of s.interactionNodeIds) ids.delete(id)
   return ids
 })
-const simplePoint = n => !showAllPoints.value && zoomLevel.value < 3 &&
-  intermediate.value.has(n.pointId) && !selectedNodes.value.includes(n.pointId)
+// Only invalidate renderer styles when crossing a zoom threshold.
+const far = computed(() => zoomLevel.value < 3)
+const dense = computed(() => (map.value?.edges.length || 0) > 400 && zoomLevel.value < 1.5 && !showAllPoints.value)
+const selectedIds = computed(() => new Set(selectedNodes.value))
+const simplePoint = n => !showAllPoints.value && far.value &&
+  intermediate.value.has(n.pointId) && !selectedIds.value.has(n.pointId)
 
 const showBackground = ref(true)  // SLAM PGM подложка
 // showNodes / showEdges убраны — computed-обёртка ломала реактивность
@@ -135,6 +143,9 @@ const PASTE_OFFSET_PX = 20  // ~1м при resolution=0.05
 // Preview JSON модалка
 const showPreview = ref(false)
 // Конфликт версий при сохранении: карту сохранил кто-то другой
+const showReview = ref(false)
+const showCopy = ref(false)
+const draftStatus = computed(() => store.drafts.get(map.value?.id))
 const showConflict = ref(false)
 const conflictVersion = ref(null)
 const previewTab = ref('geojson')
@@ -381,32 +392,32 @@ function handleCalibrateClick(u, v) {
   tool.value = 'select'
 }
 
-// Точный порядок и deep-clone взяты из эталонного lif_editor
-// (layout.controller.ts createNode:376): сначала nodes[id], потом layouts.nodes[id].
-// JSON.parse(JSON.stringify(...)) даёт plain object без Vue-proxy, чтобы
-// v-network-graph гарантированно перевычислил normal.color для новой ноды.
+// Do not invalidate the entire graph when only one object changed.
+function placePoint(p) {
+  const pos = layouts.nodes[p.id]
+  if (pos?.x !== p.u || pos?.y !== p.v) layouts.nodes[p.id] = { x: p.u, y: p.v }
+}
 function addNodeToGraph(wp) {
-  // Цвет узла не задаём — его берёт конфиг графа по теме
-  nodes[wp.id] = JSON.parse(JSON.stringify({
-    name: wp.name || wp.id,
-    pointId: wp.id, __kind: 'waypoint',
-  }))
-  layouts.nodes[wp.id] = { x: wp.u, y: wp.v }
+  const name = wp.name || wp.id
+  const old = nodes[wp.id]
+  if (!old || old.name !== name || old.__kind !== 'waypoint') {
+    nodes[wp.id] = { name, pointId: wp.id, __kind: 'waypoint' }
+  }
+  placePoint(wp)
 }
 function addStationToGraph(s) {
-  nodes[s.id] = JSON.parse(JSON.stringify({
-    name: s.name || s.id,
-    color: stationColorFor(s.kind),
-    __kind: 'station',
-    __stationKind: s.kind,
-    __stationIcon: stationIconFor(s.kind),
-  }))
-  layouts.nodes[s.id] = { x: s.u, y: s.v }
+  const name = s.name || s.id
+  const old = nodes[s.id]
+  if (!old || old.name !== name || old.__stationKind !== s.kind) {
+    nodes[s.id] = { name, color: stationColorFor(s.kind), __kind: 'station',
+      __stationKind: s.kind, __stationIcon: stationIconFor(s.kind) }
+  }
+  placePoint(s)
 }
 function addEdgeToGraph(e) {
-  edges[e.id] = JSON.parse(JSON.stringify({
-    source: e.from, target: e.to, name: e.id, cost: e.cost, maxSpeed: e.maxSpeed,
-  }))
+  const old = edges[e.id]
+  if (old && old.source === e.from && old.target === e.to && old.cost === e.cost && old.maxSpeed === e.maxSpeed) return
+  edges[e.id] = { source: e.from, target: e.to, name: e.id, cost: e.cost, maxSpeed: e.maxSpeed }
 }
 
 // Определяем нужно ли автосвязывать новую ноду с предыдущей выделенной:
@@ -625,14 +636,15 @@ const dynamicConfig = computed(() => ({
     draggable: tool.value === 'select' && !pickingStation.value,
     selectable: !pickingStation.value && ['node', 'batch-points', 'batch-lines', 'select', 'station'].includes(tool.value),
     normal: { ...graphConfigs.node.normal, radius: n => simplePoint(n) ? 2.5 : 5 },
-    label: { ...graphConfigs.node.label, visible: n => showLabels.value && !simplePoint(n) },
+    label: { ...graphConfigs.node.label, visible: n => showLabels.value && !simplePoint(n) &&
+      (!dense.value || n.__kind === 'station' || selectedIds.value.has(n.pointId)) },
   },
   edge: {
     ...graphConfigs.edge,
     summarize: false,
     gap: 6,
     selectable: tool.value === 'select' && !pickingStation.value,
-    label: { ...graphConfigs.edge.label, visible: showLabels.value },
+    label: { ...graphConfigs.edge.label, visible: showLabels.value && !dense.value },
   },
   view: {
     ...graphConfigs.view,
@@ -746,25 +758,45 @@ function doExportZoneSet() {
 async function doExportLifMulti() {
   if (!store.maps.length) return
   // В списке карт нет графа — открываем все
-  try { await Promise.all(store.maps.map((m) => store.open(m.id))) } catch (e) { return msg.error('Maps not loaded: ' + e.message) }
-  const l = exportLifMulti(store.maps)
+  try { await Promise.all(store.maps.map(m => store.loadFull(m.id))) } catch (e) { return msg.error('Maps not loaded: ' + e.message) }
+  const l = exportLifMulti(store.maps.map(m => store.get(m.id)))
   downloadJson(`fleet-manager-multi.lif.json`, l)
   msg.success(`Exported multi-layout LIF: ${l.layouts.length} layouts`)
 }
 // PATCH /fms/maps/:id с версией, которую загрузили (store.save); в mock-режиме — в localStorage
 // Последствия (тупик, отрезанная часть, робот теряет узел) — 409 CONFIRMATION_REQUIRED: спросить оператора (6.3)
+function reviewSave() {
+  const base = store.saved(map.value.id)
+  if (base?.version !== map.value.version || conflictVersion.value) {
+    conflictVersion.value ||= base?.version
+    showConflict.value = true
+  } else showReview.value = true
+}
+function startCopy() {
+  showConflict.value = false
+  showCopy.value = true
+}
+function copyCreated(created, source) {
+  showCopy.value = false
+  if (map.value === source && source.dirty) store.discard(source.id)
+  if (conflictVersion.value) store.invalidate(source.id)
+  switchMap(created.id)
+}
 async function saveToBackend() {
+  showReview.value = false
   if (saving.value || !map.value) return
   const id = map.value.id
   saving.value = true
   try {
-    const saved = await risky((force) => store.save(id, { force }), {
+    const snapshot = map.value
+    const saved = await risky((force) => store.save(id, { force, snapshot }), {
       title: 'Saving this map has consequences',
       positiveText: 'Save anyway',
     })
     if (!saved) return msg.info('Not saved')
     msg.success(`Saved v${saved.version}${api.getMockMode() ? ' (mock)' : ''}`)
   } catch (e) {
+    if (route.params.id !== id) return
     if (e instanceof api.ApiError && e.code === 'VERSION_CONFLICT') {
       conflictVersion.value = e.details?.currentVersion ?? null
       showConflict.value = true
@@ -780,25 +812,34 @@ async function saveToBackend() {
   }
 }
 
-// После конфликта: выбросить свои правки и взять карту из fms
 async function reloadFromServer() {
+  if (saving.value) return
+  const id = map.value.id
+  saving.value = true
   try {
-    await store.reload(map.value.id)
+    await store.reload(id)
+    if (id !== route.params.id) return
+    showConflict.value = false
+    conflictVersion.value = null
+    resetTools()
+    syncFromStore()
+    pushHistory()
+    fitToMap()
+    msg.info('Map reloaded · v' + map.value.version)
   } catch (e) {
-    return msg.error('Reload failed: ' + (e.message || String(e)))
-  }
-  resetTools()
-  syncFromStore()
-  pushHistory()
-  msg.info(`Map reloaded, v${map.value.version}`)
+    msg.error('Draft kept. Reload failed · ' + e.message)
+  } finally { saving.value = false }
 }
 
-// Полная карта из fms; несохранённые правки — из черновика, если карту за это время не меняли
 async function openMap(id) {
   try {
     const draft = await store.open(id)
+    if (route.params.id !== id) return false
     if (draft === 'restored') msg.info('Unsaved changes restored')
-    if (draft === 'discarded') msg.warning('The map was changed in fms — your unsaved draft was discarded', { duration: 8000 })
+    if (draft === 'conflict') {
+      conflictVersion.value = store.saved(id).version
+      showConflict.value = true
+    }
     return true
   } catch (e) {
     msg.error('Map not loaded: ' + (e.message || String(e)))
@@ -860,6 +901,7 @@ async function copyToClipboard(text, label) {
 
 // === Menu bar options ===
 const fileMenu = [
+  { label: 'Export COMPASS JSON', key: 'backup' },
   { label: 'Preview JSON', key: 'preview' },
   { type: 'divider' },
   { label: 'Import LIF…', key: 'import-lif' },
@@ -872,7 +914,8 @@ const fileMenu = [
   { label: '← Back to Maps', key: 'back' },
 ]
 function onFileMenu(key) {
-  if (key === 'preview') showPreview.value = true
+  if (key === 'backup') downloadMap(map.value)
+  else if (key === 'preview') showPreview.value = true
   else if (key === 'import-lif') doImportLif()
   else if (key === 'export-geo') doExportGeoJson()
   else if (key === 'export-lif') doExportLif()
@@ -1125,7 +1168,7 @@ function removeConnectionTo(otherId) {
 function onKey(e) {
   if (!map.value) return
   const tag = e.target?.tagName
-  if (showPreview.value || showHelp.value || showConflict.value) return
+  if (showPreview.value || showHelp.value || showConflict.value || showCopy.value || showReview.value || saving.value) return
   if (e.key === 'Escape' && pickingStation.value) { pickingStation.value = null; return }
   if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
@@ -1175,13 +1218,13 @@ onMounted(async () => {
   window.addEventListener('keydown', onKey)
   const id = route.params.id
   if (!(await openMap(id)) || route.params.id !== id) return
-  await nextTick()
   syncFromStore()
   pushHistory()
-  await new Promise((r) => setTimeout(r, 300))
-  fitToMap()
+  await nextTick()
+  if (id === route.params.id) fitToMap()
 })
 onBeforeUnmount(() => {
+  store.flushDrafts()
   window.removeEventListener('keydown', onKey)
 })
 
@@ -1272,7 +1315,9 @@ function nodeTangent(nodeId) {
 
 function nearestNode(x, y, maxDist) {
   let best = null
-  for (const [id, p] of Object.entries(layouts.nodes)) {
+  for (const id in layouts.nodes) {
+    const p = layouts.nodes[id]
+    if (Math.abs(p.x - x) > maxDist || Math.abs(p.y - y) > maxDist) continue
     const d = Math.hypot(p.x - x, p.y - y)
     if (d <= maxDist && (!best || d < best.d)) best = { id, x: p.x, y: p.y, d }
   }
@@ -1614,6 +1659,9 @@ watch([selectedNodes, selectedEdges], ([n, e]) => {
 // Смена инструмента или карты сбрасывает черновик
 watch(tool, () => { zoneDraft.value = null })
 watch(() => route.params.id, async id => {
+  store.flushDrafts()
+  showCopy.value = showConflict.value = showReview.value = false
+  conflictVersion.value = null
   resetTools()
   if (!id || !(await openMap(id)) || route.params.id !== id) return
   syncFromStore()
@@ -2156,9 +2204,13 @@ const hint = computed(() => {
       <NDropdown trigger="click" :options="fileMenu" @select="onFileMenu"><button>Import / Export <small>▾</small></button></NDropdown>
       <i />
       <button :aria-pressed="checking" @click="inspect"><svg viewBox="0 0 24 24"><path d="M3 12l6 6L21 5"/></svg>Validate</button>
-      <button class="studio-save" :disabled="saving" @click="saveToBackend">{{ saving ? 'Saving…' : 'Save' }}</button>
+      <button :disabled="saving" @click="startCopy">Save As</button>
+      <button class="studio-save" :disabled="saving" @click="reviewSave">{{ saving ? 'Saving…' : 'Save' }}</button>
     </header>
 
+    <p v-if="draftStatus?.error" role="alert" class="px-3 py-1 text-xs text-amber-600">
+      {{ draftStatus.error }} <button class="underline" @click="downloadMap(map)">Export COMPASS JSON</button>
+    </p>
     <div class="studio-workspace">
       <ToolRail :tool="tool" :browser="browserOpen" :collapsed="compactRail"
         @choose="choose" @collapse="compactRail = !compactRail" @browse="browserOpen = !browserOpen" />
@@ -2849,24 +2901,35 @@ const hint = computed(() => {
       </aside>
     </div>
     <footer class="studio-bottom">
+      <span v-if="map.dirty && !draftStatus?.error" class="dirty">
+        {{ draftStatus?.pending ? 'Saving draft…' : 'Local draft' }}
+        {{ draftStatus?.savedAt ? new Date(draftStatus.savedAt).toLocaleTimeString('en-GB') : '' }}
+      </span>
       <span class="studio-hint" :title="hint">{{ hint }}</span>
       <span class="studio-coords">{{ cursorWorld ? 'X ' + cursorWorld.x.toFixed(2) + '   Y ' + cursorWorld.y.toFixed(2) + ' m' : 'X —   Y —' }}</span>
       <span>{{ Math.round(zoomLevel*100) }}%</span>
       <label><input type="checkbox" v-model="snapToGrid">Snap</label>
       <label>Grid <PropertyInput type="number" min="0.01" max="1000" step="0.1" :value="gridInterval"
         @commit="gridInterval=Math.max(0.01,Math.min(1000,+$event || 1))"/> m</label>
-      <button @click="inspect" :class="{ dirty: errorCount }">{{ errorCount }} errors · {{ issues.length-errorCount }} warnings</button>
+      <button @click="inspect" :class="{ dirty: errorCount }">{{ issueCounts(errorCount, issues.length) }}</button>
     </footer>
-    <NModal
-      v-model:show="showConflict"
-      preset="dialog"
-      type="warning"
-      title="The map was changed in fms"
-      :content="`Someone saved this map${conflictVersion ? ` (version ${conflictVersion})` : ''} after you opened it. Reload it to continue — your unsaved changes will be lost. Cancel keeps them on screen, e.g. to export LIF first.`"
-      positive-text="Reload"
-      negative-text="Cancel"
-      @positive-click="reloadFromServer"
-    />
+    <SaveReview v-if="showReview" :map="map" :base="store.saved(map.id)" :issues="issues"
+      @cancel="showReview=false" @inspect="showReview=false; inspect()" @confirm="saveToBackend" />
+    <MapCopyDialog v-if="showCopy" :source="map" title="Save As" @close="showCopy=false" @created="copyCreated" />
+    <NModal v-model:show="showConflict" preset="card" title="Map version conflict"
+      style="width:min(500px,calc(100vw - 24px))" :closable="!saving" :mask-closable="!saving" :close-on-esc="!saving">
+      <div class="grid gap-3 text-sm">
+        <p>Your draft is based on v{{ map.version }}. FMS Server has a different version{{ conflictVersion ? ' · v' + conflictVersion : '' }}.</p>
+        <p v-if="draftStatus?.legacy" class="text-amber-600">This earlier draft uses the current server background. Check its alignment before creating a copy.</p>
+        <p>Save a separate copy to keep your changes. Reloading discards this draft.</p>
+        <button class="text-left text-(--ui-link)" @click="downloadMap(map)">Export COMPASS JSON</button>
+        <div class="flex flex-wrap justify-end gap-2">
+          <NButton :disabled="saving" @click="showConflict=false">Keep editing</NButton>
+          <NButton :loading="saving" @click="reloadFromServer">Discard &amp; reload</NButton>
+          <NButton type="primary" :disabled="saving" @click="startCopy">Save As</NButton>
+        </div>
+      </div>
+    </NModal>
 
     <NModal
       v-model:show="showPreview"

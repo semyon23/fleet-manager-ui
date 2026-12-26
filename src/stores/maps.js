@@ -1,174 +1,171 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, reactive, onScopeDispose } from 'vue'
 import * as api from '../api'
+import { readDraft, writeDraft, removeDraft } from '../lib/mapDrafts'
 
-/**
- * Карты. Хранит их fms (контракт, раздел 6): список — без графа и картинки, полная карта грузится,
- * когда её открывают (open). Редактор меняет карту здесь же, синхронно (update), а на сервер она уходит
- * по кнопке Save (save) с версией, которую загрузили: сохранил кто-то раньше — 409 VERSION_CONFLICT.
- *
- * Запись в maps — карта с сервера и два поля фронта:
- *   full  — граф и картинка загружены (иначе это строка из списка);
- *   dirty — есть несохранённые правки.
- * Несохранённые правки — черновик в localStorage (без картинки): переживают перезагрузку страницы,
- * если карту на сервере за это время не меняли.
- * В mock-режиме «сервер» — api/mocks/maps.mock.js в localStorage, правила те же.
- */
-
-const DRAFTS_KEY = 'fm.maps.drafts.v1'
-const DRAFT_DEBOUNCE_MS = 250   // при перетаскивании узла update() вызывается ~60 раз в секунду
-// Что меняет редактор и что уходит в PATCH
 const EDITABLE = ['name', 'width', 'height', 'meta', 'waypoints', 'edges', 'stations', 'zones', 'assignedRobots']
 
 function editable(map) {
-  return Object.fromEntries(EDITABLE.filter((key) => key in map).map((key) => [key, map[key]]))
-}
-
-function readDrafts() {
-  try { return JSON.parse(localStorage.getItem(DRAFTS_KEY)) || {} } catch { return {} }
-}
-function writeDrafts(drafts) {
-  try { localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts)) } catch (e) { console.warn('[maps] draft not saved:', e.message) }
-}
-function dropDraft(id) {
-  const drafts = readDrafts()
-  if (!(id in drafts)) return
-  delete drafts[id]
-  writeDrafts(drafts)
+  return Object.fromEntries(EDITABLE.filter(key => key in map).map(key => [key, map[key]]))
 }
 
 export const useMapsStore = defineStore('maps', () => {
+  // Published maps are kept separate from editor changes, including restored drafts.
   const maps = ref([])
   const count = computed(() => maps.value.length)
+  const working = reactive(new Map())
+  const drafts = reactive(new Map())
+  const saved = id => maps.value.find(m => m.id === id) || null
+  const get = id => working.get(id) || saved(id)
 
-  function get(id) {
-    return maps.value.find((m) => m.id === id) || null
-  }
   function put(map) {
-    const idx = maps.value.findIndex((m) => m.id === map.id)
-    if (idx < 0) maps.value.push(map)
-    else maps.value[idx] = map
+    const record = { ...map, full: true, dirty: false }
+    const idx = maps.value.findIndex(m => m.id === map.id)
+    if (idx < 0) maps.value.push(record)
+    else maps.value[idx] = record
+    return saved(map.id)
   }
 
-  // === Черновики: с дебаунсом, по всем картам, изменённым с прошлой записи
-  let draftTimer = null
-  const draftIds = new Set()
-  function scheduleDraft(id) {
-    draftIds.add(id)
-    if (!draftTimer) draftTimer = setTimeout(flushDrafts, DRAFT_DEBOUNCE_MS)
+  let timer
+  const pending = new Set()
+  function schedule(id) {
+    pending.add(id)
+    drafts.set(id, { ...drafts.get(id), pending: true })
+    timer ??= setTimeout(flushDrafts, 350)
   }
   function flushDrafts() {
-    clearTimeout(draftTimer)
-    draftTimer = null
-    if (!draftIds.size) return
-    const drafts = readDrafts()
-    for (const id of draftIds) {
-      const map = get(id)
-      if (map?.dirty) drafts[id] = { baseVersion: map.version, ...editable(map) }
-      else delete drafts[id]
+    clearTimeout(timer)
+    timer = null
+    for (const id of pending) {
+      try {
+        const savedAt = writeDraft(working.get(id), drafts.get(id)?.savedAt)
+        drafts.set(id, savedAt ? { savedAt } : {
+          error: 'Another tab saved a draft. Export your changes or use Save As.',
+        })
+      } catch {
+        drafts.set(id, { savedAt: drafts.get(id)?.savedAt, error: 'Draft not saved locally. Download a JSON backup before leaving.' })
+      }
     }
-    draftIds.clear()
-    writeDrafts(drafts)
+    pending.clear()
+  }
+  function discard(id, deleted = false) {
+    pending.delete(id)
+    working.delete(id)
+    const status = drafts.get(id)
+    drafts.delete(id)
+    try { removeDraft(id, status?.savedAt, deleted) }
+    catch { drafts.set(id, { error: 'Could not clear the local draft.' }) }
+  }
+  function beforeUnload(event) {
+    flushDrafts()
+    if ([...working.keys()].some(id => drafts.get(id)?.error)) {
+      event.preventDefault()
+      event.returnValue = true
+    }
+  }
+  function onVisibility() {
+    if (document.visibilityState === 'hidden') flushDrafts()
   }
   if (typeof window !== 'undefined') {
-    // Не потерять последние правки при закрытии вкладки
-    window.addEventListener('beforeunload', flushDrafts)
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') flushDrafts()
+    window.addEventListener('beforeunload', beforeUnload)
+    window.addEventListener('pagehide', flushDrafts)
+    document.addEventListener('visibilitychange', onVisibility)
+    onScopeDispose(() => {
+      flushDrafts()
+      window.removeEventListener('beforeunload', beforeUnload)
+      window.removeEventListener('pagehide', flushDrafts)
+      document.removeEventListener('visibilitychange', onVisibility)
     })
   }
 
-  // Список карт. Открытая карта остаётся, если на сервере та же версия или в ней несохранённые правки
-  // (тогда при сохранении будет конфликт — пусть решает пользователь); иначе её граф грузится заново.
   let pendingList = null
   function load() {
-    // App and Maps can mount together on a direct link.
     if (!pendingList) pendingList = refreshList().finally(() => { pendingList = null })
     return pendingList
   }
   async function refreshList() {
     const list = await api.maps.listMaps()
-    maps.value = list.map((summary) => {
-      const current = get(summary.id)
-      if (current?.full && (current.version === summary.version || current.dirty)) return current
+    maps.value = list.map(summary => {
+      const current = saved(summary.id)
+      if (current?.full && current.version >= summary.version) return current
       return { ...summary, full: false, dirty: false }
     })
   }
 
-  // Полная карта. Уже открыта — не грузится заново. Возвращает, что стало с черновиком:
-  // 'restored' — правки восстановлены, 'discarded' — карту на сервере поменяли, черновик выброшен, null — его не было.
+  const requests = new Map()
+  async function loadFull(id) {
+    if (saved(id)?.full) return saved(id)
+    if (!requests.has(id)) {
+      requests.set(id, api.maps.getMap(id).then(map => {
+        if (saved(id)?.version > map.version) throw new Error('Map changed while loading. Retry.')
+        return put(map)
+      }).finally(() => requests.delete(id)))
+    }
+    return requests.get(id)
+  }
+
   async function open(id) {
-    if (get(id)?.full) return null
-    const map = await api.maps.getMap(id)
-    const draft = readDrafts()[id]
-    if (draft && draft.baseVersion === map.version) {
-      const { baseVersion, ...fields } = draft
-      put({ ...map, ...fields, full: true, dirty: true })
-      return 'restored'
+    const server = await loadFull(id)
+    if (working.has(id)) return working.get(id).version === server.version ? null : 'conflict'
+    try {
+      const draft = readDraft(server)
+      if (!draft) return null
+      working.set(id, { ...draft.map, full: true, dirty: true })
+      drafts.set(id, { savedAt: draft.savedAt, legacy: draft.legacy })
+      return draft.map.version === server.version ? 'restored' : 'conflict'
+    } catch {
+      drafts.set(id, { error: 'Local draft unavailable. Check browser storage.' })
+      return null
     }
-    put({ ...map, full: true, dirty: false })
-    if (draft) {
-      dropDraft(id)
-      return 'discarded'
-    }
-    return null
   }
 
-  // Выбросить свои правки и загрузить карту с сервера (после конфликта версий)
+  function invalidate(id) {
+    const current = saved(id)
+    if (current) current.full = false
+  }
+
   async function reload(id) {
-    const map = get(id)
-    if (map) put({ ...map, full: false, dirty: false })
-    draftIds.delete(id)
-    dropDraft(id)
-    await open(id)
+    // Do not discard work until GET succeeds.
+    const map = await api.maps.getMap(id)
+    put(map)
+    discard(id)
   }
 
-  // Правка из редактора: только здесь, на сервер — по save()
   function update(id, patch) {
     const map = get(id)
-    if (!map) return null
-    put({ ...map, ...patch, dirty: true })
-    scheduleDraft(id)
+    if (!map?.full) return null
+    working.set(id, { ...map, ...patch, dirty: true })
+    schedule(id)
     return get(id)
   }
 
-  // Метаданные (resolution, origin) — глубокий merge, чтобы не терять occupiedThresh, mode и т.п.
   function updateMeta(id, metaPatch) {
     const map = get(id)
     if (!map) return null
     return update(id, { meta: { ...map.meta, ...metaPatch } })
   }
 
-  // PATCH с версией. Ошибки (409 VERSION_CONFLICT, 409 CONFIRMATION_REQUIRED, 400 INVALID_MAP, ...) —
-  // ApiError, решает экран; force — оператор согласился с последствиями
-  async function save(id, { force = false } = {}) {
-    const map = get(id)
-    if (!map?.full) throw new Error(`map ${id} is not open`)
-    const saved = await api.maps.updateMap(id, { version: map.version, ...editable(map) }, { force })
-    const latest = get(id)
-    if (latest !== map) {
-      // Правили, пока сохраняли: правки остаются несохранёнными, но уже поверх новой версии
-      put({ ...latest, version: saved.version, updatedAt: saved.updatedAt })
-    } else {
-      put({ ...saved, full: true, dirty: false })
-    }
-    scheduleDraft(id)
+  async function save(id, { force = false, snapshot = get(id) } = {}) {
+    if (!snapshot?.full || snapshot.id !== id) throw new Error('Map is not open')
+    const result = await api.maps.updateMap(id, { version: snapshot.version, ...editable(snapshot) }, { force })
+    const latest = working.get(id)
+    put(result)
+    if (latest && latest !== snapshot) {
+      working.set(id, { ...latest, version: result.version, updatedAt: result.updatedAt })
+      schedule(id)
+    } else if (latest) discard(id)
     return get(id)
   }
 
-  // { id?, name, meta, pgmDataUrl, width, height } → POST; id — mapId роботов, нет — сгенерирует сервер
-  async function create(payload) {
-    const created = await api.maps.createMap(payload)
-    put({ ...created, full: true, dirty: false })
-    return get(created.id)
+  async function create(payload, { force = false } = {}) {
+    return put(await api.maps.createMap(payload, { force }))
   }
 
   async function remove(id) {
     await api.maps.deleteMap(id)
-    maps.value = maps.value.filter((m) => m.id !== id)
-    draftIds.delete(id)
-    dropDraft(id)
+    maps.value = maps.value.filter(m => m.id !== id)
+    discard(id, true)
   }
 
-  return { maps, count, get, load, open, reload, update, updateMeta, save, create, remove }
+  return { maps, count, get, saved, load, loadFull, open, reload, update, updateMeta, save, create, remove, drafts, flushDrafts, discard, invalidate }
 })

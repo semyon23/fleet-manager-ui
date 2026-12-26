@@ -41,6 +41,7 @@ const point = (page, x, y) => page.locator('.v-network-graph').click({ position:
 async function save(page) {
   const saved = page.waitForResponse(r => r.request().method() === 'PATCH')
   await page.locator('.studio-save').click()
+  await button(page, 'Confirm save').click()
   await saved
   await expect(page.locator('.studio-version')).not.toHaveClass(/dirty/)
 }

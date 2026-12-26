@@ -1,8 +1,9 @@
 <script setup>
-import { ref, h, onMounted } from 'vue'
+import { ref, shallowRef, h, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   NCard,
+  NDropdown,
   NDataTable,
   NButton,
   NModal,
@@ -11,6 +12,10 @@ import {
   NTag,
   useMessage,
 } from 'naive-ui'
+import MapThumbnail from '../components/maps/MapThumbnail.vue'
+import MapCopyDialog from '../components/maps/MapCopyDialog.vue'
+import { hasLocalDraft } from '../lib/mapDrafts'
+import { MAP_ID_RE, readMapFile, downloadMap } from '../lib/mapFiles'
 import { formatEventTime } from '../lib/journal'
 import { useMapsStore } from '../stores/maps'
 import { parsePGM, pgmToDataURL } from '../lib/pgm'
@@ -24,7 +29,7 @@ const msg = useMessage()
 const showModal = ref(false)
 const mapName = ref('')
 const mapId = ref('')   // VDA mapId роботов; пусто — сгенерирует fms
-const MAP_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+
 const pgmFile = ref(null)
 const yamlFile = ref(null)
 const busy = ref(false)
@@ -156,7 +161,8 @@ async function submit() {
 }
 
 async function del(row) {
-  if (!confirm(`Delete "${row.name}"?`)) return
+  const draft = store.get(row.id)?.dirty || hasLocalDraft(row.id)
+  if (!confirm(`Delete "${row.name}"${draft ? ' and its unsaved local draft' : ''}?`)) return
   try {
     await store.remove(row.id)
     msg.info('Map deleted')
@@ -165,68 +171,73 @@ async function del(row) {
   }
 }
 
+const copy = shallowRef(null)
+const fileInput = ref(null)
+const openEditor = row => router.push({ name: 'map-editor', params: { id: row.id } })
+async function importFile(event) {
+  const file = event.target.files[0]
+  event.target.value = ''
+  if (!file) return
+  try {
+    copy.value = { title: 'Import COMPASS map', importing: true, source: readMapFile(await file.text()) }
+  } catch (e) { msg.error('Cannot import map · ' + e.message) }
+}
+
+async function action(key, row) {
+  if (key === 'delete') return del(row)
+  try {
+    const source = await store.loadFull(row.id)
+    if (key === 'duplicate') copy.value = { title: 'Duplicate map', source }
+    else downloadMap(source)
+  } catch (e) { msg.error(errorText(e)) }
+}
+
+const options = [
+  { label: 'Duplicate', key: 'duplicate' },
+  { label: 'Export COMPASS JSON', key: 'backup' },
+  { type: 'divider' },
+  { label: 'Delete', key: 'delete' },
+]
 const columns = [
-  { title: 'ID', key: 'id', width: 126, render: (r) => h('span', { class: 'font-mono text-xs text-(color:--ui-muted)' }, r.id) },
-  {
-    title: 'Name',
-    key: 'name',
-    render: (r) =>
-      h(
-        'a',
-        {
-          class: 'cursor-pointer font-medium text-(color:--ui-link) hover:underline',
-          onClick: () => router.push({ name: 'map-editor', params: { id: r.id } }),
-        },
-        r.name
-      ),
-  },
-  {
-    title: 'Size',
-    key: 'size', width: 125,
-    render: (r) => h('span', { class: 'font-mono text-xs text-(color:--ui-muted)' }, `${r.width} × ${r.height} px`),
-  },
-  {
-    title: 'Resolution',
-    key: 'res', width: 103,
-    render: (r) => h('span', { class: 'font-mono text-xs text-(color:--ui-muted)' }, `${r.meta.resolution} m/px`),
-  },
-  {
-    title: 'Version',
-    key: 'version', width: 90,
-    render: (r) => h('span', { class: 'flex items-center gap-1 font-mono text-xs text-(color:--ui-muted)' }, [
-      `v${r.version}`,
-      r.dirty ? h(NTag, { size: 'tiny', type: 'warning' }, { default: () => 'unsaved' }) : null,
-    ]),
-  },
-  {
-    title: 'Assigned to',
-    key: 'assigned',
-    render: (r) =>
-      r.assignedRobots?.length
-        ? h('div', { class: 'flex flex-wrap gap-1' }, r.assignedRobots.map((id) => h(NTag, { size: 'tiny' }, { default: () => id })))
-        : h('span', { class: 'text-xs text-(color:--ui-muted)' }, '—'),
-  },
-  {
-    title: 'Updated',
-    key: 'updatedAt', width: 182,
-    render: (r) => h('span', { class: 'font-mono text-xs text-(color:--ui-muted)' }, r.updatedAt ? formatEventTime(r.updatedAt) : '—'),
-  },
-  {
-    title: 'Actions',
-    key: 'actions', width: 134,
-    render: (r) =>
-      h('div', { class: 'flex gap-1' }, [
-        h(NButton, { size: 'tiny', onClick: () => router.push({ name: 'map-editor', params: { id: r.id } }) }, { default: () => 'Edit' }),
-        h(NButton, { size: 'tiny', type: 'error', ghost: true, onClick: () => del(r) }, { default: () => 'Delete' }),
-      ]),
-  },
+  { title: 'Network', key: 'network', width: 194,
+    render: r => h(MapThumbnail, { key: r.id + ':' + r.version, summary: r }) },
+  { title: 'Name / ID', key: 'name', minWidth: 165,
+    render: r => h('div', [
+      h('button', { class: 'text-left text-(--ui-link) hover:underline', onClick: () => openEditor(r) }, r.name),
+      h('div', { class: 'text-xs text-(--ui-muted) font-mono' }, r.id),
+    ]) },
+  { title: 'Size / Resolution', key: 'size', width: 169,
+    render: r => h('div', [
+      `${+(r.width * r.meta.resolution).toFixed(3)} × ${+(r.height * r.meta.resolution).toFixed(3)} m`,
+      h('div', { class: 'text-xs text-(--ui-muted)' }, `${r.width} × ${r.height} px · ${r.meta.resolution} m/px`),
+    ]) },
+  { title: 'Version', key: 'version', width: 95,
+    render: r => h('div', ['v' + r.version,
+      (store.get(r.id)?.dirty || hasLocalDraft(r.id)) ? h('div', { class: 'text-xs text-amber-600' }, 'Local draft') : null]) },
+  { title: 'Assigned to', key: 'assigned', minWidth: 140,
+    render: r => r.assignedRobots?.length
+      ? h('div', { class: 'flex flex-wrap gap-1' }, r.assignedRobots.map(id => h(NTag, { size: 'tiny' }, { default: () => id })))
+      : '—' },
+  { title: 'Updated', key: 'updatedAt', width: 183,
+    render: r => h('span', { class: 'font-mono text-xs text-(--ui-muted)' }, r.updatedAt ? formatEventTime(r.updatedAt) : '—') },
+  { title: 'Actions', key: 'actions', width: 117,
+    render: r => h('div', { class: 'flex gap-2' }, [
+      h(NButton, { size: 'small', onClick: () => openEditor(r) }, { default: () => 'Edit' }),
+      h(NDropdown, { trigger: 'click', options, onSelect: k => action(k, r) }, {
+        default: () => h(NButton, { size: 'small', 'aria-label': 'Actions for ' + r.name }, { default: () => '•••' }),
+      }),
+    ]) },
 ]
 </script>
 
 <template>
   <NCard title="Maps" size="small">
     <template #header-extra>
-      <NButton type="primary" size="small" @click="showModal = true">+ New map</NButton>
+      <input ref="fileInput" type="file" accept=".json,application/json" hidden @change="importFile">
+      <div class="flex gap-2">
+        <NButton size="small" @click="fileInput.click()">Import JSON</NButton>
+        <NButton type="primary" size="small" @click="showModal = true">+ New map</NButton>
+      </div>
     </template>
 
     <p v-if="loadError" role="alert" class="mb-3">
@@ -254,8 +265,9 @@ const columns = [
         </div>
       </div>
     </div>
-    <NDataTable v-if="store.maps.length" size="small" :scroll-x="1060" :columns="columns" :data="store.maps" :bordered="false" />
+    <NDataTable v-if="store.maps.length" size="small" :scroll-x="1063" :row-key="r => r.id" :columns="columns" :data="store.maps" :bordered="false" />
 
+    <MapCopyDialog v-if="copy" v-bind="copy" @close="copy=null" @created="openEditor" />
     <NModal
       v-model:show="showModal"
       :closable="!busy" :mask-closable="!busy" :close-on-esc="!busy"
