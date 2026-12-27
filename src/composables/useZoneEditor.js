@@ -195,6 +195,6 @@ export function useZoneEditor({map,tool,zoom,clientToLayout,snapUV,nearestNode,c
   watch(()=>map.value?.zones,()=>{ stop(); roadIds.value=null })
   onBeforeUnmount(stop)
   return {layers,ids,selectedId,selected,type,draft,cursor,drawing,vertices,preview,rendered,handles,shape,hint,
-    road,roadParams,width,speed,alongRoad,add,at,pick,reveal,snap,place,finish,doubleClick,update,insert,start,cancel,
+    road,roadIds,roadParams,width,speed,alongRoad,add,at,pick,reveal,snap,place,finish,doubleClick,update,insert,start,cancel,
     dragging:()=>!!drag,justDragged:()=>Date.now()-lastDrag<250}
 }

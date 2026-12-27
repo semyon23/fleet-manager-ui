@@ -13,6 +13,9 @@ import RoadPreview from '../components/editor/RoadPreview.vue'
 import { useRoadTools } from '../composables/useRoadTools'
 import { useRouteCheck } from '../composables/useRouteCheck'
 import SaveReview from '../components/maps/SaveReview.vue'
+import SlamOverlay from '../components/editor/SlamOverlay.vue'
+import SlamPanel from '../components/editor/SlamPanel.vue'
+import { useSlamEditor } from '../composables/useSlamEditor'
 import MapCopyDialog from '../components/maps/MapCopyDialog.vue'
 import { downloadMap } from '../lib/mapFiles'
 import PropertyInput from '../components/editor/PropertyInput.vue'
@@ -194,7 +197,7 @@ const SHORTCUTS = [
   { keys: 'Backspace', desc: 'While drawing a zone — remove the last corner' },
   { keys: 'M', desc: 'Box select — rectangle-select nodes' },
   { keys: 'O', desc: 'Set Origin — click sets world (0, 0)' },
-  { keys: 'K', desc: 'Calibrate — 2 clicks + meters → recompute m/px' },
+  { keys: 'K', desc: 'SLAM Map · paint, clean, resize and calibrate' },
   { keys: 'Del', desc: 'Delete selection' },
   { keys: 'Esc', desc: 'Clear selection / cancel draft edge or zone' },
   { keys: 'Ctrl+Z', desc: 'Undo' },
@@ -235,6 +238,7 @@ const HISTORY_LIMIT = 50
 
 function snapshotFromMap(m) {
   return {
+    width:m.width, height:m.height, pgmDataUrl:m.pgmDataUrl,
     meta: m.meta,
     waypoints: m.waypoints,
     edges: m.edges,
@@ -244,6 +248,7 @@ function snapshotFromMap(m) {
 }
 function snapshotsEqual(a, b) {
   return a && b &&
+    a.width === b.width && a.height === b.height && a.pgmDataUrl === b.pgmDataUrl &&
     a.meta === b.meta && a.waypoints === b.waypoints &&
     a.edges === b.edges &&
     a.stations === b.stations &&
@@ -277,7 +282,9 @@ function applySnapshot(snap) {
   pathDraft.value = null
   zoneDraft.value = null
   // Передаём ссылки как есть — store сам сделает новый spread при апдейте
+  const resized=map.value.width!==snap.width || map.value.height!==snap.height
   store.update(map.value.id, {
+    width:snap.width, height:snap.height, pgmDataUrl:snap.pgmDataUrl,
     meta: snap.meta,
     waypoints: snap.waypoints,
     edges: snap.edges,
@@ -290,6 +297,7 @@ function applySnapshot(snap) {
   zones.cancel()
   selectedZoneId.value=null
   syncFromStore()
+  if (resized) nextTick(fitToMap)
 }
 
 const nextStationKind = ref('charge')
@@ -820,6 +828,7 @@ async function doExportLifMulti() {
 // PATCH /fms/maps/:id с версией, которую загрузили (store.save); в mock-режиме — в localStorage
 // Последствия (тупик, отрезанная часть, робот теряет узел) — 409 CONFIRMATION_REQUIRED: спросить оператора (6.3)
 function reviewSave() {
+  if (slam.preview || slam.points.length) return msg.warning('Finish or cancel the SLAM operation before saving.')
   const base = store.saved(map.value.id)
   if (base?.version !== map.value.version || conflictVersion.value) {
     conflictVersion.value ||= base?.version
@@ -832,7 +841,7 @@ function startCopy() {
 }
 function copyCreated(created, source) {
   showCopy.value = false
-  if (map.value === source && source.dirty) store.discard(source.id)
+  if (!slamCopy.value && map.value === source && source.dirty) store.discard(source.id)
   if (conflictVersion.value) store.invalidate(source.id)
   switchMap(created.id)
 }
@@ -955,6 +964,8 @@ async function copyToClipboard(text, label) {
 
 // === Menu bar options ===
 const fileMenu = [
+  { label: 'Export SLAM PGM', key:'pgm' },
+  { label: 'Export SLAM YAML', key:'yaml' },
   { label: 'Export COMPASS JSON', key: 'backup' },
   { label: 'Preview JSON', key: 'preview' },
   { type: 'divider' },
@@ -968,6 +979,7 @@ const fileMenu = [
   { label: '← Back to Maps', key: 'back' },
 ]
 function onFileMenu(key) {
+  if (key==='pgm' || key==='yaml') return slam.download(key)
   if (key === 'backup') downloadMap(map.value)
   else if (key === 'preview') showPreview.value = true
   else if (key === 'import-lif') doImportLif()
@@ -1222,6 +1234,7 @@ function onKey(e) {
   if (!map.value) return
   const tag = e.target?.tagName
   if (showPreview.value || showHelp.value || showConflict.value || showCopy.value || showReview.value || saving.value) return
+  if (slam.key(e) || slam.preview?.patch) return
   if (context.value && e.key==='Escape') { context.value = null; return }
   if (e.key==='Escape' && (zones.dragging() || roadDraft.value || zoneOps.value?.mode)) {
     e.preventDefault()
@@ -1298,7 +1311,7 @@ function onKey(e) {
   else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
     const key = { p: 'route', j: 'junction', c: 'smooth', v: 'select', z: 'zone', r: 'zone-rect', n: 'node', b: 'batch-points',
       l: 'batch-lines', e: 'edge', w: 'road', a: 'arc', s: 'station', o: 'set-origin',
-      k: 'calibrate', i: 'array', d: 'measure' }[e.key]
+      k: 'background', i: 'array', d: 'measure' }[e.key]
     if (key) choose(key)
   }
 }
@@ -1750,6 +1763,26 @@ const zoomLevel = ref(1)
 const showNodeHints = ref(true)
 const showCorridors = ref(true)
 const mainRef = ref(null)
+const slamCopy = ref(null)
+const slam = useSlamEditor({
+  map, tool, visible:showBackground, clientToLayout, notify:text=>msg.warning(text),
+  commit(patch) {
+    if (patch.width) {
+      applyEdit(patch)
+      nextTick(fitToMap)
+    } else {
+      store.update(map.value.id,patch)
+      pushHistory()
+    }
+  },
+  saveCopy(source) {
+    slam.cancel()
+    slamCopy.value=source
+    showCopy.value=true
+  },
+})
+watch(showCopy, open=>{ if (!open) slamCopy.value=null })
+
 const zoneOps = ref(null)
 const zones = useZoneEditor({map,tool,zoom:zoomLevel,clientToLayout,snapUV,nearestNode,
   commit: list=>applyEdit({zones:list}),notify: text=>msg.warning(text)})
@@ -1904,6 +1937,7 @@ function resetTools() {
   historyIdx.value = -1
 }
 function choose(next) {
+  if (next==='background') showBackground.value=true
   context.value = null
   edit.cancel()
   station.cancel()
@@ -2149,6 +2183,7 @@ const hint = computed(() => {
   if (tool.value === 'smooth') return roads.end && roads.curve.type === 'curve'
     ? 'Drag handles to adjust tangents and bend · Enter to apply · Esc to cancel'
     : 'Drag or pick two ends · Enter to apply · Esc to cancel'
+  if (slam.active && !inspectorHidden.value) return slam.hint
   if (checking.value) return 'Choose an issue to locate it on the map'
   if (pathToolHint.value) return pathToolHint.value
   if (zoneToolHint.value) return zoneToolHint.value
@@ -2337,9 +2372,10 @@ const hint = computed(() => {
               :y="backgroundImage.y"
               :width="backgroundImage.width"
               :height="backgroundImage.height"
-              opacity="0.55"
+              :opacity="slam.active ? (isDark ? .67 : .9) : .55"
+              :image-rendering="slam.active ? 'pixelated' : 'auto'"
               pointer-events="none"
-              :style="isDark ? 'filter: invert(1) hue-rotate(180deg)' : null"
+              :style="isDark && !slam.active ? 'filter: invert(1) hue-rotate(180deg)' : null"
             />
           </template>
 
@@ -2443,6 +2479,7 @@ const hint = computed(() => {
 
           <!-- Ручки выбранной зоны — поверх узлов. pointerdown.prevent гасит и pan графа. -->
           <template #handles>
+            <SlamOverlay v-if="slam.active && showBackground" :editor="slam" :map="map" :unit="1/zoomLevel"/>
             <g v-if="station.preview?.patch" class="station-preview" pointer-events="none">
               <StationGeometry :stations="station.preview.changed" :waypoints="station.preview.patch.waypoints || map.waypoints"
                 :resolution="map.meta.resolution" :unit="1/zoomLevel" links preview/>
@@ -2473,6 +2510,9 @@ const hint = computed(() => {
             />
           </template>
         </v-network-graph>
+        <div v-if="slam.drawing && !inspectorHidden && !slam.preview" class="slam-surface absolute inset-0 cursor-crosshair touch-none outline-none"
+          tabindex="-1" @pointerdown.prevent="slam.down" @pointermove="slam.move" @pointerup="slam.up"
+          @pointercancel="slam.cancel" @pointerleave="slam.cursor=null" @contextmenu.prevent="slam.cancel" />
 
         <!-- Метровая линейка X (сверху) -->
         <div class="pointer-events-none absolute left-0 top-0 h-5 w-full border-b border-slate-200 dark:border-slate-700 bg-white/70 dark:bg-slate-900/70 backdrop-blur-sm">
@@ -2540,7 +2580,7 @@ const hint = computed(() => {
       <aside v-if="inspectionVisible" class="studio-inspector">
         <div class="studio-inspector-bar">
           <span>{{ checking ? 'Validation' : 'Properties' }}</span>
-          <button title="Hide panel" @click="station.cancel(); zones.cancel(); edit.cancel(); checking = false; inspectorHidden = true">×</button>
+          <button title="Hide panel" @click="station.cancel(); zones.cancel(); slam.cancel(); edit.cancel(); checking = false; inspectorHidden = true">×</button>
         </div>
         <div class="studio-content" :key="roadDraft ? 'road-zone' : station.mode || edit.mode || (checking ? 'checks' : tool)">
           <div v-if="roadDraft" class="studio-form">
@@ -2627,15 +2667,8 @@ const hint = computed(() => {
               <div v-if="measurement" class="studio-readout">{{ measurement.length.toFixed(3) }} m · {{ measurement.angle.toFixed(1) }}°</div>
               <button @click="ruler = []">Clear measurement</button>
             </div>
-            <div v-if="['background','calibrate','set-origin'].includes(tool)" class="studio-form">
-              <h3>Background</h3>
-              <p>{{ map.width }} × {{ map.height }} px · {{ map.meta.resolution.toFixed(5) }} m/px</p>
-              <p>Origin {{ map.meta.origin.slice(0,2).map(n=>n.toFixed(3)).join(', ') }} m</p>
-              <label class="studio-check"><input type="checkbox" v-model="showBackground">Show SLAM background</label>
-              <button :aria-pressed="tool==='calibrate'" @click="choose('calibrate')">Calibrate distance</button>
-              <button :aria-pressed="tool==='set-origin'" @click="choose('set-origin')">Set origin</button>
-              <button @click="resetOriginBottomLeft">Reset to lower left</button>
-            </div>
+            <SlamPanel v-if="['background','calibrate','set-origin'].includes(tool)" :editor="slam" :map="map"
+              :tool="tool" v-model:visible="showBackground" @choose="choose" @reset="resetOriginBottomLeft"/>
             <div v-if="drawingZone" class="studio-form">
               <h3>Draw zone</h3>
               <div class="studio-pair">
@@ -2913,7 +2946,7 @@ const hint = computed(() => {
     </footer>
     <SaveReview v-if="showReview" :map="map" :base="store.saved(map.id)" :issues="issues"
       @cancel="showReview=false" @inspect="showReview=false; inspect()" @confirm="saveToBackend" />
-    <MapCopyDialog v-if="showCopy" :source="map" title="Save As" @close="showCopy=false" @created="copyCreated" />
+    <MapCopyDialog v-if="showCopy" :source="slamCopy || map" title="Save As" @close="showCopy=false" @created="copyCreated" />
     <NModal v-model:show="showConflict" preset="card" title="Map version conflict"
       style="width:min(500px,calc(100vw - 24px))" :closable="!saving" :mask-closable="!saving" :close-on-esc="!saving">
       <div class="grid gap-3 text-sm">

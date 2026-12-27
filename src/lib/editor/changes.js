@@ -21,6 +21,7 @@ export function mapChanges(base, current) {
     rows.push(row)
   }
   const fields = ['name', 'width', 'height', 'meta', 'assignedRobots'].filter(k => !same(base[k], current[k]))
+  if (base.pgmDataUrl !== current.pgmDataUrl) fields.push('SLAM map')
   return { rows, fields, changed: !!fields.length || rows.some(r => r.added || r.changed || r.removed) }
 }
 

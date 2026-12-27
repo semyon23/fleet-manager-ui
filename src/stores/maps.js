@@ -147,7 +147,11 @@ export const useMapsStore = defineStore('maps', () => {
 
   async function save(id, { force = false, snapshot = get(id) } = {}) {
     if (!snapshot?.full || snapshot.id !== id) throw new Error('Map is not open')
-    const result = await api.maps.updateMap(id, { version: snapshot.version, ...editable(snapshot) }, { force })
+    const patch = { version: snapshot.version, ...editable(snapshot) }
+    if (snapshot.pgmDataUrl && snapshot.pgmDataUrl !== saved(id)?.pgmDataUrl) {
+      patch.pgmDataUrl = snapshot.pgmDataUrl
+    }
+    const result = await api.maps.updateMap(id, patch, { force })
     const latest = working.get(id)
     put(result)
     if (latest && latest !== snapshot) {

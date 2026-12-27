@@ -11,7 +11,7 @@ const tools = [
   ['zone', 'Zone', 'Z', 'M4 6l12-3 5 10-8 7-10-3zM7 14l6-6m-2 8l5-5'],
   ['array', 'Array', 'I', 'M4 4h5v5H4zM15 4h5v5h-5zM4 15h5v5H4zM15 15h5v5h-5z'],
   ['measure', 'Measure', 'D', 'M3 16L16 3l5 5L8 21zM7 12l2 2m2-6l2 2m2-6l2 2'],
-  ['background', 'Background', 'K', 'M3 4h18v16H3zM3 16l5-5 4 4 3-3 6 6M16 8h1'],
+  ['background', 'SLAM Map', 'K', 'M3 4h18v16H3zM3 16l5-5 4 4 3-3 6 6M16 8h1'],
 ]
 const groups = { smooth: 'road', arc: 'road', edge: 'road', 'batch-lines': 'road', 'batch-points': 'node', 'zone-rect': 'zone', 'zone-circle':'zone', 'zone-rotated':'zone', calibrate: 'background', 'set-origin': 'background' }
 </script>

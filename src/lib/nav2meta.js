@@ -30,7 +30,7 @@ export function parseNav2Meta(text) {
     origin: [Number(origin[0] ?? 0), Number(origin[1] ?? 0), Number(origin[2] ?? 0)],
     occupiedThresh: Number(raw.occupied_thresh ?? 0.65),
     freeThresh: Number(raw.free_thresh ?? 0.196),
-    negate: raw.negate ? 1 : 0,
+    negate: Number(raw.negate) === 1 || raw.negate === 'true' ? 1 : 0,
     mode: (raw.mode || 'trinary'),
     raw,
   }
@@ -60,6 +60,7 @@ export function worldToPixel(meta, x, y, imageHeight) {
  */
 export function serializeNav2Meta(meta) {
   const obj = {
+    ...meta.raw,
     image: meta.image,
     resolution: meta.resolution,
     origin: meta.origin,

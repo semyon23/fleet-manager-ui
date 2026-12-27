@@ -44,39 +44,25 @@ export function parsePGM(buffer) {
   const width = parseInt(nextToken(), 10)
   const height = parseInt(nextToken(), 10)
   const maxVal = parseInt(nextToken(), 10)
-  if (!Number.isFinite(width) || !Number.isFinite(height) || !Number.isFinite(maxVal)) {
+  if (![width,height,maxVal].every(n => Number.isInteger(n) && n > 0) || maxVal > 65535) {
     throw new Error('Malformed PGM header')
   }
-  // nextToken() уже съел один терминирующий whitespace после maxVal.
-  // Скипаем ЕЩЁ подряд идущие пробелы/переводы строк (CRLF файлы дают \r\n).
-  while (cursor < bytes.length) {
-    const c = bytes[cursor]
-    if (c === 0x0a || c === 0x0d || c === 0x20 || c === 0x09) cursor++
-    else break
-  }
 
+  // In P5 the first sample may itself be a space, tab or newline.
   const total = width * height
+  const stride = maxVal < 256 ? 1 : 2
+  if (magic === 'P5' && bytes[cursor-1] === 13 && bytes[cursor] === 10 &&
+      bytes.length - cursor > total * stride) cursor++
+  if (total > bytes.length - cursor || (magic === 'P5' && total * stride > bytes.length - cursor))
+    throw new Error('Incomplete PGM image')
   const gray = new Uint8Array(total)
-
-  if (magic === 'P5') {
-    const bytesPerPixel = maxVal < 256 ? 1 : 2
-    if (bytesPerPixel === 1) {
-      for (let i = 0; i < total; i++) gray[i] = bytes[cursor + i]
-    } else {
-      for (let i = 0; i < total; i++) {
-        const hi = bytes[cursor + i * 2]
-        const lo = bytes[cursor + i * 2 + 1]
-        gray[i] = Math.round(((hi << 8) | lo) * (255 / maxVal))
-      }
-    }
-  } else {
-    let idx = 0
-    while (idx < total && cursor < bytes.length) {
-      const t = nextToken()
-      if (!t) break
-      const v = parseInt(t, 10)
-      gray[idx++] = maxVal === 255 ? v : Math.round(v * (255 / maxVal))
-    }
+  for (let i = 0; i < total; i++) {
+    let v
+    if (magic === 'P2') v = parseInt(nextToken(), 10)
+    else if (stride === 1) v = bytes[cursor++]
+    else v = bytes[cursor++] * 256 + bytes[cursor++]
+    if (!Number.isFinite(v) || v < 0 || v > maxVal) throw new Error('Invalid PGM sample')
+    gray[i] = maxVal === 255 ? v : Math.round(v * 255 / maxVal)
   }
 
   return { width, height, maxVal, gray, magic }

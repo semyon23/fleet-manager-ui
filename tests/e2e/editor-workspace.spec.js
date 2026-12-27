@@ -610,3 +610,174 @@ test('dragging a side resizes one zone and undo and redo retain vertex and stati
   expect(map.stations).toEqual([station])
   expect(map.edges).toEqual(original.edges)
 })
+
+async function openSlam(page) {
+  const pgmDataUrl=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas')
+    canvas.width=500
+    canvas.height=400
+    const ctx=canvas.getContext('2d')
+    ctx.fillStyle='#fefefe'
+    ctx.fillRect(0,0,500,400)
+    ctx.fillStyle='#000'
+    ctx.fillRect(60,70,1,1)
+    ctx.fillRect(95,50,5,50)
+    return canvas.toDataURL()
+  })
+  const [map]=await editor(page,{...original,pgmDataUrl})
+  await button(page,'SLAM Map').click()
+  await expect(button(page,'Brush')).toBeVisible()
+  return map
+}
+
+async function pixel(page,u,v) {
+  return page.locator('.v-network-graph image').first().evaluate(async(el,[x,y])=>{
+    const img=new Image()
+    img.src=el.getAttribute('href')
+    await img.decode()
+    const ctx=document.createElement('canvas').getContext('2d')
+    ctx.drawImage(img,x,y,1,1,0,0,1,1)
+    return ctx.getImageData(0,0,1,1).data[0]
+  },[u,v])
+}
+
+async function dragPixels(page,from,to) {
+  const rect=await page.locator('.v-network-graph image').first().boundingBox()
+  const move=([u,v])=>page.mouse.move(rect.x+(u+.5)*rect.width/500,rect.y+(v+.5)*rect.height/400)
+  await move(from)
+  await page.mouse.down()
+  await move(to)
+  await page.mouse.up()
+}
+
+test('SLAM brush survives a save and reload without editing roads or sending an unchanged image',async({page})=>{
+  const map=await openSlam(page)
+  const patches=[]
+  page.on('request',req=>{ if (req.method()==='PATCH') patches.push(req.postDataJSON()) })
+  await save(page)
+  expect(patches[0]).not.toHaveProperty('pgmDataUrl')
+  await button(page,'Brush').click()
+  await dragPixels(page,[120,150],[260,150])
+  await expect.poll(()=>pixel(page,200,150)).toBe(0)
+  await button(page,'Undo').click()
+  await expect.poll(()=>pixel(page,200,150)).toBe(254)
+  await button(page,'Redo').click()
+  await save(page)
+  expect(patches[1].pgmDataUrl).toContain('data:image/png')
+  expect(map).toEqual({...original,pgmDataUrl:patches[1].pgmDataUrl,version:9})
+  await page.reload()
+  await expect.poll(()=>pixel(page,200,150)).toBe(0)
+  await expect.poll(()=>pixel(page,210,165)).toBe(254)
+})
+
+test('SLAM cleanup previews noise, preserves a wall and exports the updated PGM and YAML',async({page})=>{
+  await openSlam(page)
+  await button(page,'Clean').click()
+  await button(page,'Preview cleanup').click()
+  await expect(button(page,'Undo')).toBeDisabled()
+  await button(page,'Cancel').click()
+  expect(await pixel(page,60,70)).toBe(0)
+  await button(page,'Preview cleanup').click()
+  await button(page,'Apply cleanup').click()
+  await expect.poll(()=>pixel(page,60,70)).toBe(254)
+  expect(await pixel(page,95,70)).toBe(0)
+  await button(page,'Map').click()
+  async function download(name) {
+    const file=page.waitForEvent('download')
+    await button(page,name).click()
+    const stream=await (await file).createReadStream()
+    const chunks=[]
+    for await (const chunk of stream) chunks.push(chunk)
+    return Buffer.concat(chunks)
+  }
+  const bytes=await download('Export PGM')
+  const header='P5\n500 400\n255\n'
+  expect(bytes.subarray(0,header.length).toString()).toBe(header)
+  expect(bytes[header.length+70*500+60]).toBe(254)
+  expect(bytes[header.length+70*500+95]).toBe(0)
+  expect((await download('Export YAML')).toString()).toContain('image: existing.pgm')
+})
+
+test('SLAM crop protects stations and zones, then extension updates the frame atomically',async({page})=>{
+  const map=await openSlam(page)
+  await button(page,'Frame').click()
+  await button(page,'Select area').click()
+  await dragPixels(page,[100,100],[400,300])
+  await button(page,'Preview crop').click()
+  await expect(page.getByText(/Crop would cut z7/)).toBeVisible()
+  await expect(button(page,'Undo')).toBeDisabled()
+  await button(page,'Preview extension').click()
+  await button(page,'Apply').click()
+  await expect(page.locator('.slam')).toContainText('520 × 420')
+  await button(page,'Undo').click()
+  await expect(page.locator('.slam')).toContainText('500 × 400')
+  await button(page,'Redo').click()
+  await save(page)
+  expect(map.meta.origin).toEqual([-1.5,-3.5,0])
+  expect(map.waypoints[0]).toMatchObject({u:130,v:160})
+  expect(map.zones[0].vertices[0]).toEqual({u:60,v:30})
+  expect(map.stations[0]).toMatchObject({u:310,v:190,interactionNodeIds:['b']})
+  expect(map.edges).toEqual(original.edges)
+})
+
+test('SLAM wall alignment creates a copy preview and a quarter turn rotates the network',async({page})=>{
+  const map=await openSlam(page)
+  await button(page,'Frame').click()
+  await button(page,'Align wall').click()
+  await dragPixels(page,[140,240],[140,240])
+  await dragPixels(page,[275,265],[275,265])
+  await page.locator('.n-card').getByRole('button',{name:'Save As'}).click()
+  await expect(page.getByText('Map name',{exact:true})).toBeVisible()
+  await button(page,'Cancel').click()
+  await expect(button(page,'Undo')).toBeDisabled()
+  await button(page,'90°').click()
+  await button(page,'Preview rotation').click()
+  await button(page,'Apply').click()
+  await save(page)
+  expect(map.width).toBe(400)
+  expect(map.height).toBe(500)
+  expect(map.waypoints[0].u).toBeCloseTo(150)
+  expect(map.waypoints[0].v).toBeCloseTo(380)
+  expect(map.edges).toEqual(original.edges)
+})
+
+test('SLAM selection clips rectangles, lines and fills, and a sampled cell can be painted again',async({page})=>{
+  await openSlam(page)
+  const click=(x,y)=>dragPixels(page,[x,y],[x,y])
+  await button(page,'Select area').click()
+  await dragPixels(page,[170,195],[300,260])
+  await button(page,'Rectangle').click()
+  await dragPixels(page,[150,180],[240,225])
+  await expect.poll(()=>pixel(page,180,200)).toBe(0)
+  expect(await pixel(page,160,200)).toBe(254)
+  await button(page,'Unknown').click()
+  await button(page,'Fill').click()
+  await click(190,205)
+  await expect.poll(()=>pixel(page,185,200)).toBe(205)
+  await button(page,'Picker').click()
+  await click(182,204)
+  await expect(page.getByText('Sample · 205')).toBeVisible()
+  await button(page,'Line').click()
+  await dragPixels(page,[200,245],[320,245])
+  await expect.poll(()=>pixel(page,275,245)).toBe(205)
+  expect(await pixel(page,312,245)).toBe(254)
+  await button(page,'Eraser').click()
+  await click(275,245)
+  await expect.poll(()=>pixel(page,275,245)).toBe(254)
+  await button(page,'Occupied').click()
+  await button(page,'Polygon').click()
+  for (const [x,y] of [[250,200],[290,200],[290,230]]) await click(x,y)
+  await page.keyboard.press('Enter')
+  await expect.poll(()=>pixel(page,280,210)).toBe(0)
+  await save(page)
+})
+
+test('SLAM editor keeps image-free legacy maps editable and never sends an empty image',async({page})=>{
+  const [map]=await editor(page)
+  await button(page,'SLAM Map').click()
+  await expect(page.getByText('This map has no SLAM image.')).toBeVisible()
+  await button(page,'Map').click()
+  await expect(button(page,'Calibrate distance')).toBeVisible()
+  await save(page)
+  expect(map).toEqual({...original,version:8})
+})
