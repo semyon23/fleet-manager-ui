@@ -44,13 +44,20 @@ import { useStationEditor } from '../composables/useStationEditor'
 import { useSequentialIds } from '../composables/useSequentialIds'
 import { useAxisTicks } from '../composables/useAxisTicks'
 import ActionListEditor from '../components/editor/ActionListEditor.vue'
+import MapZones from '../components/MapZones.vue'
+import ZoneFilters from '../components/ZoneFilters.vue'
+import ZoneHandles from '../components/editor/ZoneHandles.vue'
+import ZoneRules from '../components/editor/ZoneRules.vue'
+import ZonePalette from '../components/editor/ZonePalette.vue'
+import ZoneOperations from '../components/editor/ZoneOperations.vue'
+import { useZoneEditor } from '../composables/useZoneEditor'
 import ZonePanel from '../components/editor/ZonePanel.vue'
 import EdgePanel from '../components/editor/EdgePanel.vue'
-import { ZONE_TYPES, zoneTypeMeta, zoneDefaults } from '../lib/vda5050'
+import { zoneTypeMeta } from '../lib/vda5050'
 import { buildZoneSet, edgeLengthMeters, nodeLookup } from '../lib/vdaLayout'
 import { isPlainPoint, reserveEdgeId, crossing, connectRoadCrossings, cornerAt, distanceToFirstCrossing, nearestRoadPoint, roundCorner, straightRoadReach } from '../lib/roadEdit'
 import {
-  pointInPolygon, signedArea, centroid, rectFromCorners, corridorPolygonPx, pointsAttr,
+  centroid, corridorPolygonPx, pointsAttr,
   worldAngleToSvgDeg, radToDeg, degToRad, normalizeAngle,
   unitVector, sampleSegment, arcThrough3, arcTangent, arcEndDirection, sampleArc, arcPoint, arcFixedRadius, filletCorner, clampArcSweep,
   snapDirection, snapToRay,
@@ -62,7 +69,7 @@ import {
   NInput,
   NInputNumber,
   NSwitch,
-  NDropdown,
+  NDropdown, NPopover,
   NModal,
   NTabs,
   NTabPane,
@@ -280,7 +287,8 @@ function applySnapshot(snap) {
   selectedNodes.value = []
   selectedEdges.value = []
   pickingStation.value = pendingEdgeStart.value = null
-  if (selectedZoneId.value && !snap.zones.some((z) => z.id === selectedZoneId.value)) selectedZoneId.value = null
+  zones.cancel()
+  selectedZoneId.value=null
   syncFromStore()
 }
 
@@ -313,7 +321,7 @@ function onViewClick(evt) {
   if (!map.value) return
   if (evt.event?.button > 0) return
   // Клик, завершивший перетаскивание вершины зоны, — не клик по пустому месту
-  if (Date.now() - lastZoneDragEnd < 300) return
+  if (tool.value === 'select' && zones.justDragged()) return
   const pos = eventToLayout(evt)
   if (!pos) return
   if (tool.value === 'junction') return roads.place(pos)
@@ -341,8 +349,9 @@ function onViewClick(evt) {
   if (isPathTool(tool.value)) {
     shiftHeld.value = !!evt.event?.shiftKey
     onPathClick(pathTarget(pos))
-  } else if (tool.value === 'zone' || tool.value === 'zone-rect') {
-    addZoneDraftPoint(u, v)
+  } else if (drawingZone.value) {
+    const p=zones.snap(pos.x,pos.y)
+    zones.place(p.u,p.v)
   } else if (tool.value === 'node' || tool.value === 'batch-points' || tool.value === 'batch-lines') {
     createNodeAt(u, v)
   } else if (tool.value === 'station') {
@@ -351,7 +360,7 @@ function onViewClick(evt) {
   } else if (tool.value === 'select') {
     selectedNodes.value = []
     selectedEdges.value = []
-    selectedZoneId.value = zoneAt(pos.x, pos.y)
+    zones.pick(zones.at(pos.x,pos.y),evt.event?.shiftKey)
   }
 }
 
@@ -537,9 +546,9 @@ function onNodeClick({ node, event }) {
     if (p) onPathClick(pathPoint(p.x, p.y, node))
     return
   }
-  if (tool.value === 'zone' || tool.value === 'zone-rect') {
+  if (drawingZone.value) {
     const p = layouts.nodes[node]
-    if (p) addZoneDraftPoint(p.x, p.y)
+    if (p) zones.place(p.x,p.y)
     return
   }
   if (tool.value === 'edge') {
@@ -619,9 +628,10 @@ function pasteClipboard() {
 function deleteSelected() {
   if (!map.value) return
   if (selectedZoneId.value) {
-    store.update(map.value.id, { zones: (map.value.zones || []).filter((z) => z.id !== selectedZoneId.value) })
-    selectedZoneId.value = null
-    pushHistory()
+    const ids=new Set(zoneIds.value)
+    if (!confirm('Delete '+ids.size+' selected zone(s)?')) return
+    applyEdit({zones:map.value.zones.filter(z=>!ids.has(z.id))})
+    selectedZoneId.value=null
     return
   }
   const nIds = new Set(selectedNodes.value)
@@ -705,7 +715,7 @@ const eventHandlers = {
   'view:contextmenu': evt => openContext(evt),
   'node:contextmenu': evt => openContext(evt),
   'edge:contextmenu': evt => openContext(evt),
-  'view:dblclick': onViewDblClick,
+  'view:dblclick': ()=>zones.doubleClick(),
   'node:click': onNodeClick,
   'edge:click': (evt) => {
     if (tool.value !== 'select' && tool.value !== 'edge') onViewClick(evt)
@@ -991,7 +1001,6 @@ const viewMenu = computed(() => [
   { label: (showLabels.value ? '✓ ' : '  ') + 'Labels', key: 'toggle-labels' },
   { label: (showGrid.value ? '✓ ' : '  ') + 'Grid', key: 'toggle-grid' },
   { label: (showBackground.value ? '✓ ' : '  ') + 'SLAM background', key: 'toggle-bg' },
-  { label: (showZones.value ? '✓ ' : '  ') + 'Zones', key: 'toggle-zones' },
   { label: (showNodeHints.value ? '✓ ' : '  ') + 'Node orientation & tolerance', key: 'toggle-node-hints' },
   { label: (showCorridors.value ? '✓ ' : '  ') + 'Edge corridors', key: 'toggle-corridors' },
   { type: 'divider' },
@@ -1003,7 +1012,6 @@ function onViewMenu(key) {
   else if (key === 'toggle-labels') showLabels.value = !showLabels.value
   else if (key === 'toggle-grid') showGrid.value = !showGrid.value
   else if (key === 'toggle-bg') showBackground.value = !showBackground.value
-  else if (key === 'toggle-zones') showZones.value = !showZones.value
   else if (key === 'toggle-node-hints') showNodeHints.value = !showNodeHints.value
   else if (key === 'toggle-corridors') showCorridors.value = !showCorridors.value
   else if (key === 'fit') fitToMap()
@@ -1057,13 +1065,14 @@ function selectEdge(id) {
     if (a && b) panToLayout((a.x + b.x) / 2, (a.y + b.y) / 2)
   }
 }
-function selectZone(id) {
+function selectZone(id,append=false) {
   tool.value = 'select'
-  selectedZoneId.value = id
+  zones.pick(id,append)
   selectedNodes.value = []
   selectedEdges.value = []
   const z = map.value?.zones?.find((x) => x.id === id)
   if (z?.vertices?.length) {
+    zones.reveal(z)
     const c = centroid(z.vertices.map((p) => ({ x: p.u, y: p.v })))
     panToLayout(c.x, c.y)
   }
@@ -1214,6 +1223,17 @@ function onKey(e) {
   const tag = e.target?.tagName
   if (showPreview.value || showHelp.value || showConflict.value || showCopy.value || showReview.value || saving.value) return
   if (context.value && e.key==='Escape') { context.value = null; return }
+  if (e.key==='Escape' && (zones.dragging() || roadDraft.value || zoneOps.value?.mode)) {
+    e.preventDefault()
+    zoneOps.value?.cancel()
+    zones.cancel()
+    return
+  }
+  if (roadDraft.value && e.key==='Enter' && !['BUTTON','SELECT'].includes(tag)) {
+    e.preventDefault()
+    applyRoadZone()
+    return
+  }
   if (station.mode) {
     if (e.key==='Escape') { station.cancel(); return }
     if (e.key==='Enter' && !['BUTTON','SELECT'].includes(tag)) { e.preventDefault(); station.apply(); return }
@@ -1260,7 +1280,7 @@ function onKey(e) {
     return
   }
   if (zoneDraft.value && e.key === 'Enter') {
-    e.preventDefault(); finishZoneDraft(); return
+    e.preventDefault(); zones.finish(); return
   }
   if (pathDraft.value && (e.key === 'Enter' || e.key === 'Escape')) {
     e.preventDefault(); pathDraft.value = null; return
@@ -1312,7 +1332,7 @@ function onGraphMouseMove(evt) {
     })
     pointer.value = svgPt
     cursorWorld.value = pixelToWorld(map.value.meta, svgPt.x, svgPt.y, map.value.height)
-    cursorLayout.value = zoneDraft.value ? snapUV(svgPt.x, svgPt.y) : null
+    zones.cursor.value = zoneDraft.value ? zones.snap(svgPt.x, svgPt.y) : null
     pathCursor.value = isPathTool(tool.value) && pathDraft.value ? pathTarget(svgPt) : null
     shiftHeld.value = evt.shiftKey
   } catch {}
@@ -1726,27 +1746,31 @@ function roundSelectedCorner() {
 // Зоны (VDA 5050 v3, 6.4): рисование, выбор, перетаскивание вершин, отрисовка
 // ============================================================================
 
-const selectedZoneId = ref(null)
-const nextZoneType = ref('BLOCKED')
-// Черновик: { kind: 'poly' | 'rect', points: [{ u, v }] }
-const zoneDraft = ref(null)
-const cursorLayout = ref(null)   // курсор в пикселях карты, пока рисуем зону
 const zoomLevel = ref(1)
-const showZones = ref(true)
 const showNodeHints = ref(true)
 const showCorridors = ref(true)
-let lastZoneDragEnd = 0
+const mainRef = ref(null)
+const zoneOps = ref(null)
+const zones = useZoneEditor({map,tool,zoom:zoomLevel,clientToLayout,snapUV,nearestNode,
+  commit: list=>applyEdit({zones:list}),notify: text=>msg.warning(text)})
+const {ids:zoneIds,selectedId:selectedZoneId,selected:selectedZone,layers:zoneLayers,vertices:editVertices,
+  type:nextZoneType,draft:zoneDraft,drawing:drawingZone,shape:draftShape,hint:zoneToolHint,
+  handles:zoneHandles,rendered:renderedZones,preview:zonePreview,road:roadDraft,width:zoneWidth,speed:zoneSpeed}=zones
 
-const selectedZone = computed(() =>
-  selectedZoneId.value ? (map.value?.zones || []).find((z) => z.id === selectedZoneId.value) || null : null
-)
-
-// Выбор узла/ребра снимает выбор зоны
-watch([selectedNodes, selectedEdges], ([n, e]) => {
-  if (n.length || e.length) selectedZoneId.value = null
+function applyRoadZone() {
+  if (!roadDraft.value?.zone || roadDraft.value.error) return
+  zones.add(roadDraft.value.zone)
+  selectedEdges.value=[]
+  selectedNodes.value=[]
+}
+function applyZoneGroup(result) {
+  applyEdit({zones:result.zones})
+  zoneIds.value=result.changed.map(z=>z.id)
+}
+watch([selectedNodes,selectedEdges],([n,e])=>{
+  if (n.length || e.length) selectedZoneId.value=null
+  zones.roadIds.value=null
 })
-// Смена инструмента или карты сбрасывает черновик
-watch(tool, () => { zoneDraft.value = null })
 watch(() => route.params.id, async id => {
   store.flushDrafts()
   showCopy.value = showConflict.value = showReview.value = false
@@ -1759,116 +1783,6 @@ watch(() => route.params.id, async id => {
   fitToMap()
 })
 
-function newZoneId() {
-  const existing = new Set((map.value?.zones || []).map((z) => z.id))
-  let max = 0
-  for (const id of existing) {
-    const m = id.match(/^z(\d+)$/)
-    if (m) max = Math.max(max, parseInt(m[1], 10))
-  }
-  return 'z' + String(max + 1).padStart(3, '0')
-}
-
-// Зона под точкой: самая маленькая из содержащих (чтобы достать вложенную)
-function zoneAt(u, v) {
-  if (!showZones.value) return null
-  let best = null
-  let bestArea = Infinity
-  for (const z of map.value?.zones || []) {
-    const poly = (z.vertices || []).map((p) => ({ x: p.u, y: p.v }))
-    if (poly.length < 3 || !pointInPolygon({ x: u, y: v }, poly)) continue
-    const a = Math.abs(signedArea(poly))
-    if (a < bestArea) { best = z.id; bestArea = a }
-  }
-  return best
-}
-
-function addZoneDraftPoint(u, v) {
-  const kind = tool.value === 'zone-rect' ? 'rect' : 'poly'
-  if (!zoneDraft.value) {
-    zoneDraft.value = { kind, points: [{ u, v }] }
-    selectedZoneId.value = null
-    return
-  }
-  const pts = zoneDraft.value.points
-  if (kind === 'rect') {
-    zoneDraft.value = { kind, points: [pts[0], { u, v }] }
-    finishZoneDraft()
-    return
-  }
-  // Клик рядом с первой вершиной замыкает полигон
-  const first = pts[0]
-  const tol = 10 / (zoomLevel.value || 1)
-  if (pts.length >= 3 && Math.hypot(u - first.u, v - first.v) < tol) {
-    finishZoneDraft()
-    return
-  }
-  zoneDraft.value = { kind, points: [...pts, { u, v }] }
-}
-
-// Браузер шлёт dblclick и на два быстрых клика по РАЗНЫМ углам — тогда это не
-// "завершить", а просто быстрое рисование. Завершаем, только если два последних
-// клика легли в одну точку.
-function onViewDblClick() {
-  const d = zoneDraft.value
-  if (d?.kind !== 'poly' || d.points.length < 4) return
-  const [p, q] = d.points.slice(-2)
-  if (Math.hypot(p.u - q.u, p.v - q.v) < 4 / (zoomLevel.value || 1)) finishZoneDraft()
-}
-
-function finishZoneDraft() {
-  const d = zoneDraft.value
-  if (!d || !map.value) return
-  let vertices
-  if (d.kind === 'rect') {
-    if (d.points.length < 2) return
-    const [a, b] = d.points
-    if (Math.abs(a.u - b.u) < 1 || Math.abs(a.v - b.v) < 1) {
-      msg.error('Rectangle is too small')
-      zoneDraft.value = null
-      return
-    }
-    vertices = rectFromCorners({ x: a.u, y: a.v }, { x: b.u, y: b.v }).map((p) => ({ u: p.x, v: p.y }))
-  } else {
-    // Двойной клик добавляет две одинаковые точки — убираем почти совпадающие соседние
-    vertices = []
-    for (const p of d.points) {
-      const prev = vertices[vertices.length - 1]
-      if (!prev || Math.hypot(p.u - prev.u, p.v - prev.v) > 0.5) vertices.push(p)
-    }
-    const f = vertices[0]
-    const l = vertices[vertices.length - 1]
-    if (vertices.length > 1 && Math.hypot(f.u - l.u, f.v - l.v) < 0.5) vertices.pop()
-    if (vertices.length < 3) {
-      msg.error('A zone needs at least 3 corners')
-      return
-    }
-  }
-  const zone = { id: newZoneId(), type: nextZoneType.value, name: '', vertices, ...zoneDefaults(nextZoneType.value) }
-  store.update(map.value.id, { zones: [...(map.value.zones || []), zone] })
-  zoneDraft.value = null
-  cursorLayout.value = null
-  selectedNodes.value = []
-  selectedEdges.value = []
-  tool.value = 'select'
-  selectedZoneId.value = zone.id
-  pushHistory()
-}
-
-function updateZone(next) {
-  if (!map.value) return
-  store.update(map.value.id, { zones: (map.value.zones || []).map((z) => (z.id === next.id ? next : z)) })
-}
-function updateZoneWithHistory(next) {
-  updateZone(next)
-  pushHistory()
-}
-
-// --- Перетаскивание вершин / всей зоны ---
-const mainRef = ref(null)
-const dragVertices = ref(null)   // вершины выбранной зоны во время drag
-let dragState = null
-
 function clientToLayout(clientX, clientY) {
   const svgEl = mainRef.value?.querySelector('svg')
   if (!svgEl || !graph.value) return null
@@ -1877,115 +1791,6 @@ function clientToLayout(clientX, clientY) {
     return graph.value.translateFromDomToSvgCoordinates({ x: clientX - rect.left, y: clientY - rect.top })
   } catch { return null }
 }
-
-function startZoneDrag(evt, mode, index) {
-  if (evt.button !== 0) return
-  const z = selectedZone.value
-  const start = clientToLayout(evt.clientX, evt.clientY)
-  if (!z || !start) return
-  dragState = { mode, index, start, orig: z.vertices.map((p) => ({ ...p })) }
-  dragVertices.value = dragState.orig
-  window.addEventListener('pointermove', onZoneDragMove)
-  window.addEventListener('pointerup', onZoneDragEnd, { once: true })
-}
-
-function onZoneDragMove(evt) {
-  if (!dragState) return
-  const p = clientToLayout(evt.clientX, evt.clientY)
-  if (!p) return
-  if (dragState.mode === 'vertex') {
-    const s = snapUV(p.x, p.y)
-    dragVertices.value = dragState.orig.map((q, i) => (i === dragState.index ? { ...q, u: s.u, v: s.v } : q))
-  } else {
-    // Сдвиг всей зоны: привязываем к сетке первую вершину, остальные — тем же сдвигом
-    const du = p.x - dragState.start.x
-    const dv = p.y - dragState.start.y
-    const a = dragState.orig[0]
-    const s = snapUV(a.u + du, a.v + dv)
-    dragVertices.value = dragState.orig.map((q) => ({ ...q, u: q.u + (s.u - a.u), v: q.v + (s.v - a.v) }))
-  }
-}
-
-function onZoneDragEnd() {
-  window.removeEventListener('pointermove', onZoneDragMove)
-  if (dragState && dragVertices.value && selectedZone.value) {
-    const changed = dragVertices.value.some((p, i) => p.u !== dragState.orig[i].u || p.v !== dragState.orig[i].v)
-    if (changed) updateZoneWithHistory({ ...selectedZone.value, vertices: dragVertices.value })
-  }
-  dragState = null
-  dragVertices.value = null
-  lastZoneDragEnd = Date.now()
-}
-
-// Клик по середине стороны — новая вершина там
-function insertZoneVertex(afterIdx) {
-  const z = selectedZone.value
-  if (!z) return
-  const a = z.vertices[afterIdx]
-  const b = z.vertices[(afterIdx + 1) % z.vertices.length]
-  const vertices = [...z.vertices]
-  vertices.splice(afterIdx + 1, 0, { u: (a.u + b.u) / 2, v: (a.v + b.v) / 2 })
-  updateZoneWithHistory({ ...z, vertices })
-  lastZoneDragEnd = Date.now()
-}
-
-onBeforeUnmount(() => window.removeEventListener('pointermove', onZoneDragMove))
-
-// --- Данные для отрисовки ---
-const zoneShapes = computed(() => {
-  if (!showZones.value || !map.value) return []
-  return (map.value.zones || []).map((z) => {
-    const verts = z.id === selectedZoneId.value && dragVertices.value ? dragVertices.value : z.vertices
-    const poly = verts.map((p) => ({ x: p.u, y: p.v }))
-    const meta = zoneTypeMeta(z.type)
-    const xs = poly.map((p) => p.x)
-    const ys = poly.map((p) => p.y)
-    const span = poly.length ? Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) : 0
-    return {
-      id: z.id,
-      type: z.type,
-      color: meta.color,
-      label: z.name || meta.label,
-      points: pointsAttr(poly),
-      center: poly.length >= 3 ? centroid(poly) : poly[0] || { x: 0, y: 0 },
-      selected: z.id === selectedZoneId.value,
-      arrow: (z.type === 'DIRECTED' || z.type === 'BIDIRECTED')
-        ? { deg: worldAngleToSvgDeg(z.direction), half: Math.max(6, span * 0.3), both: z.type === 'BIDIRECTED' }
-        : null,
-      dashed: z.type === 'RELEASE' || z.type === 'COORDINATED_REPLANNING',
-      hatched: z.type === 'BLOCKED',
-    }
-  })
-})
-
-const selectedZoneHandles = computed(() => {
-  const z = selectedZone.value
-  if (!z || zoneDraft.value || !showZones.value) return null
-  const verts = dragVertices.value || z.vertices
-  return {
-    color: zoneTypeMeta(z.type).color,
-    vertices: verts,
-    midpoints: verts.map((p, i) => {
-      const q = verts[(i + 1) % verts.length]
-      return { u: (p.u + q.u) / 2, v: (p.v + q.v) / 2 }
-    }),
-    center: centroid(verts.map((p) => ({ x: p.u, y: p.v }))),
-  }
-})
-
-const draftShape = computed(() => {
-  const d = zoneDraft.value
-  if (!d) return null
-  const color = zoneTypeMeta(nextZoneType.value).color
-  const cur = cursorLayout.value
-  if (d.kind === 'rect') {
-    const a = d.points[0]
-    const b = cur || a
-    return { color, rect: { x: Math.min(a.u, b.u), y: Math.min(a.v, b.v), w: Math.abs(a.u - b.u), h: Math.abs(a.v - b.v) }, points: d.points }
-  }
-  const pts = [...d.points, ...(cur ? [cur] : [])]
-  return { color, polyline: pts.map((p) => `${p.u},${p.v}`).join(' '), points: d.points }
-})
 
 const corridorShapes = computed(() => {
   if (!showCorridors.value || !map.value) return []
@@ -2024,16 +1829,6 @@ const nodeHints = computed(() => {
     })
   }
   return out
-})
-
-const zoneToolHint = computed(() => {
-  if (tool.value !== 'zone' && tool.value !== 'zone-rect') return ''
-  const d = zoneDraft.value
-  if (tool.value === 'zone-rect') return d ? 'click the opposite corner' : 'click the first corner'
-  if (!d) return 'click the first corner'
-  return d.points.length < 3
-    ? `${d.points.length} corner(s) — keep clicking`
-    : `${d.points.length} corners — click the first corner, double-click or Enter to finish`
 })
 
 // Tool state is local to this workspace. The saved document contains only map data.
@@ -2082,7 +1877,7 @@ async function showRoute(from, to) {
 const issues = computed(() => map.value ? inspectMap(map.value) : [])
 const errorCount = computed(() => issues.value.filter(item => item.error).length)
 const inspectionVisible = computed(() => checking.value || (!inspectorHidden.value && (
-  tool.value !== 'select' || selectedNodes.value.length || selectedEdges.value.length || selectedZone.value
+  tool.value !== 'select' || selectedNodes.value.length || selectedEdges.value.length || selectedZoneId.value
 )))
 function clearSelection() {
   selectedNodes.value = []
@@ -2093,6 +1888,7 @@ function resetTools() {
   context.value = null
   edit.cancel()
   station.cancel()
+  zones.cancel()
   stopZoom()
   clearSelection()
   tool.value = 'select'
@@ -2111,6 +1907,7 @@ function choose(next) {
   context.value = null
   edit.cancel()
   station.cancel()
+  zones.cancel()
   checking.value = browserOpen.value = inspectorHidden.value = false
   pickingStation.value = null
   if (tool.value !== next) clearSelection()
@@ -2213,6 +2010,7 @@ function openContext({ event, node, edge }) {
       divider()
       for (const key of roadTools) add(editLabels[key],()=>edit.begin(key))
       if (selectedEdge.value) add('Split road',splitSelected)
+      add('Create zone along road',()=>zones.alongRoad(chosenEdges.value))
       add('Reverse direction',()=>directions('reverse'))
       add('Make two-way',()=>directions('both'))
     }
@@ -2387,7 +2185,18 @@ const hint = computed(() => {
         <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" stroke-dasharray="4 3"/></svg>Box select
       </button>
       <NDropdown trigger="click" :options="editMenu" @select="onEditMenu"><button>Edit <small>▾</small></button></NDropdown>
-      <NDropdown trigger="click" :options="viewMenu" @select="onViewMenu"><button>Layers <small>▾</small></button></NDropdown>
+      <NPopover trigger="click" placement="bottom">
+        <template #trigger><button aria-label="Layers">Layers <small>▾</small></button></template>
+        <div class="editor-layers">
+          <div>
+            <template v-for="item in viewMenu" :key="item.key || item.type">
+              <hr v-if="item.type==='divider'">
+              <button v-else @click="onViewMenu(item.key)">{{ item.label }}</button>
+            </template>
+          </div>
+          <ZoneFilters v-model="zoneLayers"/>
+        </div>
+      </NPopover>
       <button title="Toggle SLAM background" aria-label="Toggle SLAM background" :aria-pressed="showBackground" @click="showBackground = !showBackground">
         <svg viewBox="0 0 24 24"><path d="M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>
       </button>
@@ -2467,9 +2276,9 @@ const hint = computed(() => {
               :key="z.id"
               :class="[
                 'flex items-center gap-2 rounded px-2 py-1.5 text-left text-xs transition',
-                selectedZoneId === z.id ? 'bg-brand-50 dark:bg-brand-900/50 text-brand-900 dark:text-brand-100' : 'hover:bg-slate-50 dark:hover:bg-slate-800',
+                zoneIds.includes(z.id) ? 'bg-brand-50 dark:bg-brand-900/50 text-brand-900 dark:text-brand-100' : 'hover:bg-slate-50 dark:hover:bg-slate-800',
               ]"
-              @click="selectZone(z.id)"
+              @click="selectZone(z.id,$event.shiftKey)"
             >
               <span class="h-3 w-3 rounded-sm opacity-80" :style="`background: ${zoneTypeMeta(z.type).color}`"></span>
               <div class="flex flex-1 flex-col overflow-hidden">
@@ -2539,12 +2348,6 @@ const hint = computed(() => {
                чтобы на экране они были постоянными (scale из слота при scalingObjects=false — не зум). -->
           <template #zones>
             <g pointer-events="none">
-              <defs>
-                <pattern id="zone-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-                  <line x1="0" y1="0" x2="0" y2="8" stroke="#dc2626" stroke-width="2" stroke-opacity="0.35" />
-                </pattern>
-              </defs>
-
               <polygon
                 v-for="c in corridorShapes" :key="'c-' + c.id"
                 :points="c.points"
@@ -2552,29 +2355,9 @@ const hint = computed(() => {
                 stroke="#a855f7" :stroke-opacity="0.6" :stroke-width="1 / zoomLevel" :stroke-dasharray="`${4 / zoomLevel} ${3 / zoomLevel}`"
               />
 
-              <g v-for="z in zoneShapes" :key="'z-' + z.id">
-                <polygon
-                  :points="z.points"
-                  :fill="z.hatched ? 'url(#zone-hatch)' : z.color"
-                  :fill-opacity="z.hatched ? 1 : (z.selected ? 0.28 : 0.16)"
-                  :stroke="z.color"
-                  :stroke-width="(z.selected ? 2.5 : 1.5) / zoomLevel"
-                  :stroke-dasharray="z.dashed ? `${6 / zoomLevel} ${4 / zoomLevel}` : null"
-                  stroke-linejoin="round"
-                />
-                <g v-if="z.arrow" :transform="`translate(${z.center.x} ${z.center.y}) rotate(${z.arrow.deg})`" :fill="z.color" :stroke="z.color">
-                  <line :x1="-z.arrow.half" y1="0" :x2="z.arrow.half" y2="0" :stroke-width="3 / zoomLevel" />
-                  <path :d="`M ${z.arrow.half + 8 / zoomLevel} 0 L ${z.arrow.half - 4 / zoomLevel} ${-6 / zoomLevel} L ${z.arrow.half - 4 / zoomLevel} ${6 / zoomLevel} Z`" stroke="none" />
-                  <path v-if="z.arrow.both" :d="`M ${-z.arrow.half - 8 / zoomLevel} 0 L ${-z.arrow.half + 4 / zoomLevel} ${-6 / zoomLevel} L ${-z.arrow.half + 4 / zoomLevel} ${6 / zoomLevel} Z`" stroke="none" />
-                </g>
-                <text
-                  v-if="showLabels"
-                  :x="z.center.x" :y="z.center.y + (z.arrow ? 14 / zoomLevel : 0) - (z.selected ? 20 / zoomLevel : 0)"
-                  text-anchor="middle" dominant-baseline="middle"
-                  :font-size="11 / zoomLevel" font-weight="600" font-family="system-ui, sans-serif"
-                  fill="var(--ui-text)" stroke="var(--ui-canvas)" :stroke-width="3 / zoomLevel" paint-order="stroke"
-                >{{ z.label }}</text>
-              </g>
+              <MapZones :zones="renderedZones" :layers="zoneLayers" :selected="zoneIds" :unit="1/zoomLevel" pattern="editor-zone-hatch"/>
+              <MapZones v-if="roadDraft?.zone || zonePreview.length" :zones="roadDraft?.zone ? [roadDraft.zone] : zonePreview"
+                :layers="zoneLayers" :unit="1/zoomLevel" pattern="preview-zone-hatch" preview/>
 
               <g v-for="h in nodeHints" :key="'h-' + h.id" :transform="`translate(${h.x} ${h.y})`">
                 <ellipse
@@ -2592,14 +2375,7 @@ const hint = computed(() => {
 
               <!-- Черновик зоны -->
               <g v-if="draftShape">
-                <rect
-                  v-if="draftShape.rect"
-                  :x="draftShape.rect.x" :y="draftShape.rect.y" :width="draftShape.rect.w" :height="draftShape.rect.h"
-                  :fill="draftShape.color" fill-opacity="0.15" :stroke="draftShape.color" :stroke-width="1.5 / zoomLevel"
-                  :stroke-dasharray="`${5 / zoomLevel} ${3 / zoomLevel}`"
-                />
                 <polyline
-                  v-else
                   :points="draftShape.polyline"
                   :fill="draftShape.color" fill-opacity="0.12" :stroke="draftShape.color" :stroke-width="1.5 / zoomLevel"
                   :stroke-dasharray="`${5 / zoomLevel} ${3 / zoomLevel}`"
@@ -2679,33 +2455,8 @@ const hint = computed(() => {
             <RoadDimension v-if="pathPreview?.end" :path="pathPreview" :zoom="zoomLevel" :bounds="graph?.getViewBox()"/>
             <RouteOverlay v-if="tool==='route'" :check="routeCheck" :zoom="zoomLevel"/>
             <RoadPreview v-if="tool==='smooth' || tool==='junction'" :roads="roads" :zoom="zoomLevel"/>
-            <g v-if="selectedZoneHandles">
-              <circle
-                v-for="(p, i) in selectedZoneHandles.midpoints" :key="'m' + i"
-                :cx="p.u" :cy="p.v" :r="4 / zoomLevel"
-                :fill="selectedZoneHandles.color" fill-opacity="0.45" stroke="#ffffff" :stroke-width="1 / zoomLevel"
-                style="cursor: copy"
-                @pointerdown.stop.prevent="insertZoneVertex(i)" @mousedown.stop @click.stop
-              >
-                <title>Add a corner here</title>
-              </circle>
-              <circle
-                v-for="(p, i) in selectedZoneHandles.vertices" :key="'v' + i"
-                :cx="p.u" :cy="p.v" :r="6 / zoomLevel"
-                fill="#ffffff" :stroke="selectedZoneHandles.color" :stroke-width="2 / zoomLevel"
-                style="cursor: move"
-                @pointerdown.stop.prevent="startZoneDrag($event, 'vertex', i)" @mousedown.stop @click.stop
-              />
-              <g
-                :transform="`translate(${selectedZoneHandles.center.x} ${selectedZoneHandles.center.y}) scale(${1 / zoomLevel})`"
-                style="cursor: move"
-                @pointerdown.stop.prevent="startZoneDrag($event, 'move')" @mousedown.stop @click.stop
-              >
-                <title>Drag to move the zone</title>
-                <circle r="10" fill="#ffffff" :stroke="selectedZoneHandles.color" stroke-width="2" />
-                <path d="M0 -6 L0 6 M-6 0 L6 0" :stroke="selectedZoneHandles.color" stroke-width="2" />
-              </g>
-            </g>
+            <ZoneHandles v-if="zoneHandles" :zone="zoneHandles" :unit="1/zoomLevel" :vertices="editVertices"
+              @start="zones.start" @insert="zones.insert"/>
           </template>
 
           <template #override-node="{ nodeId, config }">
@@ -2789,10 +2540,23 @@ const hint = computed(() => {
       <aside v-if="inspectionVisible" class="studio-inspector">
         <div class="studio-inspector-bar">
           <span>{{ checking ? 'Validation' : 'Properties' }}</span>
-          <button title="Hide panel" @click="station.cancel(); edit.cancel(); checking = false; inspectorHidden = true">×</button>
+          <button title="Hide panel" @click="station.cancel(); zones.cancel(); edit.cancel(); checking = false; inspectorHidden = true">×</button>
         </div>
-        <div class="studio-content" :key="station.mode || edit.mode || (checking ? 'checks' : tool)">
-          <StationPanel v-if="station.mode" :draft="station"/>
+        <div class="studio-content" :key="roadDraft ? 'road-zone' : station.mode || edit.mode || (checking ? 'checks' : tool)">
+          <div v-if="roadDraft" class="studio-form">
+            <h3>Zone along road</h3>
+            <label>Zone width (m)<input v-model.number="zoneWidth" type="number" step=".1" min=".01"></label>
+            <label v-if="nextZoneType==='SPEED_LIMIT'">Speed (m/s)<input v-model.number="zoneSpeed" type="number" step=".1" min=".01"></label>
+            <ZonePalette v-model="nextZoneType"/>
+            <ZoneRules v-if="roadDraft.zone && nextZoneType!=='SPEED_LIMIT'" :zone="roadDraft.zone"
+              @change="Object.assign(zones.roadParams.value,$event)"/>
+            <p v-if="roadDraft.error" role="alert">{{ roadDraft.error }}</p>
+            <div class="preview-actions">
+              <button :disabled="!roadDraft.zone || !!roadDraft.error" @click="applyRoadZone">Apply ↵</button>
+              <button @click="zones.cancel()">Cancel</button>
+            </div>
+          </div>
+          <StationPanel v-else-if="station.mode" :draft="station"/>
           <PrecisionPanel v-else-if="edit.mode" :edit="edit"/>
           <NetworkCheck v-else-if="checking" :map="map" :issues="issues" @locate="locate" @route="showRoute"/>
           <RoutePanel v-else-if="tool==='route'" :check="routeCheck" @fit="fitRoute"/>
@@ -2872,15 +2636,16 @@ const hint = computed(() => {
               <button :aria-pressed="tool==='set-origin'" @click="choose('set-origin')">Set origin</button>
               <button @click="resetOriginBottomLeft">Reset to lower left</button>
             </div>
-            <div v-if="tool==='zone' || tool==='zone-rect'" class="studio-form">
+            <div v-if="drawingZone" class="studio-form">
               <h3>Draw zone</h3>
               <div class="studio-pair">
-                <button :aria-pressed="tool==='zone'" @click="choose('zone')">Polygon</button>
-                <button :aria-pressed="tool==='zone-rect'" @click="choose('zone-rect')">Rectangle</button>
+                <button v-for="[key,label] in [['zone','Polygon'],['zone-rect','Rectangle'],['zone-circle','Circle'],['zone-rotated','Rotated box']]"
+                  :key="key" :aria-pressed="tool===key" @click="choose(key)">{{ label }}</button>
               </div>
-              <label>Type<select v-model="nextZoneType"><option v-for="z in ZONE_TYPES" :key="z.value" :value="z.value">{{ z.label }}</option></select></label>
-              <p>{{ zoneTypeMeta(nextZoneType).hint }}</p>
-              <button v-if="zoneDraft?.points.length >= 3" @click="finishZoneDraft">Finish zone ↵</button>
+              <p>{{ zoneToolHint }}</p>
+              <button v-if="drawingZone==='poly' && zoneDraft?.points.length>=3" @click="zones.finish()">Finish zone ↵</button>
+              <ZonePalette v-model="nextZoneType"/>
+              <p>For a zone along a road, select the road first.</p>
             </div>
             <div v-if="tool==='station'" class="studio-form">
               <h3>Place station</h3>
@@ -2921,6 +2686,7 @@ const hint = computed(() => {
               <button @click="deleteSelected">Delete selection</button>
             </div>
             <div v-if="chosenEdges.length && tool==='select'" class="studio-form">
+              <button @click="zones.alongRoad(chosenEdges)">Create zone along road</button>
               <h3>{{ chosenEdges.length }} directed {{ chosenEdges.length===1 ? 'edge' : 'edges' }}</h3>
               <div class="studio-pair" v-if="selectedEdge">
                 <button @click="selectSection">Select section</button>
@@ -2938,11 +2704,14 @@ const hint = computed(() => {
               <button @click="directions('reverse')">Reverse direction</button>
               <button v-if="selectedEdges.length>1" @click="deleteSelected">Delete selected edges</button>
             </div>
+          <ZoneOperations v-if="zoneIds.length" ref="zoneOps" :ids="zoneIds" :zones="map.zones" :resolution="map.meta.resolution"
+            @apply="applyZoneGroup" @delete="deleteSelected" @preview="zonePreview=$event"/>
           <ZonePanel
-            v-if="selectedZone"
+            v-if="selectedZone && !zoneOps?.mode"
+            v-model:vertices="editVertices"
             :zone="selectedZone"
             :map="map"
-            @update="updateZoneWithHistory"
+            @update="zones.update"
             @delete="deleteSelected"
           />
           <div v-else-if="selectedWaypoint">

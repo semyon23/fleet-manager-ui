@@ -13,7 +13,7 @@ const tools = [
   ['measure', 'Measure', 'D', 'M3 16L16 3l5 5L8 21zM7 12l2 2m2-6l2 2m2-6l2 2'],
   ['background', 'Background', 'K', 'M3 4h18v16H3zM3 16l5-5 4 4 3-3 6 6M16 8h1'],
 ]
-const groups = { smooth: 'road', arc: 'road', edge: 'road', 'batch-lines': 'road', 'batch-points': 'node', 'zone-rect': 'zone', calibrate: 'background', 'set-origin': 'background' }
+const groups = { smooth: 'road', arc: 'road', edge: 'road', 'batch-lines': 'road', 'batch-points': 'node', 'zone-rect': 'zone', 'zone-circle':'zone', 'zone-rotated':'zone', calibrate: 'background', 'set-origin': 'background' }
 </script>
 
 <template>

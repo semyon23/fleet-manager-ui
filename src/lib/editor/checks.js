@@ -1,3 +1,4 @@
+import { zoneIssues } from './zoneChecks'
 import { footprint, stationOverlaps, stationSpec } from '../stations'
 import { checkRoute, routeNetwork } from './routeCheck'
 import { validateMap } from '../validateMap'
@@ -63,7 +64,7 @@ export function inspectMap(map) {
     const type = match?.[1].toLowerCase()
     return { message, error, id: match?.[2] || /^Duplicate ID: (\S+)/.exec(message)?.[1], kind: type === 'edge' ? 'edge' : type?.startsWith('zone') ? 'zone' : 'node' }
   }
-  return [...errors.map(m => issue(m, true)), ...networkIssues(map), ...warnings.map(m => issue(m, false))]
+  return [...errors.map(m => issue(m, true)), ...networkIssues(map), ...zoneIssues(map), ...warnings.map(m => issue(m, false))]
     .sort((a, b) => Number(!!b.error) - Number(!!a.error))
 }
 

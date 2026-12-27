@@ -1,3 +1,4 @@
+import { routeRestrictions } from '../lib/editor/zoneChecks'
 import { computed, reactive, ref, watch } from 'vue'
 import { checkRoute, routeNetwork } from '../lib/editor/routeCheck'
 
@@ -12,6 +13,7 @@ export function useRouteCheck(map, tool) {
   const forward = computed(() => checkRoute(graph.value, ids.value, mode.value))
   const reverse = computed(() => compare.value ? checkRoute(graph.value, [...ids.value].reverse(), mode.value) : null)
   const result = computed(() => returning.value ? reverse.value : forward.value)
+  const restrictions = computed(()=>result.value?.ok ? routeRestrictions(map.value,result.value.roads) : [])
   const markers = computed(() => ids.value.map((id, i) => ({
     node: graph.value.nodes.get(id), label: i === 0 ? 'A' : i === ids.value.length - 1 ? 'B' : String(i),
   })).filter(item => item.node))
@@ -44,6 +46,6 @@ export function useRouteCheck(map, tool) {
   watch([() => ids.value.slice(), mode, compare], () => { returning.value = false })
   watch([() => ids.value.slice(), mode, returning, () => map.value?.version], () => { highlight.value = null })
   watch([tool, () => map.value?.id], clear)
-  return reactive({ ids, pickIndex, mode, graph, compare, returning, highlight, forward, reverse, result, markers,
+  return reactive({ ids, pickIndex, mode, graph, compare, returning, highlight, forward, reverse, result, restrictions, markers,
     pick, swap, via, clear })
 }

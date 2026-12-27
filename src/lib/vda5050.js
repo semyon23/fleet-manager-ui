@@ -19,45 +19,45 @@ export const BLOCKING_HINTS = {
 // fields: какие параметры зоны обязательны для типа (имена как в zoneSet JSON).
 export const ZONE_TYPES = [
   {
-    value: 'BLOCKED', label: 'Blocked', color: '#dc2626', category: 'contour', fields: [],
-    hint: 'Robots must not enter. Entering stops the robot with a critical error.',
+    value: 'BLOCKED', label: 'Blocked', color: '#c76060', category: 'contour', fields: [],
+    hint: 'Keep this area clear of robots.',
   },
   {
-    value: 'LINE_GUIDED', label: 'Line guided', color: '#2563eb', category: 'contour', fields: [],
+    value: 'LINE_GUIDED', label: 'Line guided', color: '#6088b4', category: 'contour', fields: [],
     hint: 'No free navigation: robots follow edge trajectories only.',
   },
   {
-    value: 'RELEASE', label: 'Release', color: '#ea580c', category: 'contour', fields: ['releaseLossBehavior'],
+    value: 'RELEASE', label: 'Release', color: '#c58045', category: 'contour', fields: ['releaseLossBehavior'],
     hint: 'Robots enter only after the fleet control grants access.',
   },
   {
-    value: 'COORDINATED_REPLANNING', label: 'Coordinated replanning', color: '#7c3aed', category: 'contour', fields: [],
+    value: 'COORDINATED_REPLANNING', label: 'Coordinated replanning', color: '#9682bc', category: 'contour', fields: [],
     hint: 'Robots may change their path here only with permission.',
   },
   {
-    value: 'SPEED_LIMIT', label: 'Speed limit', color: '#ca8a04', category: 'contour', fields: ['maximumSpeed'],
+    value: 'SPEED_LIMIT', label: 'Speed limit', color: '#bd9033', category: 'contour', fields: ['maximumSpeed'],
     hint: 'Robots must not exceed the maximum speed inside.',
   },
   {
-    value: 'ACTION', label: 'Action', color: '#059669', category: 'contour',
+    value: 'ACTION', label: 'Action', color: '#319b9b', category: 'contour',
     fields: ['entryActions', 'duringActions', 'exitActions'],
-    hint: 'Robots run actions when entering, crossing or leaving.',
+    hint: 'Actions requested on entry, inside or on exit.',
   },
   {
-    value: 'PRIORITY', label: 'Priority', color: '#0d9488', category: 'kinematic', fields: ['priorityFactor'],
-    hint: 'Path planning prefers this area.',
+    value: 'PRIORITY', label: 'Priority', color: '#53926f', category: 'kinematic', fields: ['priorityFactor'],
+    hint: 'Preferred area for route planning.',
   },
   {
-    value: 'PENALTY', label: 'Penalty', color: '#db2777', category: 'kinematic', fields: ['penaltyFactor'],
-    hint: 'Path planning avoids this area when possible.',
+    value: 'PENALTY', label: 'Penalty', color: '#b87373', category: 'kinematic', fields: ['penaltyFactor'],
+    hint: 'Area to avoid when planning routes.',
   },
   {
-    value: 'DIRECTED', label: 'One-way', color: '#0284c7', category: 'kinematic',
+    value: 'DIRECTED', label: 'One-way', color: '#428eb9', category: 'kinematic',
     fields: ['direction', 'directedLimitation'],
     hint: 'Robots travel in one direction only.',
   },
   {
-    value: 'BIDIRECTED', label: 'Two-way lane', color: '#4f46e5', category: 'kinematic',
+    value: 'BIDIRECTED', label: 'Two-way lane', color: '#5086ab', category: 'kinematic',
     fields: ['direction', 'bidirectedLimitation'],
     hint: 'Robots travel along the direction or its opposite only.',
   },

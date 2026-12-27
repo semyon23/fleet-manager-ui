@@ -581,3 +581,22 @@ test('Live Map separates storage, equipment, interaction points and names from l
   await expect(svg.locator('.interaction-point, .station-footprint')).toHaveCount(0)
   await expect(svg.locator('.station')).toHaveCount(1)
 })
+
+test('zone layers persist visibility and opacity independently of roads and station labels',async({page})=>{
+  const vertices=[{u:30,v:30},{u:80,v:30},{u:80,v:75},{u:30,v:75}]
+  await openLiveMap(page,[],{zones:[{id:'gate',type:'RELEASE',releaseLossBehavior:'STOP',vertices},
+    {id:'slow',name:'Ramp',type:'SPEED_LIMIT',maximumSpeed:.4,vertices}]})
+  const svg=page.locator('svg.map')
+  await expect(svg.locator('.map-zone')).toHaveCount(2)
+  await page.getByRole('button',{name:'Layers'}).click()
+  const toggle=name=>page.getByRole('checkbox',{name,exact:true}).click()
+  await toggle('Permission zones')
+  await expect(svg.locator('[data-zone="gate"]')).toHaveCount(0)
+  await toggle('Zone names')
+  await expect(svg.locator('[data-zone="slow"] text')).toHaveCount(0)
+  await page.getByLabel('Zone opacity').fill('30')
+  await page.reload()
+  await expect(svg.locator('.map-zone')).toHaveCount(1)
+  await expect(svg.locator('.map-zone')).toHaveAttribute('fill-opacity','0.3')
+  await expect(svg.locator('[data-zone="slow"] text')).toHaveCount(0)
+})

@@ -1,7 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { mapRoads } from '../../lib/liveMap'
-import { zoneTypeMeta } from '../../lib/vda5050'
+import MapZones from '../MapZones.vue'
 import { stationMeta, stationVisible, stationLabels } from '../../lib/stations'
 import StationSymbol from '../StationSymbol.vue'
 import StationGeometry from '../StationGeometry.vue'
@@ -15,17 +15,6 @@ const props = defineProps({
 
 const roads = computed(() => mapRoads(props.map, props.padding))
 const surface = computed(() => roads.value.map(r => r.d).join(' '))
-const zones = computed(() => (props.map.zones || []).map(zone => {
-  const meta = zoneTypeMeta(zone.type)
-  const speed = zone.type === 'SPEED_LIMIT' && Number.isFinite(zone.maximumSpeed)
-  const restriction = speed ? zone.maximumSpeed + ' m/s' : meta.label
-  const mid = key => props.padding + zone.vertices.reduce((sum, p) => sum + p[key], 0) / zone.vertices.length
-  return {
-    id: zone.id, color: meta.color, x: mid('u'), y: mid('v'),
-    label: zone.name ? zone.name + ' · ' + restriction : restriction,
-    points: zone.vertices.map(p => [props.padding + p.u, props.padding + p.v].join(',')).join(' '),
-  }
-}))
 const stations = computed(() => (props.map.stations || []).filter(s=>stationVisible(s,props.layers)))
 const names = computed(()=>stationLabels(stations.value,props.unit))
 const at = point => `translate(${props.padding + point.u} ${props.padding + point.v}) scale(${props.unit})`
@@ -38,13 +27,8 @@ const arrows = computed(() => roads.value.map(road => {
 
 <template>
   <g class="network">
-    <g v-if="layers.zones">
-      <g v-for="z in zones" :key="z.id">
-        <polygon class="map-zone" :points="z.points" :fill="z.color" fill-opacity=".09" :stroke="z.color"
-                 stroke-opacity=".8" stroke-dasharray="5 3" vector-effect="non-scaling-stroke" />
-        <text :transform="`translate(${z.x} ${z.y}) scale(${unit})`">{{ z.label }}</text>
-      </g>
-    </g>
+    <MapZones :zones="map.zones || []" :layers="layers" :unit="unit" pattern="live-zone-hatch"
+      :transform="'translate('+padding+' '+padding+')'"/>
     <g v-if="layers.roads" stroke-linecap="round" fill="none">
       <!-- Draw all borders first so that road junctions stay open. -->
       <path v-for="road in roads" :key="road.id" :d="road.d" class="map-road" :data-two-way="road.twoWay"

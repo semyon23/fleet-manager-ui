@@ -37,15 +37,26 @@ const stopLabel = i => !i ? 'A' : i === props.check.ids.length - 1 ? 'B' : 'Via 
     </div>
     <template v-if="result?.ok">
       <div class="metrics">
-        <strong>Available</strong><span>{{ result.length.toFixed(2) }} m</span>
-        <span>Travel estimate</span><span>{{ result.seconds.toFixed(1) }} s</span>
+        <strong>{{ result.roads.some(r=>r.edge.trajectory) || check.restrictions.some(r=>r.blocked || r.conflict || r.permission) ? 'Check restrictions' : 'Available' }}</strong><span>{{ result.length.toFixed(2) }} m</span>
+        <span>Road time estimate</span><span>{{ result.seconds.toFixed(1) }} s</span>
         <template v-if="result.weight > result.seconds"><span>With road costs</span><span>{{ result.weight.toFixed(1) }} s</span></template>
         <span>Points / sections</span><span>{{ result.roads.length + 1 }} / {{ result.roads.length }}</span>
-        <template v-if="result.minSpeed != null"><span>Lowest speed limit</span><span>{{ result.minSpeed }} m/s</span></template>
+        <template v-if="result.minSpeed != null"><span>Lowest road limit</span><span>{{ result.minSpeed }} m/s</span></template>
       </div>
       <template v-for="(id,i) of result.stops" :key="i">
         <p v-if="id !== stops[i]">{{ stops[i] }} · approach {{ id }}</p>
       </template>
+      <section class="restrictions">
+        <h3>Route restrictions</h3>
+        <p v-if="result.roads.some(r=>r.edge.trajectory)">Custom trajectories excluded from zone checks.</p>
+        <p v-else-if="!check.restrictions.length">No zone crossings.</p>
+        <button v-for="r in check.restrictions" :key="r.id" class="section" :aria-pressed="check.highlight===r.index"
+          @click="check.highlight=check.highlight===r.index ? null : r.index">
+          <span>{{ r.name }} · {{ r.rule }}<b v-if="r.conflict"> · Direction conflict</b></span>
+          <small>{{ r.length.toFixed(2) }} m</small>
+        </button>
+        <p class="note">Map preview only. Time excludes zone rules. Control decides access.</p>
+      </section>
       <details>
         <summary>Road sections ({{ result.roads.length }})</summary>
         <button v-for="(road,i) in result.roads" :key="i" class="section" :aria-pressed="check.highlight===i"

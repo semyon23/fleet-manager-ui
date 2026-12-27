@@ -60,9 +60,7 @@ function overlaps(a,b,roads) {
     Math.min(along(p),along(q))<distance(a,b)-EPS && Math.max(along(p),along(q))>EPS)
 }
 
-function offsetRoad(map, { path, lanes, network }, options, reserve) {
-  if (!(options.distance>0 && Number.isFinite(options.distance))) throw Error('Enter a positive offset.')
-  const offset = options.distance * options.side / map.meta.resolution
+export function offsetPath(path,offset,roads) {
   const dirs = path.slice(1).map((p,i) => unitVector(path[i],p))
   // Intersect the two parallel lines at each bend (miter join).
   const shifted = path.map((p,i) => {
@@ -73,11 +71,18 @@ function offsetRoad(map, { path, lanes, network }, options, reserve) {
   })
   for (let i=0;i<dirs.length;i++) {
     const a=shifted[i], b=shifted[i+1], dir=unitVector(a,b)
-    if (!dir || dot(dir,dirs[i])<=0 || overlaps(a,b,network.roads))
+    if (!dir || dot(dir,dirs[i])<=0 || (roads && overlaps(a,b,roads)))
       throw Error('Offset folds back or overlaps a road. Change the distance.')
     for (let j=0;j<i-1;j++) if (segmentsIntersect(a,b,shifted[j],shifted[j+1]))
       throw Error('Offset crosses itself. Reduce the distance.')
   }
+  return shifted
+}
+
+function offsetRoad(map, { path, lanes, network }, options, reserve) {
+  if (!(options.distance>0 && Number.isFinite(options.distance))) throw Error('Enter a positive offset.')
+  const offset = options.distance * options.side / map.meta.resolution
+  const shifted = offsetPath(path,offset,network.roads)
   const ids = reserve(path.length), renamed = new Map(), waypoints = [...map.waypoints]
   for (const [i,p] of shifted.entries()) {
     const matches = network.points.filter(q => distance(q,p)<EPS)

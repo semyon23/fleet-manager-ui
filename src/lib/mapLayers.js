@@ -1,7 +1,8 @@
+import { defaultZoneLayers } from './zoneLayers'
 import { ref, watch } from 'vue'
 
 export const layerGroups = [
-  ['Map', [['background', 'Floor plan'], ['grid', 'Metric grid'], ['zones', 'Zones'],
+  ['Map', [['background', 'Floor plan'], ['grid', 'Metric grid'],
     ['roads', 'Roads'], ['nodeLabels', 'Node names'], ['stations', 'Stations'],
     ['storage', 'Storage locations'], ['equipment', 'Equipment'], ['interactions', 'Interaction points'], ['stationLabels', 'Station names']]],
   ['FMS routes', [['routes', 'Released route'], ['planned', 'Planned route · pending release'],
@@ -10,7 +11,7 @@ export const layerGroups = [
     ['robotPath', 'Path planned by the robot'], ['intermediate', 'Intermediate path']]],
 ]
 export const defaultLayers = {
-  background: true, grid: true, zones: true, roads: true, nodeLabels: false, stations: true, stationLabels: true,
+  ...defaultZoneLayers, background: true, grid: true, roads: true, nodeLabels: false, stations: true, stationLabels: true,
   storage:true, equipment:true, interactions:false,
   routes: true, planned: true, goals: true, robotLabels: true, missions: true, robotPath: true, intermediate: true,
 }

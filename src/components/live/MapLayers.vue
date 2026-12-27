@@ -1,4 +1,5 @@
 <script setup>
+import ZoneFilters from '../ZoneFilters.vue'
 import { NCheckbox, NPopover } from 'naive-ui'
 
 import { layerGroups as sections } from '../../lib/mapLayers'
@@ -25,6 +26,7 @@ const layers = defineModel({ type: Object, required: true })
           {{ label }}
         </NCheckbox>
       </fieldset>
+      <fieldset><legend>Zones</legend><ZoneFilters v-model="layers"/></fieldset>
     </div>
   </NPopover>
 </template>
