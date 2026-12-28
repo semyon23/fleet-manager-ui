@@ -1,8 +1,12 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { useNow } from '@vueuse/core'
-import { NTabs, NTabPane } from 'naive-ui'
+import { NButton, NTabs, NTabPane } from 'naive-ui'
 import RobotDiagnostics from '../RobotDiagnostics.vue'
+import RobotSpecifications from './RobotSpecifications.vue'
+import RobotCapabilities from './RobotCapabilities.vue'
+import { useFactsheet } from '../../composables/useFactsheet'
+import { measure, percent } from '../../lib/factsheet'
 import { useRobotsStore } from '../../stores/robots'
 import { useAlarmsStore } from '../../stores/alarms'
 import { latestVisualization, useRobotMqtt } from '../../composables/useRobotMqtt'
@@ -15,6 +19,9 @@ const props = defineProps({
   positioned: Boolean, stale: Boolean, routesStale: Boolean, pollError: Boolean,
 })
 const tab = ref(props.initialTab)
+const { sheet, refresh } = useFactsheet(() => props.robot, tab)
+const limits = computed(() => sheet.value.data?.mobileRobotConfiguration.batteryCharging)
+const passportTabs = { specifications: 'Specifications', capabilities: 'Capabilities' }
 const alarms = useAlarmsStore()
 const store = useRobotsStore()
 const mqtt = useRobotMqtt()
@@ -33,19 +40,42 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
 
 <template>
   <div class="report">
-    <p v-if="stale" class="notice">Last known robot data</p>
+    <p v-if="stale && robot.lastStateAt" class="notice">Last known data · {{ formatEventTime(robot.lastStateAt) }}</p>
     <NTabs v-model:value="tab" type="line" size="small">
       <NTabPane name="overview" tab="Overview">
         <RobotDiagnostics :robot="robot" :mission-snapshot="snapshot" :poll-error="pollError" />
-        <dl>
-          <dt>Model</dt><dd>{{ robot.model }}</dd>
-          <dt>Connection</dt><dd>{{ robot.connection }}</dd>
-          <dt>Operating mode</dt><dd>{{ robot.operatingMode || '—' }}</dd>
-          <dt>Battery</dt><dd>{{ robot.lastStateAt ? robot.battery + '%' : '—' }} {{ robot.charging ? '· Charging' : '' }}</dd>
-          <dt>Emergency stop</dt><dd>{{ robot.safety?.emergencyStop || '—' }}</dd>
-          <dt>Field violation</dt><dd>{{ yesNo(robot.safety?.fieldViolation) }}</dd>
-        </dl>
+        <div class="columns identity">
+          <dl>
+            <dt>Manufacturer</dt><dd>{{ robot.manufacturer }}</dd>
+            <dt>Serial number</dt><dd>{{ robot.serialNumber }}</dd>
+            <dt>Registered</dt><dd>{{ robot.createdAt ? formatEventTime(robot.createdAt) : '—' }}</dd>
+            <dt>Connection</dt><dd>{{ robot.connection }}</dd>
+          </dl>
+          <dl>
+            <dt>Operating mode</dt><dd>{{ robot.operatingMode || '—' }}</dd>
+            <dt>Emergency stop</dt><dd>{{ robot.safety?.emergencyStop || '—' }}</dd>
+            <dt>Field violation</dt><dd>{{ yesNo(robot.safety?.fieldViolation) }}</dd>
+          </dl>
+        </div>
         <p v-for="(reason,i) in robot.availability?.reasons" :key="i">{{ reason.message || reason.code }}</p>
+        <h3>Power</h3>
+        <div class="columns">
+          <dl>
+            <dt>Battery</dt><dd>{{ robot.lastStateAt ? percent(robot.battery) : '—' }}</dd>
+            <dt>Voltage</dt><dd>{{ robot.lastStateAt ? measure(robot.voltage, 'V') : '—' }}</dd>
+            <dt>Charging</dt><dd>{{ robot.lastStateAt ? yesNo(robot.charging) : '—' }}</dd>
+            <dt>Remaining range</dt><dd>{{ robot.lastStateAt ? measure(robot.range, 'm') : '—' }}</dd>
+          </dl>
+          <div>
+            <dl v-if="sheet.data">
+              <dt>Critical level</dt><dd>{{ percent(limits?.criticalLowChargingLevel) }}</dd>
+              <dt>Minimum desired</dt><dd>{{ percent(limits?.minimumDesiredChargingLevel) }}</dd>
+              <dt>Maximum desired</dt><dd>{{ percent(limits?.maximumDesiredChargingLevel) }}</dd>
+            </dl>
+            <p v-if="sheet.error || sheet.missing" role="status">{{ sheet.data ? 'Last known limits · ' : '' }}{{ sheet.error || 'Factsheet not received' }}</p>
+            <NButton v-if="!sheet.data || sheet.error" text size="small" :loading="sheet.loading" @click="refresh">Load charging limits</NButton>
+          </div>
+        </div>
         <h3>{{ stale ? 'Last reported load' : 'Load' }}</h3>
         <p v-if="!robot.loads.length">No load reported</p>
         <div v-for="(load,i) in robot.loads" :key="i" class="load">
@@ -53,6 +83,19 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
           <span v-if="load.loadType">Type · {{ load.loadType }}</span>
           <span v-if="!load.loadId && !load.loadType">Load reported</span>
         </div>
+      </NTabPane>
+      <NTabPane v-for="(title, name) in passportTabs" :key="name" :name="name" :tab="title">
+        <div class="passport-bar">
+          <span>Factsheet received · {{ robot.factsheetReceivedAt ? formatEventTime(robot.factsheetReceivedAt) : '—' }}</span>
+          <NButton size="small" :loading="sheet.loading" @click="refresh">Refresh</NButton>
+        </div>
+        <p v-if="sheet.loading" role="status">Reading factsheet…</p>
+        <p v-else-if="sheet.missing" role="status">Factsheet not received</p>
+        <p v-else-if="sheet.error" role="alert">{{ sheet.data ? 'Last known data · ' : '' }}{{ sheet.error }}</p>
+        <template v-if="sheet.data">
+          <RobotSpecifications v-if="name === 'specifications'" :data="sheet.data" :robot="robot" />
+          <RobotCapabilities v-else :data="sheet.data" />
+        </template>
       </NTabPane>
       <NTabPane name="connection" tab="Connection">
         <dl>
@@ -114,10 +157,20 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
 </template>
 
 <style scoped>
-.report { max-height: 72dvh; overflow-y: auto; overflow-wrap: anywhere; font-size: 13px; }
-.report :deep(.n-tab-pane) { min-height: min(300px, 45dvh); }
+.report { overflow-wrap: anywhere; font-size: 13px; }
+.report :deep(.n-tab-pane) { height: min(600px, 100dvh - 182px); overflow-y: auto; padding-right: 8px; }
+.passport-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--ui-muted); font-size: 12px; margin-bottom: 12px; }
+.identity { margin-block: 14px; }
+.columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 26px; align-items: start; }
+.columns dl { margin: 0; }
+.columns > :last-child { border-left: 1px solid var(--ui-border); padding-left: 20px; }
+.columns .n-button { color: var(--ui-link); }
+@media (max-width: 660px) {
+  .columns { grid-template-columns: minmax(0, 1fr); }
+  .columns > :last-child { border-left: 0; padding: 0; }
+}
 .report > .notice { color: var(--ui-muted); margin-bottom: 5px; }
-dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 9px; margin: 12px 0; }
+dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 8px; margin: 12px 0; }
 dt, h3 { color: var(--ui-muted); }
 dd { text-align: right; font-variant-numeric: tabular-nums; }
 h3 { border-top: 1px solid var(--ui-border); padding-top: 10px; margin: 12px 0 6px; font-size: 12px; }

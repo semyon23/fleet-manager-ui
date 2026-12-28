@@ -10,6 +10,10 @@ export function fleetRows(robots, maps, alarms) {
   }
   return robots.map(r => ({
     id: r.id, name: r.name, state: availabilityStateOf(r), status: availabilityOf(r),
+    searchText: [r.id, r.name, r.manufacturer, r.serialNumber,
+      ...Object.entries(r.labels || {}).map(([key, value]) => key + '=' + value),
+      ...(r.loads || []).map(load => load.loadId)].join('\n').toLowerCase(),
+    load: r.loads?.length ? 'reported' : r.lastStateAt ? 'unreported' : 'unknown',
     reasons: r.availability?.reasons?.map(reason => reason.message || reason.code).join('\n'),
     mode: r.operatingMode, mapId: r.mapId, map: names.get(r.mapId) || r.mapId,
     battery: r.lastStateAt ? r.battery : null, charging: r.charging,
@@ -17,10 +21,11 @@ export function fleetRows(robots, maps, alarms) {
   }))
 }
 
-export function filterFleet(rows, { search, map, mode, states, withAlarms }) {
+export function filterFleet(rows, { search, map, mode, states, withAlarms, load }) {
   const text = search.trim().toLowerCase()
   return rows.filter(r =>
-    (!text || r.id.toLowerCase().includes(text) || r.name.toLowerCase().includes(text)) &&
+    (!text || r.searchText.includes(text)) &&
+    (!load || r.load === load) &&
     (map === null || (r.mapId || '') === map) &&
     (mode === null || (r.mode || '') === mode) &&
     (!states.length || states.includes(r.state)) &&

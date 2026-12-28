@@ -86,6 +86,10 @@ describe('Robot v2 (контракт, раздел 5.1) → внутренний
     expect(r.id).toBe('amr-01')
     expect(r.name).toBe('AMR 01')
     expect(r.serialNumber).toBe('amr1')
+    expect(r.createdAt).toBe(robot.createdAt)
+    expect(r.factsheetReceivedAt).toBe(robot.status.factsheetReceivedAt)
+    expect(r.voltage).toBe(48)
+    expect(r.range).toBeNull()
     expect(r.availability.state).toBe('BUSY')
     expect(r.driving).toBe(false)
     expect(r.battery).toBe(78)
@@ -101,6 +105,7 @@ describe('Robot v2 (контракт, раздел 5.1) → внутренний
 
   it('robot without status and availability has empty defaults', () => {
     const r = S.toViewRobot({ ...robot, status: null, availability: null })
+    expect(r).toMatchObject({ voltage: null, range: null, factsheetReceivedAt: null })
     expect(r.availability).toBe(null)
     expect(r.driving).toBe(false)
     expect(r.battery).toBe(0)

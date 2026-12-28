@@ -128,7 +128,7 @@ const placing = ref(false)
   </div>
   <PlaceRobotDialog v-model:show="placing" :robot="robot" />
   <NModal :show="!!diagnostics" preset="card" :title="'Diagnostics · ' + robot.id"
-          style="width: min(610px, 96vw)" :bordered="true" @update:show="v => !v && (diagnostics = '')">
+          style="width: min(790px, 96vw)" :bordered="true" @update:show="v => !v && (diagnostics = '')">
     <DiagnosticsPanel v-if="diagnostics" :initial-tab="diagnostics" :robot="robot" :snapshot="snapshot"
                       :active="active" :stale="stale" :positioned="positioned" :poll-error="pollError"
                       :route="route" :routes-stale="routesStale" />

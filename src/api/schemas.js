@@ -182,14 +182,14 @@ export const RobotStatusV2 = z.object({
   power: z.object({
     stateOfCharge: z.number(),
     charging: z.boolean(),
-    voltage: z.number().nullable(),
-    range: z.number().nullable(),
+    voltage: z.number().nullish(),
+    range: z.number().nullish(),
   }),
   safety: z.object({ emergencyStop: z.string(), fieldViolation: z.boolean() }),
   errors: z.array(RobotErrorV2).default([]),
   loads: z.array(z.object({ loadId: z.string(), loadType: z.string() })).default([]),
   missionId: z.string().nullable(),
-  factsheetReceivedAt: IsoDateTime.nullable(),
+  factsheetReceivedAt: IsoDateTime.nullish(),
   lastStateAt: IsoDateTime.nullable(),
 })
 export const RobotV2 = z.object({
@@ -227,6 +227,10 @@ export function toViewRobot(r) {
     manufacturer: r.manufacturer,
     serialNumber: r.serialNumber,
     labels: r.labels,
+    createdAt: r.createdAt,
+    factsheetReceivedAt: s?.factsheetReceivedAt ?? null,
+    voltage: s?.power.voltage ?? null,
+    range: s?.power.range ?? null,
     lifecycle: r.lifecycle,
     model: `${r.manufacturer} · ${r.serialNumber}`,
     availability: r.availability,          // { state, reasons } или null

@@ -1,5 +1,6 @@
 import { request, getMockMode, withMockDelay } from './client'
 import { RobotV2, RobotV2List, toViewRobot } from './schemas'
+import { RobotFactsheet } from './factsheet'
 import * as mocks from './mocks/robots.mock'
 
 /**
@@ -26,6 +27,11 @@ export async function listRobots() {
 export async function getRobot(id) {
   if (getMockMode()) return withMockDelay(toViewRobot(mocks.getRobot(id)))
   return toViewRobot(await request('GET', path(id), { schema: RobotV2 }))
+}
+
+export async function getRobotFactsheet(id) {
+  if (getMockMode()) return withMockDelay(RobotFactsheet.parse(mocks.getRobotFactsheet(id)))
+  return request('GET', `${path(id)}/factsheet`, { schema: RobotFactsheet })
 }
 
 export async function registerRobot({ id, name, manufacturer, serialNumber, labels }) {

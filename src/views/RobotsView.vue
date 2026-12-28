@@ -24,7 +24,13 @@ const router = useRouter()
 const msg = useMessage()
 const rows = computed(() => fleetRows(store.robots, maps.maps, alarms.hasLoaded ? alarms.sorted : null))
 const alarmCount = computed(() => alarms.hasLoaded ? rows.value.filter(r => r.alarms).length : null)
-const defaults = () => ({ search: '', states: [], map: null, mode: null, withAlarms: false })
+const defaults = () => ({ search: '', states: [], map: null, mode: null, load: null, withAlarms: false })
+const loadOptions = [
+  { value: 'reported', label: 'Load reported' },
+  { value: 'unreported', label: 'No load reported' },
+  { value: 'unknown', label: 'No telemetry' },
+]
+const searchHint = 'Search by ID, name, manufacturer, serial number, label or load ID'
 const filters = reactive(defaults())
 const filtered = computed(() => filterFleet(rows.value, filters))
 const stateOptions = [...AVAILABILITY_OPTIONS, { label: 'Unknown', value: 'UNKNOWN' }]
@@ -93,11 +99,12 @@ function registered(id) {
       <NButton size="small" @click="registering = true">+ Register robot</NButton>
     </div>
     <div class="filters">
-      <NInput v-model:value="filters.search" class="search" :input-props="{ 'aria-label': 'Search robots by ID or name' }" size="small" placeholder="Search by ID or name" clearable />
+      <NInput v-model:value="filters.search" class="search" :input-props="{ 'aria-label': searchHint, title: searchHint }" size="small" placeholder="Robot, serial, label or load ID" clearable />
       <NSelect v-model:value="filters.map" :options="mapOptions" size="small" aria-label="Map filter" placeholder="All maps" clearable />
       <NSelect v-model:value="filters.states" :options="stateOptions" size="small" aria-label="State filter" placeholder="All states"
                multiple clearable max-tag-count="responsive" />
       <NSelect v-model:value="filters.mode" :options="modeOptions" size="small" aria-label="Mode filter" placeholder="All modes" clearable />
+      <NSelect v-model:value="filters.load" :options="loadOptions" size="small" aria-label="Load filter" placeholder="All loads" clearable />
       <button type="button" class="reset" @click="resetFilters">Reset</button>
       <span class="result">{{ filtered.length }} / {{ rows.length }} robots</span>
     </div>
@@ -146,7 +153,7 @@ function registered(id) {
 .toolbar, header { justify-content: space-between; }
 .filters { flex-wrap: wrap; gap: 8px; padding-block: 9px; }
 .filters .n-select { width: 148px; }
-.filters .search { width: 215px; }
+.filters .search { width: 242px; }
 .result, .identity, .links { color: var(--ui-muted); font-size: 12px; }
 .result { border-left: 1px solid var(--ui-border); padding-left: 12px; }
 a, .reset { color: var(--ui-link); cursor: pointer; }

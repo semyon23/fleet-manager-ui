@@ -28,6 +28,16 @@ describe('Fleet', () => {
     expect(sortFleet(rows, 'id', 1).map(r => r.id)).toEqual(['AMR-1', 'AMR-2', 'AMR-10'])
     expect(sortFleet(rows, 'battery', -1).map(r => r.battery)).toEqual([85, 0, null])
   })
+  it('searches registration, labels and all load IDs and separates missing telemetry', () => {
+    const loaded = { ...first, manufacturer: 'KTC', serialNumber: 'SN-42', labels: { area: 'Workshop' },
+      loads: [{ loadId: '' }, { loadId: 'PAL-3' }] }
+    const fleet = fleetRows([loaded, second, fresh], [], [])
+    for (const search of ['ktc', 'sn-42', 'area', 'WORKSHOP', 'area=workshop', 'pal-3']) {
+      expect(filterFleet(fleet, { ...all, search, load: 'reported' })).toEqual([fleet[0]])
+    }
+    expect(filterFleet(fleet, { ...all, load: 'unreported' })).toEqual([fleet[1]])
+    expect(filterFleet(fleet, { ...all, load: 'unknown' })).toEqual([fleet[2]])
+  })
   it('does not rebuild the fleet table on pose-only updates', () => {
     setActivePinia(createPinia())
     const store = useRobotsStore()

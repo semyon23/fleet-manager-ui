@@ -52,6 +52,34 @@ export function getRobot(id) {
   return withAvailability(find(id))
 }
 
+export function getRobotFactsheet(id) {
+  const { manufacturer, serialNumber } = find(id)
+  return {
+    manufacturer, serialNumber, version: '3.0.0',
+    typeSpecification: {
+      seriesName: 'Demo AMR', mobileRobotClass: 'CARRIER', mobileRobotKinematics: 'DIFF',
+      localizationTypes: ['NATURAL'], navigationTypes: ['AUTONOMOUS'], supportedZones: [], maximumLoadMass: 500,
+    },
+    physicalParameters: {
+      length: 1.2, width: 0.8, minimumHeight: 0.32, maximumHeight: 0.45,
+      minimumSpeed: 0.1, maximumSpeed: 1.5, maximumAngularSpeed: 1, maximumAcceleration: 0.6, maximumDeceleration: 0.8,
+    },
+    mobileRobotGeometry: { envelopes2d: [{ envelope2dId: 'mechanical',
+      vertices: [{ x: -0.6, y: -0.4 }, { x: 0.6, y: -0.4 }, { x: 0.6, y: 0.4 }, { x: -0.6, y: 0.4 }] }] },
+    loadSpecification: { loadPositions: ['deck'], loadSets: [
+      { setName: 'DEFAULT', loadType: 'Pallet', maximumWeight: 500, pickTime: 5, dropTime: 4 },
+    ] },
+    mobileRobotConfiguration: {
+      versions: [{ key: 'softwareVersion', value: 'Demo' }],
+      batteryCharging: { criticalLowChargingLevel: 10, minimumDesiredChargingLevel: 30, maximumDesiredChargingLevel: 90 },
+    },
+    protocolFeatures: { mobileRobotActions: ['pick', 'drop'].map(actionType => ({
+      actionType, actionScopes: ['NODE'], blockingTypes: ['HARD'], pauseAllowed: true, cancelAllowed: false,
+      actionParameters: [{ key: 'loadId', valueDataType: 'STRING', isOptional: true }],
+    })) },
+  }
+}
+
 export function registerRobot({ id, name, manufacturer, serialNumber, labels }) {
   if (MOCK_ROBOTS.some((r) => r.id === id || (r.manufacturer === manufacturer && r.serialNumber === serialNumber))) {
     throw new ApiError(409, 'ALREADY_EXISTS', 'robot_id or manufacturer + serial_number already registered')

@@ -69,9 +69,9 @@ test('Fleet filters, integer charge, sorting, diagnostics and contextual navigat
   await expect(rows).toHaveCount(1)
   await expect(rows).toContainText('71%')
   await expect(rows.locator('td').last()).toHaveText('2')
-  await page.getByPlaceholder('Search by ID or name').fill('new')
+  await page.getByPlaceholder('Robot, serial, label or load ID').fill('new')
   await expect(rows).toHaveCount(0)
-  await page.getByPlaceholder('Search by ID or name').fill('LIFT')
+  await page.getByPlaceholder('Robot, serial, label or load ID').fill('LIFT')
   await rows.click()
   const details = page.getByRole('complementary', { name: 'Robot details' })
   await expect(details).toContainText('Waiting for traffic clearance')
@@ -85,7 +85,7 @@ test('Fleet filters, integer charge, sorting, diagnostics and contextual navigat
   await details.getByText('Show on map').click()
   await expect(page.locator('#live-map-robot-details h2')).toHaveText(robot.id)
   await page.goBack()
-  await expect(page.getByPlaceholder('Search by ID or name')).toHaveValue('LIFT')
+  await expect(page.getByPlaceholder('Robot, serial, label or load ID')).toHaveValue('LIFT')
   await expect(page.locator('th').first()).toHaveAttribute('aria-sort', 'descending')
   await expect(rows).toHaveCount(1)
   await rows.getByRole('button', { name: robot.id }).press('Escape')
@@ -192,4 +192,110 @@ test('Fleet updates automatically and the browser remembers the interval from Ge
   await expect(page.locator('tbody')).toContainText('71%')
   fleet[0].status.power.stateOfCharge = 69
   await expect(page.locator('tbody')).toContainText('69%', { timeout: 3500 })
+})
+
+const passport = {
+  manufacturer: 'KTC', serialNumber: '02', version: '3.0.0',
+  typeSpecification: {
+    seriesName: 'Carrier 800', mobileRobotClass: 'CARRIER', mobileRobotKinematics: 'DIFF',
+    localizationTypes: ['NATURAL'], navigationTypes: ['AUTONOMOUS'], supportedZones: ['SPEED_LIMIT'], maximumLoadMass: 800,
+  },
+  physicalParameters: {
+    length: 1.24, width: 0.84, minimumHeight: 0.28, maximumHeight: 0.51,
+    minimumSpeed: 0, maximumSpeed: 1.6, maximumAngularSpeed: 1.2, maximumAcceleration: 0.9, maximumDeceleration: 1.1,
+  },
+  loadSpecification: { loadPositions: ['deck'], loadSets: [{
+    setName: 'DEFAULT', loadType: 'Euro pallet', maximumWeight: 720, pickTime: 6, dropTime: 4,
+    loadDimensions: { length: 1.2, width: 0.8, height: 1.1 },
+  }] },
+  mobileRobotGeometry: { envelopes2d: [{ envelope2dId: 'mechanical', description: 'Unloaded chassis',
+    vertices: [{ x: -0.5, y: -0.42 }, { x: 0.64, y: -0.42 }, { x: 0.74, y: -0.32 },
+      { x: 0.74, y: 0.32 }, { x: 0.64, y: 0.42 }, { x: -0.5, y: 0.42 }] }] },
+  mobileRobotConfiguration: {
+    versions: [{ key: 'softwareVersion', value: '1.4.2' }],
+    batteryCharging: { criticalLowChargingLevel: 10, minimumDesiredChargingLevel: 25.2, maximumDesiredChargingLevel: 89.9 },
+  },
+  protocolFeatures: { mobileRobotActions: [{
+    actionType: 'pick', actionDescription: 'Pick a pallet', actionScopes: ['NODE'], blockingTypes: ['HARD'],
+    pauseAllowed: true, cancelAllowed: false, actionResult: 'Picked load ID',
+    actionParameters: [{ key: 'loadId', valueDataType: 'STRING', isOptional: false }],
+  }, { actionType: 'startCharging', actionScopes: ['INSTANT', 'NODE'] }] },
+}
+
+for (const theme of ['light', 'dark']) {
+  test('Robot factsheet, power and read-only actions · ' + theme, async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 768 })
+    await page.addInitScript(mode => {
+      localStorage.setItem('fm.theme', mode)
+      localStorage.setItem('fm.fleet.pollSeconds', '1')
+    }, theme)
+    const { fleet, commands } = await open(page)
+    let count = 0
+    const data = structuredClone(passport)
+    await page.route('**/robots/AMR-02/factsheet', route => {
+      count++
+      return route.fulfill({ json: data })
+    })
+    Object.assign(fleet[0].status.power, { voltage: 48.6, range: 3420 })
+    fleet[0].status.factsheetReceivedAt = at
+    fleet[0].status.loads = [{ loadId: 'PAL-42', loadType: 'EPAL' }]
+    await page.getByPlaceholder('Robot, serial, label or load ID').fill('pal-42')
+    await page.locator('tbody').getByText('AMR-02').click()
+    await page.getByRole('button', { name: 'Diagnostics' }).click()
+    const dialog = page.getByRole('dialog')
+    const tab = name => dialog.locator('.n-tabs-tab').filter({ hasText: name }).click()
+    await expect(dialog).toContainText('48.6 V')
+    await expect(dialog).toContainText('3420 m')
+    expect(count).toBe(0)
+    await tab('Specifications')
+    await expect(dialog).toContainText('Carrier 800')
+    await expect(dialog).toContainText('1.4.2')
+    await expect(dialog).toContainText('720 kg')
+    await expect(dialog.getByRole('img', { name: /Top view/ })).toHaveAccessibleName(/1.24 × 0.84 m/)
+    await expect(dialog).toContainText('6 s / 4 s')
+    expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight)).toBe(true)
+    await tab('Capabilities')
+    await expect(dialog).toContainText('SPEED_LIMIT')
+    await dialog.locator('summary').filter({ hasText: 'pick' }).click()
+    await expect(dialog).toContainText('Picked load ID')
+    await expect(dialog).toContainText('STRING · Required')
+    await tab('Overview')
+    await expect(dialog).toContainText('90%')
+    await expect(dialog).toContainText('25%')
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    await page.getByText('Show on map').click()
+    await page.locator('#live-map-robot-details').getByRole('button', { name: 'Diagnostics' }).click()
+    await tab('Specifications')
+    await expect(dialog).toContainText('Carrier 800')
+    expect(count).toBe(1)
+    data.typeSpecification.seriesName = 'Updated series'
+    fleet[0].status.factsheetReceivedAt = '2026-01-01T10:42:00Z'
+    await expect(dialog).toContainText('Updated series')
+    expect(count).toBe(2)
+    await dialog.getByRole('button', { name: 'Refresh' }).click()
+    await expect.poll(() => count).toBe(3)
+    expect(commands).toEqual([])
+  })
+}
+
+test('Load filter, missing passport, partial data and failed refresh', async ({ page }) => {
+  await open(page)
+  await page.locator('[aria-label="Load filter"]').click()
+  await page.getByText('No telemetry', { exact: true }).click()
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  await page.locator('tbody').getByText('AMR-01').click()
+  await page.getByRole('button', { name: 'Diagnostics' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).not.toContainText('0%')
+  await dialog.getByText('Specifications', { exact: true }).click()
+  await expect(dialog).toContainText('Factsheet not received')
+  const refresh = dialog.getByRole('button', { name: 'Refresh' })
+  await page.route('**/robots/AMR-01/factsheet', r => r.fulfill({ json: { physicalParameters: { length: 1.1, width: 0.7 } } }))
+  await refresh.click()
+  await expect(dialog).toContainText('Schematic')
+  await page.route('**/robots/AMR-01/factsheet', r => r.fulfill({ status: 503, json: { code: 'UNAVAILABLE' } }))
+  await refresh.click()
+  await expect(dialog.getByRole('alert')).toContainText('Last known data')
+  await expect(dialog).toContainText('Schematic')
 })
