@@ -12,7 +12,7 @@ import { useMissionPolling } from '../../composables/useMissionPolling'
 import EventRow from '../EventRow.vue'
 import MissionTimeline from './MissionTimeline.vue'
 
-const props = defineProps({ mission: Object, now: Number, timeline: Object, error: String })
+const props = defineProps({ mission: Object, now: Number, timeline: Object, error: String, sharedRoutes: Array })
 const tab = ref('timeline')
 const alarms = useAlarmsStore()
 const maps = useMapsStore()
@@ -43,10 +43,11 @@ function onMap(nodeId) {
 
 // Only Control knows the next mission. Do not infer it from queue positions.
 const routes = shallowRef([])
-const following = computed(() => !props.error && nextMission(routes.value, props.mission))
+watch(() => !!props.sharedRoutes || !!props.error, () => { routes.value = [] })
+const following = computed(() => !props.error && nextMission(props.sharedRoutes ?? routes.value, props.mission))
 useMissionPolling(() => {
   const m = props.mission
-  return !props.error && m.robotId && !isFinished(m) && Number.isInteger(m.currentStep) ? m.mapId : false
+  return !props.sharedRoutes && !props.error && m.robotId && !isFinished(m) && Number.isInteger(m.currentStep) ? m.mapId : false
 }, async stopped => {
   try {
     const data = await listRoutes(props.mission.mapId)

@@ -13,7 +13,7 @@ const mission = {
 }
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
-async function open(page, { count = 0, loseResponse = false, extraMap = false } = {}) {
+async function open(page, { count = 0, loseResponse = false, extraMap = false, configure } = {}) {
   const commands = []
   const queries = []
   const queued = Array.from({ length: count }, (_, i) => ({
@@ -41,6 +41,8 @@ async function open(page, { count = 0, loseResponse = false, extraMap = false } 
     responses['/api/fms/maps'] = [map,other]
     responses['/api/fms/maps/other'] = other
   }
+  configure?.({ queued, current, responses })
+  for (const item of queued) responses['/api/fms/missions/' + item.id] = item
   await page.addInitScript(() => sessionStorage.setItem('fm.demo.signedIn', '1'))
   await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript',
     body: "window.__FLEET_CONFIG__ = { apiBaseUrl: '/api', useMocks: false, mqttUrl: '' }" }))
@@ -89,7 +91,7 @@ test('Current follows cursors, filters and opens execution for the selected miss
   await expect(page.locator('tbody tr').first()).toContainText('M-2')
   await page.getByRole('button', { name: /Running 1/ }).click()
   await expect(page.locator('tbody tr')).toHaveCount(1)
-  await page.getByPlaceholder('Search by ID or name').fill('pallet')
+  await page.getByRole('textbox', { name: /Search missions by ID/ }).fill('pallet')
   await button(page, 'M-2').click()
   const details = page.getByRole('dialog', { name: 'Mission details' })
   await expect(details).toContainText('Waiting for traffic clearance')
@@ -107,7 +109,7 @@ test('Current follows cursors, filters and opens execution for the selected miss
   await expect(page.getByText('Mission · M-2')).toBeVisible()
   await page.goBack()
   await expect(details).toContainText('Lift pallet')
-  await expect(page.getByPlaceholder('Search by ID or name')).toHaveValue('pallet')
+  await expect(page.getByRole('textbox', { name: /Search missions by ID/ })).toHaveValue('pallet')
   await expect(page.locator('tbody tr')).toHaveCount(1)
   await button(page, 'M-2').press('Escape')
   await expect(details).toBeHidden()
@@ -133,7 +135,7 @@ test('Cancel requires confirmation and waits for the server to finish', async ({
 test('History loads more rows and copies a completed request with a fresh ID', async ({ page }) => {
   const { commands, queries } = await open(page)
   await button(page, 'History').click()
-  await page.getByPlaceholder('Search loaded ID or name').fill('Previous')
+  await page.getByPlaceholder('Search loaded missions').fill('Previous')
   await button(page, 'Load more').click()
   await button(page, 'M-9').click()
   expect(queries.at(-1).before).toBe('history-page')
@@ -479,11 +481,12 @@ test('Destination map handles zoom, dragging, ambiguous hits and forbidden point
   await button(page, '+ Create mission').click()
   const canvas = page.locator('.mission-map')
   const svg = canvas.locator('svg.surface')
-  const start = await svg.getAttribute('viewBox')
   const blocked = canvas.locator('[data-node="T"]')
   await blocked.click()
   await expect(canvas.locator('.choices')).toContainText('Transit point')
   await button(canvas,'Dismiss selection').click()
+  // The first render precedes ResizeObserver. Capture the fitted viewport after layout.
+  const start = await svg.getAttribute('viewBox')
   const box = await blocked.boundingBox()
   await page.mouse.move(box.x+7,box.y+7)
   await page.mouse.down()
@@ -546,4 +549,98 @@ test('Destination map requires a new review when the published version changes',
   await button(page, 'Queue mission').click()
   await expect.poll(() => commands.length).toBe(1)
   expect(commands[0].body.steps).toEqual([{nodeId:'p1',actions:[]}])
+})
+
+test('Monitor filters 1000 missions without fetching individual jobs or routes', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('fm.missions.pollSeconds', '30'))
+  const reads = []
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname
+    if (/^\/api\/fms\/(missions\/|routes)/.test(path)) reads.push(path)
+  })
+  const { commands, queries } = await open(page, { count: 999, configure({ queued }) {
+    queued[42].steps = [{ nodeId: 'p1' }, { nodeId: 'middle-42' }, { nodeId: 'p2' }]
+  } })
+  const filters = page.getByRole('group', { name: 'Mission monitoring' })
+  await expect(page.locator('tbody tr')).toHaveCount(1000)
+  expect(queries).toHaveLength(5)
+  expect(reads).toEqual([])
+  await button(filters, 'Unassigned 999').click()
+  await expect(page.locator('tbody tr')).toHaveCount(999)
+  await expect(button(filters, 'Attention 999')).toBeVisible()
+  await page.getByRole('textbox', { name: /Search missions by ID/ }).fill('MIDDLE-42')
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  await button(page, 'Q-42').click()
+  const details = page.getByRole('dialog', { name: 'Mission details' })
+  await expect(details).toContainText('Waiting for assignment')
+  await expect(details.getByText('Show on map')).toHaveCount(0)
+  await details.getByRole('link', { name: 'Show destination' }).click()
+  await expect(page).toHaveURL(/mapId=m1&nodeId=p1/)
+  await expect(page.getByRole('complementary', { name: 'Map object' })).toContainText('Pickup')
+  expect(commands).toEqual([])
+})
+
+test('Monitor links a confirmed pair, tracks requeue and suppresses stale warnings', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('fm.missions.pollSeconds', '1')
+    localStorage.setItem('fm.theme', 'light')
+  })
+  const { commands, responses } = await open(page, { count: 1, configure({ current, queued, responses }) {
+    Object.assign(queued[0], { state: 'ASSIGNED', robotId: current.robotId, assignedAt: at })
+    current.yieldFrom = 'p0'
+    current.transitYield = { waitingMissionId: 'M-84' }
+    current.startedAt = current.createdAt = current.assignedAt = new Date(Date.now() - 960000).toISOString()
+    responses['/api/fms/routes'].items = [{ missionId: current.id, robotId: current.robotId, mapId: map.id, stepIndex: 0,
+      released: { nodes: ['p1'], edges: [] }, planned: { nodes: [], edges: [] }, goals: ['p1'], nextMissionId: queued[0].id }]
+  } })
+  const filters = page.getByRole('group', { name: 'Mission monitoring' })
+  const details = page.getByRole('dialog', { name: 'Mission details' })
+  await expect(page.locator('tbody')).toContainText('System move')
+  await expect(page.locator('tbody')).toContainText('Next · after M-2')
+  await expect(button(filters, 'Long running 1')).toBeVisible()
+  await expect(button(filters, 'Traffic wait 1')).toBeVisible()
+  await button(filters, 'Waiting to start 1').click()
+  await button(page, 'Q-0').click()
+  await expect(details).toContainText('Waiting for previous mission')
+  await details.getByRole('link', { name: 'M-2' }).click()
+  await expect(details).toContainText('Next mission')
+  await expect(details).toContainText('Clearing route for M-84')
+  await expect(details).toContainText('Current step')
+  Object.assign(responses['/api/fms/missions/Q-0'], { state: 'QUEUED', robotId: null, assignedAt: null })
+  await expect(button(filters, 'Unassigned 1')).toBeVisible()
+  await expect(details).not.toContainText('Next mission')
+  await button(filters, 'Traffic wait 1').click()
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  await expect(page.locator('tbody .late')).toContainText('Execution time')
+  await page.route('**/api/fms/missions?**', r => r.fulfill({ status: 503, json: {} }))
+  await expect(page.getByText(/Showing the last known queue/)).toBeVisible()
+  await expect(filters.getByText(/Attention/)).toBeDisabled()
+  await expect(page.locator('tbody .late')).toHaveCount(0)
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  await expect(details).not.toContainText('Waiting for traffic clearance')
+  await page.unroute('**/api/fms/missions?**')
+  await expect(button(filters, 'Traffic wait 1')).toBeEnabled()
+  await expect(details).toContainText('Waiting for traffic clearance')
+  expect(commands).toEqual([])
+})
+
+test('Monitor persists independent warning limits and restores defaults', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('fm.theme', 'dark'))
+  const { commands } = await open(page, { count: 1 })
+  await expect(button(page, 'Attention 1')).toBeVisible()
+  await page.getByRole('link', { name: 'Warning limits' }).click()
+  const limit = page.getByLabel('Unassigned age', { exact: true })
+  await expect(limit).toHaveValue('2')
+  await limit.fill('0')
+  await limit.blur()
+  await expect(page.getByText('Off', { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(limit).toHaveValue('0')
+  await expect(page.getByLabel('Current step', { exact: true })).toHaveValue('5')
+  await page.goto('missions')
+  await expect(button(page, 'Attention 0')).toBeVisible()
+  await page.getByRole('link', { name: 'Warning limits' }).click()
+  await button(page, 'Restore defaults').click()
+  await expect(limit).toHaveValue('2')
+  expect(commands).toEqual([])
 })

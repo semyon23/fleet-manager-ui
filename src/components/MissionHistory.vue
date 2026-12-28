@@ -58,7 +58,7 @@ watch(filter, () => search(), { deep: true, immediate: true })
 <template>
   <div class="history">
     <div class="filters">
-      <NInput v-model:value="text" size="small" placeholder="Search loaded ID or name" clearable />
+      <NInput v-model:value="text" size="small" placeholder="Search loaded missions" :input-props="{ title: 'Loaded missions · ID, name, robot, node, action or load ID' }" clearable />
       <NSelect v-model:value="filter.states" :options="states" multiple clearable max-tag-count="responsive" placeholder="All results" size="small" />
       <NSelect v-model:value="filter.robotId" :options="robotOptions" filterable tag clearable placeholder="All robots" size="small" />
       <NSelect v-model:value="filter.mapId" :options="mapOptions" filterable tag clearable placeholder="All maps" size="small" />

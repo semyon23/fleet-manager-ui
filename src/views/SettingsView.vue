@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import GeneralSettings from '../components/settings/GeneralSettings.vue'
+import MissionSettings from '../components/settings/MissionSettings.vue'
 import ConnectionSettings from '../components/settings/ConnectionSettings.vue'
 import ShiftSettings from '../components/statistics/ShiftSettings.vue'
 import MapSettings from '../components/settings/MapSettings.vue'
@@ -14,6 +15,7 @@ const pages = [
   { id: 'connection', heading: 'Server connections', title: 'Connection', view: ConnectionSettings, icon: 'M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v4' },
   { id: 'shifts', heading: 'Shift schedule', title: 'Work Shifts', view: ShiftSettings, icon: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l4 2' },
   { id: 'map', heading: 'Live Map layers', title: 'Map Display', view: MapSettings, icon: 'M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5' },
+  { id: 'missions', heading: 'Mission monitoring', title: 'Missions', view: MissionSettings, icon: 'M4 5h16v14H4zM8 10h8M8 14h5' },
   { id: 'notifications', heading: 'Alarm notifications', title: 'Notifications', view: NotificationSettings, icon: 'M5 10a7 7 0 1 1 14 0v4l2 3H3l2-3zM10 20q2 3 4 0' },
 ]
 const current = computed(() => pages.find(p => p.id === route.query.tab) || pages[0])

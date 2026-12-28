@@ -2,15 +2,21 @@
 import { computed, shallowRef, ref, reactive } from 'vue'
 import { NButton, NModal, NPopconfirm, useMessage } from 'naive-ui'
 import { getMission, cancelMission } from '../api/missions'
+import { usePositionStatus } from '../composables/usePositionStatus'
+import { useRobotsStore } from '../stores/robots'
+import { missionLimits } from '../composables/useMissionLimits'
+import { isSystemMove, monitorMission, robotIssue } from '../lib/missionMonitor'
 import { useMissionTimeline } from '../composables/useMissionTimeline'
 import { useMapsStore } from '../stores/maps'
 import { useMissionPolling } from '../composables/useMissionPolling'
-import { stateOf, PRIORITIES, progressOf, timingOf, formatDuration, canCancel, isFinished, waitingForTraffic } from '../lib/missions'
+import { stateOf, PRIORITIES, progressOf, formatDuration, canCancel, isFinished } from '../lib/missions'
 import { formatEventTime } from '../lib/journal'
 import FleetStatusTag from './FleetStatusTag.vue'
 import MissionExecution from './missions/MissionExecution.vue'
 
-const props = defineProps({ missionId: { type: String, required: true } })
+const props = defineProps({
+  missionId: { type: String, required: true }, report: Object, routes: Array, queueError: Boolean,
+})
 const emit = defineEmits(['close', 'changed', 'copy'])
 const msg = useMessage()
 const mission = shallowRef(null)
@@ -20,11 +26,27 @@ const error = ref('')
 const canceling = ref(false)
 const cancellationAccepted = ref(false)
 const execution = ref(false)
-const timing = computed(() => timingOf(mission.value, checkedAt.value))
+const { now } = usePositionStatus()
+const robots = useRobotsStore()
+const stale = computed(() => !!error.value || props.queueError)
+const time = computed(() => stale.value || isFinished(mission.value) ? checkedAt.value : Math.max(checkedAt.value, now.value.getTime()))
+const status = computed(() => {
+  const m = mission.value
+  const source = props.report?.source
+  const same = source && ['id', 'robotId', 'mapId', 'state', 'updatedAt', 'currentStep'].every(k => m[k] === source[k])
+  const issue = robots.lastPollError ? '' : robotIssue(m, robots.byId.get(m.robotId))
+  return monitorMission(m, time.value, missionLimits.value, issue, same ? props.report.link : undefined)
+})
+const timing = computed(() => status.value.times)
 const progress = computed(() => progressOf(mission.value))
+const target = computed(() => mission.value.currentStep == null ? mission.value.steps[0]?.nodeId : progress.value.nodeId)
+const clearingFor = computed(() => {
+  const id = mission.value.transitYield?.waitingMissionId
+  return typeof id === 'string' ? id.trim() : ''
+})
 const timeline = reactive(useMissionTimeline(mission, execution))
 const destination = computed(() => {
-  const id = progress.value.nodeId || mission.value.steps[0]?.nodeId
+  const id = target.value
   const map = maps.saved(mission.value.mapId)
   const name = map?.stations?.find(s => s.id === id)?.name || map?.waypoints?.find(p => p.id === id)?.name
   return name ? id + ' · ' + name : id
@@ -78,6 +100,9 @@ async function cancel() {
     <template v-if="mission">
       <section>
         <p>{{ mission.name }}</p>
+        <p v-if="isSystemMove(mission)" class="system">System move · from {{ mission.yieldFrom }}
+          <span v-if="clearingFor"> · Clearing route for {{ clearingFor }}</span>
+        </p>
         <div class="state">
           <FleetStatusTag :color="stateOf(mission).color" size="small">{{ stateOf(mission).label }}</FleetStatusTag>
           <span>{{ PRIORITIES[mission.priority].label }} priority</span>
@@ -97,15 +122,28 @@ async function cancel() {
         <template v-if="!isFinished(mission)">
           <div v-if="progress.nodeId" class="state"><span>Step {{ mission.currentStep + 1 }}</span>{{ destination }}</div>
           <div v-else class="state"><span>First destination</span>{{ destination || '—' }}</div>
-          <p v-if="!error && waitingForTraffic(mission)" class="wait">Waiting for traffic clearance</p>
+          <template v-if="!stale">
+            <p v-if="status.reason && !mission.error" :class="{ wait: status.attention || status.traffic }">{{ status.reason }}</p>
+            <div v-if="status.previous || status.next" class="state">
+              <span>{{ status.previous ? 'Current mission' : 'Next mission' }}</span>
+              <RouterLink :to="{ name: 'missions', query: { missionId: status.previous || status.next } }">{{ status.previous || status.next }}</RouterLink>
+            </div>
+          </template>
         </template>
       </section>
       <section>
         <dl>
           <dt>{{ mission.startedAt ? 'Started' : 'Created' }}</dt><dd>{{ formatEventTime(mission.startedAt || mission.createdAt) }}</dd>
           <template v-if="mission.finishedAt"><dt>Finished</dt><dd>{{ formatEventTime(mission.finishedAt) }}</dd></template>
-          <dt>Waited</dt><dd>{{ formatDuration(timing.waited) }}</dd>
-          <dt>Execution time</dt><dd>{{ formatDuration(timing.ran) }}</dd>
+          <dt>{{ status.unassigned ? 'Unassigned age' : 'To assignment' }}</dt>
+          <dd :class="{wait: !stale && status.late.includes('assignment')}">{{ formatDuration(timing.assignment) }}</dd>
+          <dt>Assignment to start</dt>
+          <dd :class="{wait: !stale && status.late.includes('start')}">{{ formatDuration(timing.start) }}</dd>
+          <dt>Execution time</dt>
+          <dd :class="{wait: !stale && status.late.includes('execution')}">{{ formatDuration(timing.execution) }}</dd>
+          <template v-if="!isFinished(mission) && progress.nodeId">
+            <dt>Current step</dt><dd :class="{wait: !stale && status.late.includes('step')}">{{ formatDuration(timing.step) }}</dd>
+          </template>
           <dt>Total</dt><dd>{{ formatDuration(timing.total) }}</dd>
         </dl>
       </section>
@@ -114,6 +152,7 @@ async function cancel() {
           <RouterLink :to="{ name: 'live', query: { robotId: mission.robotId } }">Show on map</RouterLink>
           <RouterLink :to="{ name: 'robots', query: { robotId: mission.robotId } }">Robot details</RouterLink>
         </template>
+        <RouterLink v-if="target && !isFinished(mission)" :to="{ name: 'live', query: { mapId: mission.mapId, nodeId: target } }">Show destination</RouterLink>
         <RouterLink :to="{ name: 'events', query: { tab: 'journal', missionId } }">Events</RouterLink>
       </div>
       <div class="actions">
@@ -129,7 +168,7 @@ async function cancel() {
       </div>
       <NModal v-model:show="execution" preset="card" :title="'Execution · ' + mission.id" style="width:min(810px,96vw)">
         <MissionExecution v-if="execution" :mission="mission" :timeline="timeline"
-                          :error="error" :now="checkedAt" />
+                          :error="error || (queueError ? 'Queue updates unavailable' : '')" :now="time" :shared-routes="routes" />
       </NModal>
     </template>
   </aside>
@@ -144,12 +183,14 @@ header { padding-block: 7px; position: sticky; top: 0; background: var(--ui-surf
 header button, section button, a { cursor: pointer; color: var(--ui-link); }
 header button { font-size: 19px; width: 26px; color: var(--ui-text); }
 p { margin: 0 0 9px; }
-.state + p { margin: 9px 0 0; }
+.state + p { margin: 8px 0 0; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 9px; font-variant-numeric: tabular-nums; }
 .state ~ dl { margin-top: 14px; }
 dd { text-align: right; }
 dt, .state > span:not(.status-tag) { color: var(--ui-muted); }
 .fault, [role=alert] { padding-left: 10px; border-left: 2px solid #db5151; }
+.system { color: var(--ui-muted); font-size: 12px; }
+.state + .state { margin-top: 8px; }
 .wait { color:light-dark(#926010,#eab967); }
 .links, .actions { flex-wrap: wrap; padding: 12px 15px; }
 .links { font-size: 12px; gap: 17px; }

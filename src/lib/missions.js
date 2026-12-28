@@ -171,7 +171,11 @@ export function destination(m) {
 
 export function matchesText(m, text) {
   const q = text.trim().toLowerCase()
-  return !q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
+  if (!q) return true
+  const contains = value => String(value ?? '').toLowerCase().includes(q)
+  return [m.id, m.name, m.robotId, m.requestedRobotId].some(contains) ||
+    m.steps.some(step => contains(step.nodeId) || step.actions?.some(action =>
+      contains(action.actionType) || action.actionParameters?.some(p => p.key === 'loadId' && contains(p.value))))
 }
 
 export async function activeMissions(list, stopped = () => false) {

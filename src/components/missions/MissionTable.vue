@@ -3,9 +3,10 @@ import { useListReturn } from '../../composables/useListReturn'
 import { computed, ref } from 'vue'
 import { formatEventTime } from '../../lib/journal'
 import { PRIORITIES, stateOf, sortMissions, progressOf, destination, timingOf, formatDuration, waitingForTraffic } from '../../lib/missions'
+import { isSystemMove, limitLabels } from '../../lib/missionMonitor'
 import FleetStatusTag from '../FleetStatusTag.vue'
 
-const props = defineProps({ items: Array, selected: String, history: Boolean, now: Number, busy: Boolean })
+const props = defineProps({ items: Array, selected: String, history: Boolean, now: Number, busy: Boolean, reports: Map, stale: Boolean })
 defineEmits(['select'])
 const columns = props.history
   ? { id: 'Mission', state: 'Result', robot: 'Robot', mapId: 'Map', createdAt: 'Created', finishedAt: 'Finished', waited: 'Waited', ran: 'Execution' }
@@ -13,10 +14,12 @@ const columns = props.history
 const key = ref('createdAt')
 const direction = ref(-1)
 const list = useListReturn(props.history ? 'historyTable' : 'missionTable', { key, direction }, () => props.items.length)
-const sorted = computed(() => sortMissions(props.items, key.value, direction.value, props.now || Date.now()))
+const sorted = computed(() => sortMissions(props.items, key.value, direction.value, Date.now()))
 const rows = computed(() => sorted.value.map(m => ({
-  m, state: stateOf(m), progress: progressOf(m), timing: timingOf(m, props.now),
+  m, state: stateOf(m), progress: progressOf(m), timing: props.history ? timingOf(m) : null,
+  created: 'Created · ' + formatEventTime(m.createdAt), system: isSystemMove(m),
 })))
+const display = computed(() => rows.value.map(row => ({ ...row, report: props.reports?.get(row.m.id) })))
 function sort(field) {
   direction.value = key.value === field ? -direction.value : field === 'priority' ? -1 : 1
   key.value = field
@@ -34,10 +37,10 @@ function sort(field) {
         </tr>
       </thead>
       <tbody>
-        <tr tabindex="-1" v-for="{ m, state, progress, timing } in rows" :key="m.id" :class="{selected: selected === m.id}" @click="$emit('select', m.id)">
+        <tr tabindex="-1" v-for="{ m, state, progress, timing, system, report, created } in display" :key="m.id" :class="{selected: selected === m.id}" @click="$emit('select', m.id)">
           <td>
             <button type="button" :title="m.id" :aria-pressed="selected === m.id">{{ m.id }}</button>
-            <small :title="m.name">{{ m.name }}</small>
+            <small :title="m.name">{{ system ? 'System move · ' : '' }}{{ m.name }}</small>
           </td>
           <td v-if="!history">
             <i v-if="['HIGH','CRITICAL'].includes(m.priority)" :style="{background: PRIORITIES[m.priority].color}" />
@@ -46,7 +49,10 @@ function sort(field) {
           <td>
             <FleetStatusTag :color="state.color" size="small">{{ state.label }}</FleetStatusTag>
             <small v-if="m.error" :title="m.error.message">{{ m.error.code }}</small>
-            <small v-else-if="waitingForTraffic(m)">Waiting for traffic</small>
+            <small v-else-if="!stale && waitingForTraffic(m)">Waiting for traffic</small>
+            <small v-else-if="report?.previous" :title="'Waiting for ' + report.previous">Next · after {{ report.previous }}</small>
+            <small v-else-if="report?.next" :title="'Next · ' + report.next">Next · {{ report.next }}</small>
+            <small v-else-if="report?.attention" :title="report.reason">{{ report.unassigned ? 'Unassigned' : report.reason }}</small>
           </td>
           <td :title="m.robotId || m.requestedRobotId">
             {{ m.robotId || m.requestedRobotId || (history ? '—' : 'Automatic') }}
@@ -59,12 +65,16 @@ function sort(field) {
               <template v-else>—</template>
             </td>
             <td>{{ formatDuration(timing.waited) }}</td>
-            <td>{{ formatDuration(timing.ran) }}</td>
+            <td :class="{fault: m.state === 'FAILED'}">{{ formatDuration(timing.ran) }}</td>
           </template>
           <template v-else>
             <td :title="destination(m)">{{ destination(m) }}</td>
             <td><div class="progress"><span><b :style="{width: (100 * progress.done / (progress.total || 1)) + '%'}" /></span>{{ progress.done }} / {{ progress.total }}</div></td>
-            <td :title="'Created · ' + formatEventTime(m.createdAt)">{{ formatDuration(timing.total) }}</td>
+            <td :title="report?.late.length ? created + ' · Over limit · ' + report.late.map(k => limitLabels[k] + ' ' + formatDuration(report.times[k])).join(', ') : created"
+                :class="{fault: !!m.error, late: report?.late.length}">
+              {{ formatDuration(report ? report.times.total : timingOf(m, now).total) }}
+              <small v-if="report?.late.length">{{ limitLabels[report.late[0]] }}</small>
+            </td>
           </template>
         </tr>
       </tbody>
@@ -94,5 +104,7 @@ i { display: inline-block; margin-right: 4px; height: 7px; width: 7px; border-ra
 .progress { display: flex; align-items: center; gap: 10px; font-size: 12px; }
 .progress span { background: var(--ui-border); height: 5px; border-radius: 2px; flex: 1; overflow: hidden; }
 .progress b { display: block; background: var(--ui-primary); height: 100%; }
+.late, .late small { color: light-dark(#995405, #ffbe6a); }
+.fault, .fault small { color: light-dark(#b43a35, #ff928b); }
 .empty { padding: 32px 12px; text-align: center; color: var(--ui-muted); }
 </style>
