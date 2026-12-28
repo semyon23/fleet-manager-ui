@@ -69,7 +69,7 @@ export function buildLifLayout(map, levelIdx = 0) {
     return {
       stationId: s.id,
       stationName: s.name || s.id,
-      stationDescription: s.kind || '',
+      stationDescription: s.description ?? s.kind ?? '',
       stationType: s.kind || 'custom',
       interactionNodeIds: s.interactionNodeIds || [],
       stationPosition: {

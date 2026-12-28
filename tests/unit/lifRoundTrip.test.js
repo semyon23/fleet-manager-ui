@@ -186,3 +186,30 @@ describe('parseLif — выбор layout', () => {
     expect(() => parseLif({}, makeMap())).toThrow(/layouts/)
   })
 })
+
+describe('LIF import safeguards', () => {
+  it('retains the road and station descriptions when reimporting a layout', () => {
+    const map = makeMap()
+    map.stations[0].description = 'North charger'
+    map.edges[0].description = 'Narrow aisle'
+    const result = parseLif(exportLif(map), map)
+    expect(result.stations[0].description).toBe('North charger')
+    expect(result.edges[0].description).toBe('Narrow aisle')
+  })
+
+  it.each([
+    ['empty layout', l => { l.nodes = []; l.stations = []; l.edges = [] }],
+    ['missing ID', l => delete l.nodes[0].nodeId],
+    ['duplicate ID', l => { l.stations[0].stationId = l.nodes[0].nodeId }],
+    ['missing coordinate', l => delete l.stations[0].stationPosition.y],
+    ['invalid coordinate', l => { l.nodes[0].nodePosition.x = 'wrong' }],
+    ['missing endpoint', l => { l.edges[0].endNodeId = 'absent' }],
+    ['missing approach', l => { l.stations[0].interactionNodeIds = ['absent'] }],
+    ['invalid speed', l => { l.edges[0].maximumSpeed = 'wrong' }],
+  ])('rejects a layout with %s before editing the graph', (_, change) => {
+    const map = makeMap()
+    const lif = exportLif(map)
+    change(lif.layouts[0])
+    expect(() => parseLif(lif, map)).toThrow()
+  })
+})

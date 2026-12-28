@@ -5,9 +5,12 @@ export function transformPoints(map, ids, operation, value = 0) {
   const selected = new Set(ids)
   const points = [...map.waypoints, ...map.stations].filter(p => selected.has(p.id))
   if (!points.length) return {}
+  if (map.edges.some(e => e.trajectory && (selected.has(e.from) || selected.has(e.to))))
+    throw Error('Cannot move a point on a custom trajectory.')
   const mean = axis => points.reduce((sum, p) => sum + p[axis], 0) / points.length
   const x = mean('u'), y = mean('v')
   const angle = value * Math.PI / 180
+  const rotate = theta => Math.atan2(Math.sin(theta + angle), Math.cos(theta + angle))
   const axis = operation.endsWith('X') ? 'u' : 'v'
   points.sort((a, b) => a[axis] - b[axis])
   const step = (points.at(-1)[axis] - points[0][axis]) / Math.max(1, points.length - 1)
@@ -25,7 +28,9 @@ export function transformPoints(map, ids, operation, value = 0) {
     if (operation==='rotate') {
       const spec = stationSpec(p)
       if (spec) out.compassStation = { ...spec, angle:spec.angle+value }
-      if (Number.isFinite(p.theta)) out.theta = Math.atan2(Math.sin(p.theta+angle),Math.cos(p.theta+angle))
+      if (Number.isFinite(p.theta)) out.theta = rotate(p.theta)
+      const ellipse = p.allowedDeviationXY
+      if (ellipse) out.allowedDeviationXY = { ...ellipse, theta: rotate(ellipse.theta) }
     }
     return out
   }

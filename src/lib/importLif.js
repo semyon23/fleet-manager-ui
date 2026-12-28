@@ -1,6 +1,12 @@
 import { worldToPixel } from './nav2meta'
+import { checkMapReferences } from './mapFiles'
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+
+function isNumeric(value) {
+  if (typeof value === 'string' && value.trim()) return Number.isFinite(Number(value))
+  return Number.isFinite(value)
+}
 
 // Action из файла → внутренний вид (параметры как есть, любой JSON).
 function readAction(a) {
@@ -34,16 +40,18 @@ export function parseLif(lif, map, layoutIdx = 0) {
   const layout = lif.layouts[layoutIdx]
   if (!layout) throw new Error(`Layout #${layoutIdx} not found`)
 
-  const meta = map.meta
-  const H = map.height
+  function position(pos, id) {
+    if (!isNumeric(pos.x) || !isNumeric(pos.y)) throw Error('Invalid position · ' + id)
+    return worldToPixel(map.meta, Number(pos.x), Number(pos.y), map.height)
+  }
 
   const waypoints = (layout.nodes || []).map((n) => {
     const pos = n.nodePosition || {}
-    const { u, v } = worldToPixel(meta, Number(pos.x || 0), Number(pos.y || 0), H)
+    const { u, v } = position(pos, n.nodeId)
     const d = pos.allowedDeviationXY || pos.allowedDeviationXy
     return compact({
-      id: String(n.nodeId),
-      name: n.nodeName || n.nodeId,
+      id: String(n.nodeId ?? ''),
+      name: String(n.nodeName || n.nodeId),
       description: n.nodeDescription || '',
       mapId: pos.mapId || map.id || '',
       actions: Array.isArray(n.actions) ? n.actions.map(readAction) : [],
@@ -58,12 +66,15 @@ export function parseLif(lif, map, layoutIdx = 0) {
 
   const edges = (layout.edges || []).map((e) => {
     const c = e.corridor
+    const maxSpeed = e.maximumSpeed ?? e.maxSpeed ?? e.vehicleTypeEdgeProperties?.[0]?.maxSpeed ?? 1
+    if (!isNumeric(maxSpeed) || maxSpeed < 0) throw Error('Invalid road speed · ' + e.edgeId)
     return compact({
-      id: String(e.edgeId),
-      from: String(e.startNodeId),
-      to: String(e.endNodeId),
+      id: String(e.edgeId ?? ''),
+      from: String(e.startNodeId ?? ''),
+      to: String(e.endNodeId ?? ''),
       cost: 0,
-      maxSpeed: Number(e.maximumSpeed ?? e.maxSpeed ?? e.vehicleTypeEdgeProperties?.[0]?.maxSpeed ?? 1.0),
+      maxSpeed: Number(maxSpeed),
+      description: e.edgeDescription,
       maximumMobileRobotHeight: num(e.maximumMobileRobotHeight),
       minimumLoadHandlingDeviceHeight: num(e.minimumLoadHandlingDeviceHeight),
       orientation: num(e.orientation),
@@ -86,10 +97,10 @@ export function parseLif(lif, map, layoutIdx = 0) {
 
   const stations = (layout.stations || []).map((s) => {
     const pos = s.stationPosition || {}
-    const { u, v } = worldToPixel(meta, Number(pos.x || 0), Number(pos.y || 0), H)
+    const { u, v } = position(pos, s.stationId)
     return {
-      id: String(s.stationId),
-      name: s.stationName || s.stationId,
+      id: String(s.stationId ?? ''),
+      name: String(s.stationName || s.stationId),
       description: s.stationDescription || '',
       kind: s.stationType || 'custom',
       interactionNodeIds: Array.isArray(s.interactionNodeIds) ? s.interactionNodeIds.map(String) : [],
@@ -97,5 +108,8 @@ export function parseLif(lif, map, layoutIdx = 0) {
     }
   })
 
-  return { waypoints, edges, stations, layoutName: layout.layoutName }
+  const graph = { waypoints, edges, stations }
+  if (!waypoints.length && !stations.length) throw Error('Layout has no points or stations.')
+  checkMapReferences(graph)
+  return { ...graph, layoutName: layout.layoutName }
 }

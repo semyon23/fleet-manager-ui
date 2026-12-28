@@ -109,3 +109,20 @@ it('keeps the direction of the clicked lane on shuffled two-way sections', () =>
   const section = sectionIds({ ...map, edges }, edges[3])
   expect(changeDirection(edges, section, 'one').map(e => e.id).sort()).toEqual(['ab','bc'])
 })
+
+it('rotates a point and its tolerance ellipse together without changing the source', () => {
+  const tolerance = { a: .6, b: .2, theta: Math.PI / 4, extra: 7 }
+  const point = { ...a, theta: 0, allowedDeviationXY: tolerance }
+  const rotated = transformPoints({ ...map, waypoints: [point,b] }, ['a','b'], 'rotate', 90)
+  expect(rotated.waypoints[0].theta).toBeCloseTo(Math.PI / 2)
+  expect(rotated.waypoints[0].allowedDeviationXY).toEqual({ ...tolerance, theta: 3 * Math.PI / 4 })
+  expect(rotated.waypoints[1]).not.toHaveProperty('allowedDeviationXY')
+  expect(tolerance.theta).toBe(Math.PI / 4)
+})
+
+it('protects the endpoints of custom trajectories during group transforms', () => {
+  const network = { ...map, edges: [edge('a', 'b', { trajectory: { degree: 2 } })] }
+  for (const operation of ['rotate', 'alignX', 'spreadY']) {
+    expect(() => transformPoints(network, ['b', 'c'], operation, 90)).toThrow(/trajectory/)
+  }
+})

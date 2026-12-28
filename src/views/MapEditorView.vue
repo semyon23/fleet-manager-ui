@@ -582,16 +582,29 @@ function onNodeClick({ node, event }) {
   }
 }
 
-function onNodeDragEnd() {
-  if (!map.value || tool.value !== 'select' || pickingStation.value) return
+async function onNodeDragEnd() {
+  const source = map.value
+  // The graph writes the final pointer position during dragend, after this handler.
+  await nextTick()
+  if (!source || map.value !== source || tool.value !== 'select' || pickingStation.value) return
+  const moved = new Set()
   function move(p) {
     const pos = layouts.nodes[p.id]
     if (!pos || (pos.x === p.u && pos.y === p.v)) return p
     const next = snapUV(pos.x, pos.y)
     layouts.nodes[p.id] = { x: next.u, y: next.v }
+    if (p.u === next.u && p.v === next.v) return p
+    moved.add(p.id)
     return { ...p, ...next }
   }
-  store.update(map.value.id, { waypoints: map.value.waypoints.map(move), stations: map.value.stations.map(move) })
+  const waypoints = map.value.waypoints.map(move)
+  const stations = map.value.stations.map(move)
+  if (!moved.size) return
+  if (map.value.edges.some(e => e.trajectory && (moved.has(e.from) || moved.has(e.to)))) {
+    syncFromStore()
+    return msg.warning('Cannot move a point on a custom trajectory.')
+  }
+  store.update(map.value.id, { waypoints, stations })
   pushHistory()
 }
 
@@ -1960,7 +1973,7 @@ function locate(issue) {
 watch(tool, (next, prev) => {
   pendingEdgeStart.value = pendingCalibrationStart.value = null
   ruler.value = []
-  inspectorHidden.value = checking.value = false
+  inspectorHidden.value = false
   if (next !== 'select') pickingStation.value = null
   if (!(isPathTool(next) && isPathTool(prev))) pathCursor.value = null
 })
@@ -1976,7 +1989,7 @@ function tryEdit(callback) {
   try { callback() } catch (e) { msg.warning(e.message) }
 }
 function transform(operation) {
-  applyEdit(transformPoints(map.value, selectedNodes.value, operation, rotation.value))
+  tryEdit(() => applyEdit(transformPoints(map.value, selectedNodes.value, operation, rotation.value)))
 }
 function pickApproach(id) {
   const station = map.value.stations.find(s => s.id === pickingStation.value)
@@ -2240,7 +2253,7 @@ const hint = computed(() => {
       <NDropdown trigger="click" :options="fileMenu" @select="onFileMenu"><button>Import / Export <small>▾</small></button></NDropdown>
       <i />
       <button :aria-pressed="checking" @click="inspect"><svg viewBox="0 0 24 24"><path d="M3 12l6 6L21 5"/></svg>Validate</button>
-      <button :disabled="saving" @click="startCopy">Save As</button>
+      <button class="studio-copy" :disabled="saving" @click="startCopy">Save As</button>
       <button class="studio-save" :disabled="saving" @click="reviewSave">{{ saving ? 'Saving…' : 'Save' }}</button>
     </header>
 

@@ -781,3 +781,93 @@ test('SLAM editor keeps image-free legacy maps editable and never sends an empty
   await save(page)
   expect(map).toEqual({...original,version:8})
 })
+
+test('Validate opens on the first click from an editing tool and does not change the map', async ({page}) => {
+  await editor(page)
+  for (const name of ['Road', 'Zone', 'SLAM Map', 'Route Check']) {
+    await button(page, name).click()
+    await button(page, 'Validate').click()
+    await expect(page.getByRole('heading', {name:'Network check'})).toBeVisible({timeout:2000})
+    await expect(button(page, 'Undo')).toBeDisabled()
+  }
+  await expect(page.locator('.studio-version')).not.toHaveClass(/dirty/)
+})
+
+test('the map selector and save button remain in view at narrow widths', async ({page}) => {
+  await editor(page)
+  for (const width of [1024, 768, 390]) {
+    await page.setViewportSize({width,height:700})
+    const bar = page.locator('.studio-top')
+    await expect(bar.locator('select')).toBeInViewport()
+    expect((await bar.locator('select').boundingBox()).width).toBeGreaterThanOrEqual(110)
+    await expect(bar.locator('.studio-save')).toBeInViewport({ratio:1})
+    expect(await bar.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  }
+})
+
+test('a rejected SLAM save restores the raster and graph from a draft, then retries the same version', async ({page}) => {
+  const map = await openSlam(page)
+  const before = structuredClone(map)
+  await button(page, 'Brush').click()
+  await dragPixels(page, [170,150],[235,150])
+  await expect.poll(()=>pixel(page,200,150)).toBe(0)
+  await expect(page.locator('.studio-bottom')).toContainText('Local draft')
+  await page.route('**/api/fms/maps/existing', route => route.fulfill({
+    status:413, json:{code:'IMAGE_TOO_LARGE',message:'Image too large'},
+  }), {times:1})
+  await page.locator('.studio-save').click()
+  await button(page, 'Confirm save').click()
+  await expect(page.getByText(/Save failed/)).toBeVisible()
+  expect(map).toEqual(before)
+  await page.reload()
+  await expect(page.locator('.studio-version')).toHaveClass(/dirty/)
+  await expect.poll(()=>pixel(page,200,150)).toBe(0)
+  await save(page)
+  expect(map.pgmDataUrl).not.toEqual(before.pgmDataUrl)
+  expect(map).toEqual({...before,pgmDataUrl:map.pgmDataUrl,version:before.version+1})
+  await page.reload()
+  await expect(page.locator('.studio-version')).not.toHaveClass(/dirty/)
+  await expect.poll(()=>pixel(page,200,150)).toBe(0)
+})
+
+test('dragging a custom trajectory endpoint restores its position without a history entry', async ({page}) => {
+  const initial = {...original, edges:[{...original.edges[0],trajectory:{degree:2}}]}
+  const [map] = await editor(page, initial)
+  const node = page.locator('.v-ng-layer-nodes .v-ng-node').first()
+  const box = await node.boundingBox()
+  const x = box.x + box.width / 2, y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 65, y + 34, {steps: 6})
+  await page.mouse.up()
+  await expect(page.getByText('Cannot move a point on a custom trajectory.')).toBeVisible()
+  await expect.poll(async () => (await node.boundingBox()).x).toBeCloseTo(box.x, 0)
+  await expect(button(page,'Undo')).toBeDisabled()
+  await save(page)
+  expect(map).toEqual({...initial,version:8})
+})
+
+test('drag with grid snap displays the saved point and undoes the move in one step', async ({page}) => {
+  const [map] = await editor(page)
+  await page.getByLabel('Snap', {exact:true}).check()
+  const node = page.locator('.v-ng-layer-nodes .v-ng-node').first()
+  const box = await node.boundingBox()
+  const x = box.x + box.width / 2, y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 69, y + 34, {steps: 6})
+  await page.mouse.up()
+  await expect(button(page,'Undo')).toBeEnabled()
+  const snapped = await node.boundingBox()
+  await button(page,'Undo').click()
+  await expect(button(page,'Undo')).toBeDisabled()
+  await expect.poll(async () => (await node.boundingBox()).x).toBeCloseTo(box.x, 0)
+  await button(page,'Redo').click()
+  await expect.poll(async () => (await node.boundingBox()).x).toBeCloseTo(snapped.x, 0)
+  await expect.poll(async () => (await node.boundingBox()).y).toBeCloseTo(snapped.y, 0)
+  await save(page)
+  expect(map.waypoints[0].u).toBeGreaterThan(original.waypoints[0].u)
+  expect(map.waypoints[0].u % 20).toBe(0)
+  expect(map.waypoints[0].v % 20).toBe(0)
+  expect(map.edges).toEqual(original.edges)
+})

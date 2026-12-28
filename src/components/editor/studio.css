@@ -86,7 +86,21 @@
   .studio-top { gap:2px; padding-inline:5px }
   .studio-top button { padding-inline:5px }
 }
+@media(max-width:960px) {
+  .studio-top { flex-wrap:wrap; gap:3px; padding-block:4px }
+  .studio-top :is(select,.studio-version,.studio-copy,.studio-save) { order:-1 }
+  .studio-top select { flex:1 0 115px; max-width:32vw }
+  .studio-version { margin-right:auto }
+  .studio-top::before { content:""; flex-basis:100% }
+  .studio-top i { display:none }
+  .studio-top button { font-size:12px }
+  .studio-top .studio-save { padding-inline:12px }
+  .studio-bottom { flex-wrap:wrap; gap:4px 12px }
+}
 @media(max-width:700px) {
+  .studio-top select { max-width:none }
+  .studio-top .grow { display:none }
+  .studio-bottom .studio-hint { flex-basis:100% }
   .studio-inspector { position:absolute; inset:0 0 0 auto; z-index:16; max-width:76vw }
   .studio-top,.studio-bottom { scrollbar-width:thin }
 }

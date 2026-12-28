@@ -30,8 +30,13 @@ export function readMapFile(text) {
   if (map.pgmDataUrl != null && !/^data:image\/(png|jpeg|webp);base64,[a-z0-9+/]+=*$/i.test(map.pgmDataUrl)) {
     throw new Error('Invalid embedded map image')
   }
+  checkMapReferences(map)
+  return map
+}
+
+export function checkMapReferences(map) {
   const nodes = [...map.waypoints, ...map.stations]
-  for (const list of [nodes, map.edges, map.zones]) {
+  for (const list of [nodes, map.edges, map.zones || []]) {
     const ids = new Set()
     for (const { id } of list) {
       if (!id.trim() || id === '__proto__' || ids.has(id)) throw new Error('Invalid or duplicate ID · ' + id)
@@ -43,7 +48,6 @@ export function readMapFile(text) {
   if (edge) throw new Error('Unknown road endpoint · ' + edge.id)
   const station = map.stations.find(s => s.interactionNodeIds.some(id => !ids.has(id)))
   if (station) throw new Error('Unknown approach point · ' + station.id)
-  return map
 }
 
 // POST only. The server owns record metadata and generates zoneSet.
