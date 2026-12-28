@@ -1,3 +1,5 @@
+import { checkReturnedRules } from '../lib/editor/changes'
+import { assertPublishable } from '../lib/nodeTraffic'
 import { defineStore } from 'pinia'
 import { ref, computed, reactive, onScopeDispose } from 'vue'
 import * as api from '../api'
@@ -147,12 +149,22 @@ export const useMapsStore = defineStore('maps', () => {
 
   async function save(id, { force = false, snapshot = get(id) } = {}) {
     if (!snapshot?.full || snapshot.id !== id) throw new Error('Map is not open')
+    assertPublishable(snapshot)
     const patch = { version: snapshot.version, ...editable(snapshot) }
     if (snapshot.pgmDataUrl && snapshot.pgmDataUrl !== saved(id)?.pgmDataUrl) {
       patch.pgmDataUrl = snapshot.pgmDataUrl
     }
     const result = await api.maps.updateMap(id, patch, { force })
     const latest = working.get(id)
+    try {
+      checkReturnedRules(snapshot, result)
+    } catch (e) {
+      // Keep even an unchanged map available for export after an incompatible write.
+      if (!latest) update(id, {})
+      put(result)
+      flushDrafts()
+      throw e
+    }
     put(result)
     if (latest && latest !== snapshot) {
       working.set(id, { ...latest, version: result.version, updatedAt: result.updatedAt })
@@ -162,7 +174,10 @@ export const useMapsStore = defineStore('maps', () => {
   }
 
   async function create(payload, { force = false } = {}) {
-    return put(await api.maps.createMap(payload, { force }))
+    assertPublishable(payload)
+    const result = put(await api.maps.createMap(payload, { force }))
+    checkReturnedRules(payload, result)
+    return result
   }
 
   async function remove(id) {

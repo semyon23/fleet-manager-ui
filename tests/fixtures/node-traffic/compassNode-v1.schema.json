@@ -1,0 +1,108 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "COMPASS FMS · compassNode v1 · проект контракта",
+  "description": "Проверяется объект waypoint.compassNode при его наличии. Связи графа, действия, станции и исполнимость проверяются отдельно. Отсутствующие свойства не требуется записывать в документ.",
+  "type": "object",
+  "required": [
+    "version",
+    "usage"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "usage": {
+      "enum": [
+        "automatic",
+        "transit",
+        "waypoint"
+      ]
+    },
+    "plannedStop": {
+      "enum": [
+        "automatic",
+        "allowed",
+        "forbidden"
+      ]
+    },
+    "missionDestination": {
+      "enum": [
+        "automatic",
+        "allowed",
+        "forbidden"
+      ]
+    },
+    "rotationInPlace": {
+      "enum": [
+        "automatic",
+        "allowed",
+        "forbidden"
+      ]
+    },
+    "throughTraffic": {
+      "enum": [
+        "allowed",
+        "forbidden"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "usage": {
+            "const": "transit"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "plannedStop": {
+            "const": "forbidden"
+          },
+          "missionDestination": {
+            "const": "forbidden"
+          },
+          "rotationInPlace": {
+            "const": "forbidden"
+          },
+          "throughTraffic": {
+            "const": "allowed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "plannedStop"
+        ],
+        "properties": {
+          "plannedStop": {
+            "const": "forbidden"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "missionDestination": {
+            "enum": [
+              "automatic",
+              "forbidden"
+            ]
+          },
+          "rotationInPlace": {
+            "enum": [
+              "automatic",
+              "forbidden"
+            ]
+          },
+          "throughTraffic": {
+            "const": "allowed"
+          }
+        }
+      }
+    }
+  ]
+}

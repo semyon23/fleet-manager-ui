@@ -13,7 +13,7 @@ const mission = {
 }
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
-async function open(page, { count = 0, loseResponse = false } = {}) {
+async function open(page, { count = 0, loseResponse = false, extraMap = false } = {}) {
   const commands = []
   const queries = []
   const queued = Array.from({ length: count }, (_, i) => ({
@@ -25,7 +25,7 @@ async function open(page, { count = 0, loseResponse = false } = {}) {
   const responses = {
     '/api/health': { status: 'OK' }, '/api/fms/maps': [map], '/api/fms/maps/m1': { ...map,
       waypoints: [{ id: 'p1', name: 'Pickup', u: 1, v: 2 }],
-      stations: [{ id: 'p2', name: 'Dock', kind: 'loading', u: 50, v: 60 }] },
+      stations: [{ id: 'p2', name: 'Dock', kind: 'loading', u: 50, v: 60, interactionNodeIds: ['p1'] }] },
     '/api/fms/routes': { items: [] }, '/api/fms/robots': [], '/api/fms/events': { items: [], nextCursor: null },
     '/api/fms/alarms': { items: [], nextCursor: null }, '/api/fms/missions/M-2': current, '/api/fms/missions/M-9': past,
     '/api/fms/missions/M-2/events': { items: [
@@ -35,6 +35,11 @@ async function open(page, { count = 0, loseResponse = false } = {}) {
     '/api/fms/missions/M-9/events': { items: [
       { id: 3, missionId: 'M-9', type: 'STATE', state: 'CANCELED', reason: 'Operator request', at, robotId: 'AMR-02' },
     ] },
+  }
+  if (extraMap) {
+    const other = { ...map, id:'other', name:'Annex', waypoints:[{id:'P3',u:25,v:35}] }
+    responses['/api/fms/maps'] = [map,other]
+    responses['/api/fms/maps/other'] = other
   }
   await page.addInitScript(() => sessionStorage.setItem('fm.demo.signedIn', '1'))
   await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript',
@@ -69,7 +74,7 @@ async function open(page, { count = 0, loseResponse = false } = {}) {
     return Object.hasOwn(responses, pathname) ? route.fulfill({ json: responses[pathname] }) : route.fulfill({ status: 404 })
   })
   await page.goto('missions')
-  return { commands, current, queries }
+  return { commands, current, queries, published:responses['/api/fms/maps/m1'] }
 }
 
 test('Current follows cursors, filters and opens execution for the selected mission', async ({ page }) => {
@@ -210,5 +215,38 @@ test('An open cancellation prompt cannot submit after the mission goes stale', a
   await expect(details.getByRole('alert')).toBeVisible()
   await expect(button(details, 'Cancel mission')).toBeDisabled()
   await expect(confirm).toBeDisabled({ timeout: 1500 })
+  expect(commands).toHaveLength(0)
+})
+
+test('Builder rechecks published traffic rules, keeps the old step and blocks submission', async ({page}) => {
+  const {commands, published} = await open(page)
+  await button(page, 'History').click()
+  await button(page, 'Load more').click()
+  await button(page, 'M-9').click()
+  await button(page, 'Create from mission').click()
+  const send = button(page,'Queue mission')
+  await expect(send).toBeEnabled()
+  published.version++
+  published.waypoints[0].compassNode = {version:1,usage:'waypoint',missionDestination:'forbidden'}
+  await send.click()
+  await expect(page.locator('.step').first()).toContainText('p1 · Mission destination forbidden')
+  await expect(page.locator('.step').last()).toContainText('Station has no valid approach · p2')
+  await expect(send).toBeDisabled()
+  await expect(page.locator('.step').first()).toContainText('pick')
+  expect(commands).toHaveLength(0)
+})
+
+test('Changing the published map preserves mission steps and actions for review', async ({page}) => {
+  const {commands} = await open(page,{extraMap:true})
+  await button(page,'History').click()
+  await button(page,'Load more').click()
+  await button(page,'M-9').click()
+  await button(page,'Create from mission').click()
+  await page.locator('.builder .fields .n-select').filter({hasText:'Workshop'}).click()
+  await page.locator('.n-base-select-option:visible').filter({hasText:'Annex'}).click()
+  await expect(page.locator('.step')).toHaveCount(2)
+  await expect(page.locator('.step').first()).toContainText('Point no longer exists · p1')
+  await expect(page.locator('.step').first()).toContainText('pick')
+  await expect(button(page,'Queue mission')).toBeDisabled()
   expect(commands).toHaveLength(0)
 })

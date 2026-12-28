@@ -24,7 +24,7 @@ import NetworkCheck from '../components/editor/NetworkCheck.vue'
 import { useEditorCamera } from '../composables/useEditorCamera'
 import { sectionIds, changeDirection, splitRoad, mergeRoad, renameNode } from '../lib/editor/network'
 import { copyPoints, pastePoints, transformPoints, pointArray } from '../lib/editor/selection'
-import { sampledTurn, resizeTurn } from '../lib/editor/turn'
+import { sampledTurn, resizeTurn, reshapeTurn } from '../lib/editor/turn'
 import { issueCounts } from '../lib/editor/changes'
 import { inspectMap } from '../lib/editor/checks'
 import { computed, ref, watch, onMounted, onBeforeUnmount, reactive, nextTick } from 'vue'
@@ -58,7 +58,9 @@ import ZonePanel from '../components/editor/ZonePanel.vue'
 import EdgePanel from '../components/editor/EdgePanel.vue'
 import { zoneTypeMeta } from '../lib/vda5050'
 import { buildZoneSet, edgeLengthMeters, nodeLookup } from '../lib/vdaLayout'
-import { isPlainPoint, reserveEdgeId, crossing, connectRoadCrossings, cornerAt, distanceToFirstCrossing, nearestRoadPoint, roundCorner, straightRoadReach } from '../lib/roadEdit'
+import PointTraffic from '../components/editor/PointTraffic.vue'
+import { changeRules, connectionChanges, pointRules, unsupportedRule } from '../lib/nodeTraffic'
+import { isGeometryPoint, isPlainPoint, reserveEdgeId, crossing, connectRoadCrossings, cornerAt, distanceToFirstCrossing, nearestRoadPoint, roundCorner, straightRoadReach } from '../lib/roadEdit'
 import {
   centroid, corridorPolygonPx, pointsAttr,
   worldAngleToSvgDeg, radToDeg, degToRad, normalizeAngle,
@@ -123,7 +125,7 @@ const intermediate = computed(() => {
   }
   const ids = new Set()
   for (const w of map.value?.waypoints || []) {
-    if (links.get(w.id)?.size === 2 && isPlainPoint(w)) ids.add(w.id)
+    if (links.get(w.id)?.size === 2 && isGeometryPoint(w)) ids.add(w.id)
   }
   for (const s of map.value?.stations || []) for (const id of s.interactionNodeIds) ids.delete(id)
   return ids
@@ -132,6 +134,41 @@ const intermediate = computed(() => {
 const far = computed(() => zoomLevel.value < 3)
 const dense = computed(() => (map.value?.edges.length || 0) > 400 && zoomLevel.value < 1.5 && !showAllPoints.value)
 const selectedIds = computed(() => new Set(selectedNodes.value))
+const selectedPoints = computed(() => map.value?.waypoints.filter(w => selectedIds.value.has(w.id)) || [])
+const markers = computed(() => {
+  const result = new Map()
+  for (const w of map.value?.waypoints || []) {
+    const approach = approachIds.value.has(w.id)
+    if (!Object.hasOwn(w, 'compassNode') && !approach) continue
+    const rules = pointRules(w)
+    const error = unsupportedRule(w)
+    const noStop = rules.plannedStop === 'forbidden'
+    result.set(w.id, { usage: rules.usage, approach, noStop, error,
+      title: [w.id, error || rules.usage, noStop && 'No planned stop', approach && 'Station approach'].filter(Boolean).join(' · ') })
+  }
+  return result
+})
+// Keep adjacent samples individually selectable even at the overview scale.
+function sampleScale(id) {
+  const marker = markers.value.get(id)
+  if (marker?.usage !== 'transit' || marker.error || marker.approach || selectedIds.value.has(id)) return 1
+  const gap = sampleGaps.value.get(id) ?? Infinity
+  return Math.min(1, gap * zoomLevel.value / 7)
+}
+const sampleGaps = computed(() => {
+  const gaps = new Map()
+  const byId = new Map((map.value?.waypoints || []).map(p => [p.id,p]))
+  for (const {from,to} of map.value?.edges || []) {
+    const a = byId.get(from), b = byId.get(to)
+    if (!a || !b) continue
+    const gap = Math.hypot(a.u-b.u,a.v-b.v)
+    if (gap <= 0) continue
+    for (const id of [from,to]) {
+      if (markers.value.get(id)?.usage === 'transit') gaps.set(id,Math.min(gaps.get(id) ?? Infinity,gap))
+    }
+  }
+  return gaps
+})
 const simplePoint = n => !showAllPoints.value && far.value &&
   intermediate.value.has(n.pointId) && !selectedIds.value.has(n.pointId)
 
@@ -478,6 +515,7 @@ function shouldAutoConnect() {
 function createNodeAt(u, v) {
   const id = newNodeId()
   const wp = { id, u, v, name: id, description: '', mapId: '' }
+  if (tool.value === 'node') wp.compassNode = { version: 1, usage: 'waypoint' }
 
   // Собираем возможные edges для fast-create
   const addedEdges = []
@@ -491,10 +529,10 @@ function createNodeAt(u, v) {
   }
 
   // Store update
-  store.update(map.value.id, {
+  if (!updateNetwork({
     waypoints: [...map.value.waypoints, wp],
     edges: [...map.value.edges, ...addedEdges],
-  })
+  })) return
 
   // Incremental update reactive нод и edges — БЕЗ полного syncFromStore,
   // чтобы v-network-graph не терял свои внутренние references
@@ -567,7 +605,7 @@ function onNodeClick({ node, event }) {
       const added = newEdgesBetween(pendingEdgeStart.value, node)
       pendingEdgeStart.value = null
       if (!added.length) return msg.info('These nodes are already connected')
-      store.update(map.value.id, { edges: [...map.value.edges, ...added] })
+      if (!updateNetwork({ edges: [...map.value.edges, ...added] })) return
       for (const e of added) addEdgeToGraph(e)
       pushHistory()
     }
@@ -576,7 +614,7 @@ function onNodeClick({ node, event }) {
   if ((tool.value === 'node' || tool.value === 'batch-lines') && shouldAutoConnect() && selectedNodes.value.length === 1 && selectedNodes.value[0] !== node) {
     const added = newEdgesBetween(selectedNodes.value[0], node)
     if (!added.length) return
-    store.update(map.value.id, { edges: [...map.value.edges, ...added] })
+    if (!updateNetwork({ edges: [...map.value.edges, ...added] })) return
     for (const e of added) addEdgeToGraph(e)
     pushHistory()
   }
@@ -662,7 +700,8 @@ function deleteSelected() {
   const wps = map.value.waypoints.filter((w) => !nIds.has(w.id))
   const remaining = map.value.stations.filter(s => !nIds.has(s.id))
   const linked = remaining.filter(s => s.interactionNodeIds.some(id => nIds.has(id)))
-  if (linked.length && !confirm('Also remove approach links from ' + linked.map(s => s.id).join(', ') + '?')) return
+  const affected = linked.map(s => s.id + (s.interactionNodeIds.every(id => nIds.has(id)) ? ' (last approach)' : ''))
+  if (linked.length && !confirm('Also remove approach links from ' + affected.join(', ') + '?')) return
   const sts = remaining.map(s => linked.includes(s) ? { ...s, interactionNodeIds: s.interactionNodeIds.filter(id => !nIds.has(id)) } : s)
   const es = map.value.edges.filter((e) => !eIds.has(e.id) && !nIds.has(e.from) && !nIds.has(e.to))
   store.update(map.value.id, { waypoints: wps, edges: es, stations: sts })
@@ -701,7 +740,7 @@ const dynamicConfig = computed(() => ({
     ...graphConfigs.node,
     draggable: tool.value === 'select' && !pickingStation.value && !edit.mode && !station.mode,
     selectable: !pickingStation.value && ['node', 'batch-points', 'batch-lines', 'select', 'station'].includes(tool.value),
-    normal: { ...graphConfigs.node.normal, radius: n => simplePoint(n) ? 2.5 : 5 },
+    normal: { ...graphConfigs.node.normal, radius: n => simplePoint(n) ? 2.5 * sampleScale(n.pointId) : 5 },
     label: { ...graphConfigs.node.label, visible: n => showLabels.value && !simplePoint(n) &&
       (!orientedApproaches.value.has(n.pointId) || selectedIds.value.has(n.pointId) || !showNodeHints.value || showAllPoints.value) &&
       (n.__kind !== 'station' || stationNames.value.has(n.pointId) || selectedStation.value?.id===n.pointId) &&
@@ -710,6 +749,11 @@ const dynamicConfig = computed(() => ({
   },
   edge: {
     ...graphConfigs.edge,
+    marker: { target: { ...graphConfigs.edge.marker.target, type: e => {
+      if (!sampleGaps.value.has(e.source) || !sampleGaps.value.has(e.target)) return 'arrow'
+      const a = layouts.nodes[e.source], b = layouts.nodes[e.target]
+      return a && b && Math.hypot(a.x-b.x,a.y-b.y)*zoomLevel.value < 16 ? 'none' : 'arrow'
+    } } },
     summarize: false,
     gap: 6,
     selectable: tool.value === 'select' && !pickingStation.value,
@@ -810,14 +854,22 @@ function checkBeforeExport() {
   return true
 }
 function doExportGeoJson() {
+  msg.info('Nav2 geometry only. Use COMPASS JSON to keep traffic rules.')
   if (!checkBeforeExport()) return
   const g = exportNav2GeoJson(map.value)
   downloadJson(`${map.value.name.replace(/\s+/g, '_')}.geojson`, g)
   msg.success(`Exported ${g.features.length} features`)
 }
+function confirmLif(layouts) {
+  const affected = layouts.filter(m => m.waypoints?.some(w => Object.hasOwn(w, 'compassNode')) || m.stations?.some(stationSpec))
+  if (!affected.length) return true
+  if (confirm('LIF omits traffic rules, station geometry and the Waiting/Parking distinction. Continue with LIF? Cancel to back up COMPASS JSON instead.')) return true
+  for (const layout of affected) downloadMap(layout)
+  return false
+}
 function doExportLif() {
   if (!checkBeforeExport()) return
-  if (map.value.stations.some(stationSpec)) msg.warning('LIF omits station geometry. Use COMPASS JSON for a full backup.')
+  if (!confirmLif([map.value])) return
   const l = exportLif(map.value)
   downloadJson(`${map.value.name.replace(/\s+/g, '_')}.lif.json`, l)
   msg.success(`Exported LIF ${l.metaInformation.lifVersion}`)
@@ -833,7 +885,7 @@ async function doExportLifMulti() {
   // В списке карт нет графа — открываем все
   try { await Promise.all(store.maps.map(m => store.loadFull(m.id))) } catch (e) { return msg.error('Maps not loaded: ' + e.message) }
   const layouts = store.maps.map(m => store.get(m.id))
-  if (layouts.some(m=>m.stations?.some(stationSpec))) msg.warning('LIF omits station geometry. Use COMPASS JSON for a full backup.')
+  if (!confirmLif(layouts)) return
   const l = exportLifMulti(layouts)
   downloadJson(`fleet-manager-multi.lif.json`, l)
   msg.success(`Exported multi-layout LIF: ${l.layouts.length} layouts`)
@@ -951,9 +1003,20 @@ function doImportLif() {
       const parsed = parseLif(lif, map.value, layoutIdx)
       const total = parsed.waypoints.length + parsed.stations.length
       const existing = map.value.waypoints.length + (map.value.stations?.length || 0)
-      if (existing > 0 && !confirm(
+      const warning = 'LIF has no COMPASS traffic rules or Waiting/Parking distinction. Review all approaches and stop rules. Matching IDs retain their COMPASS settings.'
+      if (!confirm(warning + '\n' +
         `Replace this map's content (layout "${parsed.layoutName || layoutIdx}")?\n\nCurrent: ${existing} nodes/stations.\nInside the file: ${total} (+ ${parsed.edges.length} edges).`
       )) return
+      for (const [list, key] of [['waypoints','compassNode'], ['stations','compassStation']]) {
+        const previous = new Map(map.value[list].map(p => [p.id, p]))
+        for (const item of parsed[list]) {
+          const old = previous.get(item.id)
+          if (old && Object.hasOwn(old,key)) {
+            item[key] = old[key]
+            if (list === 'stations') item.kind = old.kind
+          }
+        }
+      }
       store.update(map.value.id, {
         waypoints: parsed.waypoints,
         edges: parsed.edges,
@@ -1158,8 +1221,7 @@ function updateWaypointActions(newActions) {
   const list = map.value.waypoints.map((w) =>
     w.id === selectedWaypoint.value.id ? { ...w, actions: newActions } : w
   )
-  store.update(map.value.id, { waypoints: list })
-  pushHistory()
+  applyEdit({ waypoints: list })
 }
 
 function updateWaypointField(field, val) {
@@ -1471,6 +1533,7 @@ function pathTarget(pos) {
 // дорогой и участком start → end. null — поворота нет (продолжение прямо или разворот).
 function roadTurn(d, end) {
   if (!autoRound.value || !turnRadiusPx.value || !d.dir || !d.straightLen) return null
+  if (d.start.nodeId && (!isPlainPoint(map.value.waypoints.find(w => w.id === d.start.nodeId)) || approachIds.value.has(d.start.nodeId))) return null
   const u = unitVector(d.start, end)
   if (!u || u.x * d.dir.x + u.y * d.dir.y > Math.cos(degToRad(1))) return null
   const back = d.straightLen
@@ -1606,10 +1669,13 @@ function commitPath({ points, end, turn }, start) {
   const ids = reserveNodeIds(pts.filter((p) => !p.nodeId).length)
   let nextId = 0
   const newWps = []
-  const chain = pts.map((p) => {
+  const curve = tool.value === 'arc' || tool.value === 'smooth'
+  const chain = pts.map((p, index) => {
     if (p.nodeId) return p.nodeId
     const id = ids[nextId++]
-    newWps.push({ id, u: p.x, v: p.y, name: id, description: '', mapId: '' })
+    const point = { id, u: p.x, v: p.y, name: id, description: '', mapId: '' }
+    if (curve && index > 0 && index < pts.length - 1) point.compassNode = { version: 1, usage: 'transit' }
+    newWps.push(point)
     return id
   })
   const current = map.value
@@ -1652,7 +1718,7 @@ function commitPath({ points, end, turn }, start) {
       if (rounded.radiusM < turnRadius.value - 1e-6) msg.warning(`Turn radius reduced to ${rounded.radiusM.toFixed(2)} m`)
     }
   }
-  store.update(current.id, { waypoints: updated.waypoints, edges: updated.edges })
+  if (!updateNetwork({ waypoints: updated.waypoints, edges: updated.edges })) return null
   syncFromStore()
   clearSelection()
   return last
@@ -1727,7 +1793,9 @@ const filletRadius = ref(2)   // [m]
 
 const selectedTurn = computed(() => selectedWaypoint.value && tool.value === 'select'
   ? sampledTurn(map.value, selectedWaypoint.value.id) : null)
+const turnCount = ref(0)
 watch(selectedTurn, turn => {
+  turnCount.value = turn?.ids.length || 0
   if (turn) filletRadius.value = Number((turn.radius * map.value.meta.resolution).toFixed(4))
 })
 const adjustedTurn = computed(() => selectedTurn.value
@@ -1743,17 +1811,24 @@ const cornerInfo = computed(() => {
   return c ? { legs: c.legs, maxR: c.maxRPx * map.value.meta.resolution, deg: Math.round(radToDeg(Math.PI - c.theta)) } : null
 })
 
+const cornerChanges = computed(() => {
+  if (!cornerInfo.value || selectedTurn.value || !filletRadius.value) return ''
+  const id = selectedWaypoint.value.id
+  const result = roundCorner(map.value, id, filletRadius.value / map.value.meta.resolution, roadStepPx.value,
+    count => Array.from({length:count}, (_,i) => 'preview-' + i), arcPoints.value || 0)
+  return result.error ? '' : 'Move ' + id + ' to Transit' + (result.removed ? ' · Remove ' + result.removedIds.join(', ') : '')
+})
 function roundSelectedCorner() {
   const w = selectedWaypoint.value
   if (!w) return
   const res = map.value.meta.resolution
   if (selectedTurn.value) {
     if (!adjustedTurn.value) return msg.error('Choose a smaller radius to keep both straight approaches.')
-    const moved = new Map(adjustedTurn.value.map(p => [p.id, p]))
-    applyEdit({ waypoints: map.value.waypoints.map(n => {
-      const p = moved.get(n.id)
-      return p ? { ...n, u: p.x, v: p.y } : n
-    }) })
+    tryEdit(() => {
+      const {removed, ...patch} = reshapeTurn(map.value, selectedTurn.value, adjustedTurn.value, turnCount.value, reserveNodeIds)
+      if (removed.length && !confirm('Remove these Transit points? ' + removed.join(', '))) return
+      applyEdit(patch)
+    })
     return
   }
   const r = roundCorner(map.value, w.id, (filletRadius.value || 0) / res, roadStepPx.value, reserveNodeIds, arcPoints.value || 0)
@@ -1980,16 +2055,38 @@ watch(tool, (next, prev) => {
 watch([selectedNodes, selectedEdges, selectedZoneId], () => {
   if (selectedNodes.value.length || selectedEdges.value.length || selectedZoneId.value) inspectorHidden.value = false
 })
+function updateNetwork(patch) {
+  try {
+    const after = { ...map.value, ...patch }
+    const ids = patch.edges || patch.stations || patch.waypoints ? connectionChanges(map.value, after) : []
+    if (ids.length) {
+      const { waypoints, reset } = changeRules(after, ids, 'usage', 'waypoint')
+      const details = reset.length ? '\nReset settings: ' + reset.join(', ') : ''
+      if (!confirm('Convert Transit to Waypoint: ' + ids.join(', ') + '?' + details +
+        '\nReview the location and stop rules. Cancel to create a separate work point.')) return false
+      patch = { ...patch, waypoints }
+    }
+    store.update(map.value.id, patch)
+    return true
+  } catch (e) { msg.warning(e.message); return false }
+}
 function applyEdit(patch) {
-  store.update(map.value.id, patch)
+  if (!updateNetwork(patch)) return false
   syncFromStore()
   pushHistory()
+  return true
 }
 function tryEdit(callback) {
   try { callback() } catch (e) { msg.warning(e.message) }
 }
 function transform(operation) {
   tryEdit(() => applyEdit(transformPoints(map.value, selectedNodes.value, operation, rotation.value)))
+}
+function removeApproach(id) {
+  const station = selectedStation.value
+  const rest = station.interactionNodeIds.filter(p => p !== id)
+  if (!rest.length && !confirm('Remove the last approach to ' + station.id + '?')) return
+  updateStationField('interactionNodeIds', rest)
 }
 function pickApproach(id) {
   const station = map.value.stations.find(s => s.id === pickingStation.value)
@@ -1998,7 +2095,7 @@ function pickApproach(id) {
     return
   }
   const interactionNodeIds = [...new Set([...station.interactionNodeIds, id])]
-  applyEdit({ stations: map.value.stations.map(s => s === station ? { ...s, interactionNodeIds } : s) })
+  if (!applyEdit({ stations: map.value.stations.map(s => s === station ? { ...s, interactionNodeIds } : s) })) return
   pickingStation.value = null
   nextTick(() => { selectedNodes.value = [station.id]; selectedEdges.value = [] })
 }
@@ -2512,7 +2609,16 @@ const hint = computed(() => {
           <template #override-node="{ nodeId, config }">
             <StationSymbol v-if="nodes[nodeId]?.__kind === 'station'" :meta="nodes[nodeId].meta"
               :selected="selectedIds.has(nodeId)" :transform="'scale('+(1/zoomLevel)+')'"/>
-            <!-- Waypoint (дефолтный кружок из config) -->
+            <g v-else-if="markers.has(nodeId)"
+               :transform="'scale('+(sampleScale(nodeId)/zoomLevel)+')'" :data-usage="markers.get(nodeId).usage"
+               :stroke="selectedIds.has(nodeId) ? '#f19431' : '#38779e'" fill="var(--ui-surface)" stroke-width="1.7">
+              <title>{{ markers.get(nodeId).title }}</title>
+              <circle v-if="markers.get(nodeId).approach" r="8" fill="none" stroke="#33998b"/>
+              <rect v-if="markers.get(nodeId).usage==='waypoint'" x="-4.5" y="-4.5" width="9" height="9" rx="1"/>
+              <circle v-else :r="simplePoint(nodes[nodeId]) ? 2 : markers.get(nodeId).usage==='transit' ? 3 : 5"/>
+              <path v-if="markers.get(nodeId).error" stroke="#d35048" d="M-5 -5L5 5M-5 5L5 -5"/>
+              <path v-else-if="markers.get(nodeId).noStop && markers.get(nodeId).usage!=='transit'" stroke="#d97737" d="M-6 6L6 -6"/>
+            </g>
             <circle
               v-else
               cx="0" cy="0" :transform="approachIds.has(nodeId) ? 'scale('+(1/zoomLevel)+')' : null"
@@ -2719,6 +2825,7 @@ const hint = computed(() => {
             </div>
             <div v-if="selectedNodes.length > 1" class="studio-form">
               <h3>{{ selectedNodes.length }} points</h3>
+              <PointTraffic :map="map" :points="selectedPoints" @apply="applyEdit"/>
               <div class="studio-pair">
                 <button @click="transform('alignY')">Align row</button>
                 <button @click="transform('alignX')">Align column</button>
@@ -2762,6 +2869,7 @@ const hint = computed(() => {
           />
           <div v-else-if="selectedWaypoint">
             <h3 class="mb-3 text-base font-semibold">Edit Node</h3>
+            <PointTraffic :map="map" :points="selectedPoints" @apply="applyEdit"/>
             <div class="flex flex-col gap-3">
               <label class="flex flex-col gap-1 text-xs text-slate-500 dark:text-slate-400">
                 Node Id
@@ -2867,10 +2975,17 @@ const hint = computed(() => {
                 </div>
               </div>
               </details>
+              <p v-if="connectedNodes.length===2 && !cornerInfo && !isPlainPoint(selectedWaypoint)" class="text-xs">
+                Protected point. Create the turn separately from the work point.
+              </p>
               <div v-if="cornerInfo" class="rounded border border-slate-200 dark:border-slate-700 p-2">
                 <div class="mb-1 text-xs text-slate-600 dark:text-slate-300" title="Replace the corner with an arc of nodes the robot drives along">
                   {{ selectedTurn ? 'Adjust turn radius' : 'Round corner' }}
                 </div>
+                <p v-if="cornerChanges" class="text-xs break-words">{{ cornerChanges }}</p>
+                <label v-if="selectedTurn" class="flex items-center justify-between text-xs">Arc points
+                  <input aria-label="Arc points" class="w-20" type="number" min="3" max="2000" v-model.number="turnCount">
+                </label>
                 <input aria-label="Corner radius" type="range" min="0.01" :max="cornerInfo.maxR" step="0.01" v-model.number="filletRadius">
                 <div class="flex items-center gap-2">
                   <NInputNumber
@@ -2920,7 +3035,7 @@ const hint = computed(() => {
                 <p v-else-if="!selectedStation.interactionNodeIds.length">Link a road point or add one in Station setup.</p>
                 <div v-for="id in selectedStation.interactionNodeIds" :key="id" class="station-access">
                   <button :disabled="!nodes[id]" @click="selectNode(id)">{{ id }}</button>
-                  <button :title="'Remove ' + id" @click="updateStationField('interactionNodeIds', selectedStation.interactionNodeIds.filter(p => p !== id))">×</button>
+                  <button :title="'Remove ' + id" @click="removeApproach(id)">×</button>
                 </div>
                 <button @click="showRoute(null,selectedStation.id)">Check route to station</button>
                 <button :aria-pressed="!!pickingStation" @click="pickingStation = pickingStation ? null : selectedStation.id">

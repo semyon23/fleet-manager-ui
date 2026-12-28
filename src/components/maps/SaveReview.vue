@@ -14,6 +14,7 @@ const errors = computed(() => props.issues.filter(i => i.error).length)
     @update:show="v => !v && $emit('cancel')">
     <div class="grid gap-3 text-sm">
       <div class="break-words">{{ map.name }} · v{{ map.version }} → v{{ map.version + 1 }}</div>
+      <p v-if="map.waypoints.some(p => p.compassNode)" class="text-amber-600">Traffic rules not verified by Control</p>
       <table>
         <thead><tr><th>Network</th><th>Added</th><th>Changed</th><th>Removed</th></tr></thead>
         <tbody>
@@ -36,7 +37,7 @@ const errors = computed(() => props.issues.filter(i => i.error).length)
       </div>
       <div class="flex justify-end gap-2">
         <NButton @click="$emit('cancel')">Cancel</NButton>
-        <NButton type="primary" @click="$emit('confirm')">Confirm save</NButton>
+        <NButton type="primary" :disabled="errors > 0" @click="$emit('confirm')">Confirm save</NButton>
       </div>
     </div>
   </NModal>

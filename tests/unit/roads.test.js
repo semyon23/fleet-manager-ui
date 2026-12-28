@@ -120,7 +120,7 @@ function lRoad({ doubleWay = false } = {}) {
   for (let i = 10; i >= 1; i--) up.push({ id: 'a' + i, u: 200, v: 200 + i * 20 })
   const right = []
   for (let i = 1; i <= 10; i++) right.push({ id: 'b' + i, u: 200 + i * 20, v: 200 })
-  const chain = [...up, { id: 'c', u: 200, v: 200, actions: [{ actionType: 'beep' }] }, ...right]
+  const chain = [...up, { id: 'c', u: 200, v: 200 }, ...right]
   waypoints.push(...chain)
   const edges = []
   for (let i = 1; i < chain.length; i++) {
@@ -176,10 +176,10 @@ describe('roads: round corner on a road with dense nodes', () => {
     for (const id of ['a1', 'a2', 'b1', 'b2']) expect(at(res, id)).toBeUndefined()
     expect(at(res, 'a3')).toBeDefined()
     expect(at(res, 'b3')).toBeDefined()
-    // Узел угла на середине дуги, actions на месте
+    // Узел угла на середине дуги с исходным ID
     const c = at(res, 'c')
     expect(Math.hypot(c.u - 260, c.v - 260)).toBeCloseTo(60)
-    expect(c.actions).toHaveLength(1)
+    expect(c.compassNode).toEqual({ version: 1, usage: 'transit' })
     // Все точки дуги на окружности радиуса 60 с центром (260, 260)
     const path = walk(res, 'a10', 'b10')
     expect(path).not.toBeNull()
@@ -216,6 +216,13 @@ describe('roads: round corner on a road with dense nodes', () => {
     const r = roundCorner(lRoad(), 'c', 260, 20, idGen())
     expect(r.error).toBe('too-big')
     expect(r.maxRPx).toBeCloseTo(200)
+  })
+
+  it.each([{ actions: [{ actionType: 'beep' }] }, { theta: 0 }, { allowedDeviationTheta: 0 },
+    { compassNode: { version: 1, usage: 'waypoint' } }, { custom: 1 }])('protects the apex with %j', properties => {
+    const map = lRoad()
+    Object.assign(at(map, 'c'), properties)
+    expect(roundCorner(map, 'c', 60, 20, idGen())).toEqual({ error: 'not-corner' })
   })
 
   it('leg stops at a node with actions', () => {

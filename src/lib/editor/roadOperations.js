@@ -84,12 +84,16 @@ function offsetRoad(map, { path, lanes, network }, options, reserve) {
   const offset = options.distance * options.side / map.meta.resolution
   const shifted = offsetPath(path,offset,network.roads)
   const ids = reserve(path.length), renamed = new Map(), waypoints = [...map.waypoints]
+  const rules = new Map(map.waypoints.map(w => [w.id, w.compassNode]))
   for (const [i,p] of shifted.entries()) {
     const matches = network.points.filter(q => distance(q,p)<EPS)
     if (matches.length>1) throw Error('Ambiguous connection at the offset.')
     const id = matches[0]?.id ?? ids[i]
     renamed.set(path[i].id,id)
-    if (!matches.length) waypoints.push({id,name:id,u:p.x,v:p.y})
+    if (!matches.length) {
+      const rule = rules.get(path[i].id)
+      waypoints.push({id,name:id,u:p.x,v:p.y, ...(rule && {compassNode:{...rule}})})
+    }
   }
   // An offset is a new road. Do not duplicate equipment commands onto the new lane.
   const used = new Set(map.edges.map(e=>e.id))

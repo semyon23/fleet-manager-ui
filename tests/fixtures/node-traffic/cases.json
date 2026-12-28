@@ -1,0 +1,144 @@
+{
+  "contract": "compassNode",
+  "version": 1,
+  "status": "proposal",
+  "cases": [
+    {
+      "file": "maps/01-legacy.compass.json",
+      "expected": {
+        "status": "ok",
+        "effectiveUsage": {
+          "M": "automatic"
+        },
+        "noImplicitMigration": true
+      }
+    },
+    {
+      "file": "maps/02-turn-07.compass.json",
+      "expected": {
+        "status": "ok",
+        "transitCount": 7,
+        "route": [
+          "C",
+          "D"
+        ],
+        "internalStopCandidates": [],
+        "invalidDestination": "arcMid",
+        "reverseRoute": true
+      }
+    },
+    {
+      "file": "maps/03-turn-20.compass.json",
+      "expected": {
+        "status": "ok",
+        "transitCount": 20,
+        "route": [
+          "C",
+          "D"
+        ],
+        "internalStopCandidates": [],
+        "invalidDestination": "arcMid",
+        "reverseRoute": true
+      }
+    },
+    {
+      "file": "maps/04-turn-49.compass.json",
+      "expected": {
+        "status": "ok",
+        "transitCount": 49,
+        "route": [
+          "C",
+          "D"
+        ],
+        "internalStopCandidates": [],
+        "invalidDestination": "arcMid",
+        "reverseRoute": true
+      }
+    },
+    {
+      "file": "maps/05-stations.compass.json",
+      "expected": {
+        "status": "ok",
+        "stationTypes": {
+          "wait": "waiting",
+          "park": "parking"
+        },
+        "approaches": {
+          "wait": [
+            "W1"
+          ],
+          "park": [
+            "P1",
+            "P2"
+          ],
+          "load": [
+            "P2"
+          ],
+          "direct": [
+            "direct"
+          ]
+        },
+        "lifLossWarning": true
+      }
+    },
+    {
+      "file": "maps/06-no-through.compass.json",
+      "expected": {
+        "status": "ok",
+        "routeFromAToB": [
+          "A",
+          "U",
+          "B"
+        ],
+        "routeFromAToX": [
+          "A",
+          "X"
+        ],
+        "routeFromXToB": [
+          "X",
+          "B"
+        ],
+        "invalidDestination": "U",
+        "preserve": "X.compassNode.extensionExample"
+      }
+    },
+    {
+      "file": "maps/07-invalid.compass.json",
+      "expected": {
+        "status": "invalid",
+        "invalidFieldsAt": [
+          "T",
+          "W"
+        ],
+        "otherConflictsAtT": [
+          "stationApproach",
+          "branch",
+          "action"
+        ],
+        "keepOriginal": true
+      }
+    },
+    {
+      "file": "maps/08-unknown.compass.json",
+      "expected": {
+        "status": "unsupported",
+        "readOnlyTrafficAt": [
+          "T"
+        ],
+        "keepOriginal": true,
+        "noConfirmedTrafficRoute": true
+      }
+    },
+    {
+      "file": "maps/09-spur.compass.json",
+      "expected": {
+        "status": "ok",
+        "singleAccess": {
+          "n067": "n053"
+        },
+        "parkingStations": [],
+        "plannerCase": "Protect n053 while exit from n067 is required."
+      }
+    }
+  ]
+}

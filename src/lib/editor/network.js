@@ -1,4 +1,5 @@
 // Roads are a view over the existing directed edges. Never persist an editor-only road ID.
+import { sampledTurn } from './turn'
 import { reserveEdgeId, isPlainPoint } from '../roadEdit'
 
 const nodePairs = (edges, id) => edges.filter(e => e.from === id || e.to === id)
@@ -81,6 +82,19 @@ export function changeDirection(edges, ids, mode) {
 export function splitRoad(map, edge, point) {
   if ([...map.waypoints, ...map.stations].some(n => Math.hypot(n.u - point.u, n.v - point.v) < 1e-6)) {
     throw Error('A point already exists at the midpoint.')
+  }
+  const transit = new Set(map.waypoints.filter(w => w.compassNode?.usage === 'transit').map(w => w.id))
+  if (transit.has(edge.from) && transit.has(edge.to)) {
+    point = { ...point, compassNode:{ version:1, usage:'transit' } }
+    // A chord midpoint would make the original circle impossible to recognize.
+    const turn = sampledTurn(map, edge.from) || sampledTurn(map, edge.to)
+    if (turn && [edge.from, edge.to].every(id => turn.ids.includes(id))) {
+      const a = turn.pos.get(edge.from), b = turn.pos.get(edge.to)
+      const dx = (a.x+b.x)/2-turn.center.x, dy = (a.y+b.y)/2-turn.center.y
+      const scale = turn.radius / Math.hypot(dx,dy)
+      point.u = turn.center.x + dx*scale
+      point.v = turn.center.y + dy*scale
+    }
   }
   const used = new Set(map.edges.map(e => e.id))
   const edges = map.edges.flatMap(e => {

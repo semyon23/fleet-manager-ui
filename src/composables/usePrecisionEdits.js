@@ -54,7 +54,7 @@ export function usePrecisionEdits({ map, tool, selectedNodes, selectedEdges, cho
     const patch = preview.value?.patch
     if (!patch) return
     cancel()
-    applyEdit(patch)
+    if (applyEdit(patch) === false) return
     clearSelection()
   }
   watch([tool, () => map.value?.id, () => map.value?.edges, () => map.value?.waypoints,

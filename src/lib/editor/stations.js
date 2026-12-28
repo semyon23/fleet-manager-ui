@@ -138,6 +138,7 @@ function addApproaches(map,changed,o,reserve) {
     const id = onRoad ? target : ids[i]
     if (onRoad && map.waypoints.some(w=>w.id===id)) throw Error('Select the existing point with Pick on map.')
     const point = onRoad ? waypoints.find(w=>w.id===id) : {id,name:id,u:p.x,v:p.y}
+    point.compassNode ??= {version:1,usage:'waypoint'}
     const theta = approachHeading(s,point,o.heading,o.fixed)
     if (theta!==undefined) point.theta=theta
     if (!onRoad) waypoints.push(point)

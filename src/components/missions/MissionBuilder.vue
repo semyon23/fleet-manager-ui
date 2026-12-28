@@ -7,6 +7,7 @@ import { createMission } from '../../api/missions'
 import { useMapsStore } from '../../stores/maps'
 import { useRobotsStore } from '../../stores/robots'
 import { PRIORITIES, missionDraft, toCreateRequest, stepErrors } from '../../lib/missions'
+import { routeNetwork } from '../../lib/editor/routeCheck'
 import StepActions from './StepActions.vue'
 
 const props = defineProps({ source: Object })
@@ -55,14 +56,28 @@ function changeMap(id) {
   if (id === form.mapId) return
   form.mapId = id
   form.requestedRobotId = null
-  form.steps = [{ nodeId: null, actions: [] }]
   editing.value = null
 }
 
+const network = shallowRef(null)
+const version = ref(null)
+function readPublished(map) {
+  version.value = map.version
+  const graph = routeNetwork(map)
+  network.value = graph
+  nodes.value = [...map.stations, ...map.waypoints].filter(n => !graph.destinationProblem(n.id)).map(n => ({
+    value: n.id, label: [n.id, n.name !== n.id && n.name, n.kind && 'Station'].filter(Boolean).join(' · '),
+  }))
+  mapError.value = graph.invalid?.message || (nodes.value.length ? '' : 'This map has no destinations.')
+}
+function problem(id) {
+  return id && network.value?.destinationProblem(id)
+}
 const reload = ref(0)
 watch([() => form.mapId, reload], async ([id], _, cleanup) => {
   let stopped = false
   cleanup(() => { stopped = true })
+  network.value = null
   nodes.value = []
   mapError.value = ''
   if (!id) { loading.value = false; return }
@@ -71,10 +86,7 @@ watch([() => form.mapId, reload], async ([id], _, cleanup) => {
     // Use the published graph, never a local map editor draft.
     const map = await getMap(id)
     if (stopped) return
-    nodes.value = [...map.stations, ...map.waypoints].map(n => ({
-      value: n.id, label: [n.id, n.name !== n.id && n.name, n.kind && 'Station'].filter(Boolean).join(' · '),
-    }))
-    if (!nodes.value.length) mapError.value = 'This map has no destinations.'
+    readPublished(map)
   } catch (e) {
     if (!stopped) mapError.value = e.message || 'Could not load destinations.'
   } finally {
@@ -117,18 +129,33 @@ async function submit() {
   if (sending.value) return
   fields.value = retry.value ? {} : validate()
   if (Object.keys(fields.value).length) return showErrors()
+  const snapshot = JSON.stringify(payload.value)
   const body = retry.value || JSON.parse(JSON.stringify({ ...payload.value, id: newId() }))
   sending.value = true
   error.value = ''
-  remember(body)
+  let submitted = false
   try {
+    const current = await getMap(body.mapId)
+    if (form.mapId !== body.mapId) return
+    const previous = version.value
+    readPublished(current)
+    const issue = mapError.value || body.steps.map(s => problem(s.nodeId)).find(Boolean)
+    if (issue) { error.value = issue; return }
+    if (previous !== current.version || (!retry.value && JSON.stringify(payload.value) !== snapshot)) {
+      error.value = 'Map or steps changed. Review the destinations before sending.'
+      return
+    }
+    remember(body)
+    submitted = true
     const result = await createMission(body)
     if (result.id !== body.id) throw new Error('FMS returned a different mission ID. Check the queue before retrying.')
     remember(null)
     msg.success('Mission ' + result.id + ' · ' + result.state)
     emit('created', result)
   } catch (e) {
-    if (e.status === 400 || e.status === 409) {
+    if (!submitted) {
+      error.value = e.message || 'Could not verify the published map.'
+    } else if (e.status === 400 || e.status === 409) {
       remember(null)
       fields.value = e.details || {}
       if (Object.keys(fields.value).length) showErrors()
@@ -193,6 +220,7 @@ function showErrors() {
             <NButton size="tiny" title="Move down" :disabled="i === form.steps.length-1" @click="move(i,1)">↓</NButton>
             <NButton size="tiny" title="Remove step" :disabled="form.steps.length === 1" @click="form.steps.splice(i,1)">×</NButton>
           </div>
+          <p v-if="problem(s.nodeId)" role="alert">{{ problem(s.nodeId) }}. Choose another destination.</p>
           <p v-for="line in stepErrors(fields,i)" :key="line" role="alert">{{ line }}</p>
           <div v-if="editing === s" class="expanded">
             <StepActions v-model="s.actions" :path="'steps['+i+']'" :errors="fields" />
@@ -210,12 +238,13 @@ function showErrors() {
     </div>
     <template #footer>
       <div class="footer">
+        <small>Traffic rules not verified by Control</small>
         <NPopconfirm v-if="retry" positive-text="Discard" negative-text="Keep" @positive-click="remember(null); error = ''">
           <template #trigger><NButton size="small" :disabled="sending">Discard request</NButton></template>
           This does not cancel a mission already created by FMS. Discard the saved request?
         </NPopconfirm>
         <NButton size="small" style="margin-left:auto" :disabled="sending" @click="emit('close')">Close</NButton>
-        <NButton size="small" type="primary" :loading="sending" :disabled="!retry && (loading || !nodes.length)" @click="submit">
+        <NButton size="small" type="primary" :loading="sending" :disabled="loading || (!retry && (mapError || !nodes.length || form.steps.some(s => problem(s.nodeId))))" @click="submit">
           {{ retry ? 'Retry request' : 'Queue mission' }}
         </NButton>
       </div>

@@ -1,3 +1,5 @@
+import { destinationError, pointRules, trafficIssues } from '../nodeTraffic'
+
 // Static network only. No reservations, robot-specific constraints or mission commands.
 export function routeNetwork(map) {
   const stations = new Set(map.stations.map(s => s.id))
@@ -15,13 +17,28 @@ export function routeNetwork(map) {
     links.get(a.id).push({ road, next: b.id, forward: true })
     links.get(b.id).push({ road, next: a.id, forward: false })
   }
-  function approaches(id) {
+  // Bad links block publication, but an independent, usable approach may still exist.
+  const invalid = trafficIssues(map).find(i => i.error && !i.link)
+  const noThrough = new Set(map.waypoints.filter(w => pointRules(w).throughTraffic === 'forbidden').map(w => w.id))
+  function approaches(id, origin = false) {
     const node = nodes.get(id)
     if (!node) return []
-    if (!stations.has(id) || links.get(id).length) return [id]
-    return (node.interactionNodeIds || []).filter(key => key !== id && nodes.has(key))
+    if (!stations.has(id)) return origin || !destinationError(node) ? [id] : []
+    if (links.get(id).length) return [id]
+    return (node.interactionNodeIds || []).filter(key =>
+      nodes.has(key) && !stations.has(key) && !destinationError(nodes.get(key)))
   }
-  return { nodes, links, roads, approaches }
+  function destinationProblem(id) {
+    if (!nodes.has(id)) return 'Point no longer exists · ' + id
+    if (approaches(id).length) return ''
+    if (stations.has(id)) {
+      const reasons = (nodes.get(id).interactionNodeIds || []).map(key =>
+        key + ' · ' + (nodes.has(key) ? destinationError(nodes.get(key)) : 'Missing point'))
+      return ['Station has no valid approach · ' + id, ...reasons].join(' / ')
+    }
+    return id + ' · ' + destinationError(nodes.get(id))
+  }
+  return { nodes, links, roads, approaches, noThrough, invalid, destinationProblem }
 }
 
 // Dijkstra with a min-heap. Retain all possible approaches at each via station:
@@ -60,6 +77,7 @@ function search(graph, starts, targets, shortest) {
     const current = pop()
     if (best.get(current.id) !== current) continue
     if (pending.delete(current.id)) found.push(current)
+    if (current.road && graph.noThrough.has(current.id)) continue
     for (const { road, forward, next } of graph.links.get(current.id)) {
       if (!forward || !(road.speed > 0)) continue
       push({ id: next, score: current.score + (shortest ? road.length : road.weight), prev: current, road })
@@ -71,7 +89,8 @@ function search(graph, starts, targets, shortest) {
 function diagnosis(graph, starts, targets, best) {
   const reached = new Set(best.keys())
   const boundary = graph.roads.filter(r => reached.has(r.a.id) !== reached.has(r.b.id))
-  const accessible = graph.roads.filter(r => r.speed > 0 && reached.has(r.a.id))
+  const stopped = new Set([...reached].filter(id => graph.noThrough.has(id) && best.get(id).road))
+  const accessible = graph.roads.filter(r => r.speed > 0 && reached.has(r.a.id) && !stopped.has(r.a.id))
   function connects(allow) {
     const seen = new Set(starts.map(s => s.id))
     for (const id of seen) {
@@ -83,7 +102,15 @@ function diagnosis(graph, starts, targets, best) {
   let blocked = []
   if (targets.every(id => !graph.links.get(id).length)) reason = 'Destination is isolated'
   else if (starts.every(s => !graph.links.get(s.id).length)) reason = 'Start is isolated'
-  else if (connects(l => !l.forward && l.road.speed > 0)) reason = 'Only the reverse direction is available'
+  else if (stopped.size && connects(l => l.forward && l.road.speed > 0)) {
+    const upstream = new Set(targets)
+    for (const id of upstream) {
+      for (const l of graph.links.get(id)) if (!l.forward && l.road.speed > 0) upstream.add(l.next)
+    }
+    const gates = [...stopped].filter(id => upstream.has(id))
+    reason = 'Through traffic forbidden · ' + gates.join(', ')
+    blocked = boundary.filter(r => stopped.has(r.a.id) && upstream.has(r.b.id))
+  } else if (connects(l => !l.forward && l.road.speed > 0)) reason = 'Only the reverse direction is available'
   else if (connects(l => l.forward)) {
     reason = 'Road closed · speed limit is zero'
     blocked = boundary.filter(r => reached.has(r.a.id) && r.speed <= 0)
@@ -94,11 +121,15 @@ function diagnosis(graph, starts, targets, best) {
 
 export function checkRoute(graph, ids, mode = 'fastest') {
   if (ids.length < 2 || ids.some(id => !id)) return null
+  if (graph.invalid) return { ok:false, reason:graph.invalid.message, leg:1 }
   let starts = []
   for (const [i, id] of ids.entries()) {
-    const targets = graph.approaches(id)
-    if (!targets.length) return { ok: false, reason: graph.nodes.has(id)
-      ? 'Station has no valid approach · ' + id : 'Point no longer exists · ' + id, leg: Math.max(1, i) }
+    let targets = graph.approaches(id, i === 0)
+    if (!targets.length) return { ok:false, reason:graph.destinationProblem(id), leg:Math.max(1,i) }
+    if (i && i < ids.length - 1) {
+      targets = targets.filter(key => !graph.noThrough.has(key))
+      if (!targets.length) return { ok:false, reason:'Through traffic forbidden · ' + id, leg:i }
+    }
     if (!i) starts = targets.map(id => ({ id, score: 0 }))
     else {
       const { found, best } = search(graph, starts, targets, mode === 'shortest')

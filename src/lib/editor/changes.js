@@ -29,3 +29,15 @@ export function issueCounts(errors, total) {
   const warnings = total - errors
   return `${errors} error${errors === 1 ? '' : 's'} · ${warnings} warning${warnings === 1 ? '' : 's'}`
 }
+
+// A successful HTTP status alone does not confirm that an older server kept the rules.
+export function checkReturnedRules(source, result) {
+  for (const [list, key] of [['waypoints','compassNode'], ['stations','compassStation']]) {
+    const expected = source[list]?.filter(p => Object.hasOwn(p,key))
+    if (!expected?.length) continue
+    const saved = new Map(result[list].map(p => [p.id,p[key]]))
+    const changed = expected.find(p => !same(p[key],saved.get(p.id)))
+    if (changed) throw Error('Control returned different ' + key + ' settings for ' + changed.id +
+      ' on ' + result.id + ' v' + result.version + '. Export the original JSON and review the server copy.')
+  }
+}

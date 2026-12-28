@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 const original = {
   id: 'floor', name: 'Warehouse', width: 500, height: 400, version: 7,
   meta: { resolution: .05, origin: [-1, -3, 0], extra: 'preserve' },
-  waypoints: [{ id: 'a', u: 120, v: 150 }, { id: 'b', u: 260, v: 150 }],
+  waypoints: [{ id: 'a', u: 120, v: 150, compassNode:{version:1,usage:'waypoint',throughTraffic:'forbidden',vendor:{key:42}} }, { id: 'b', u: 260, v: 150 }],
   edges: [{ id: 'east', from: 'a', to: 'b', maxSpeed: .6, cost: 7, corridor: { leftWidth: .4, rightWidth: .2, vendor: 'a' } }],
   stations: [{ id: 'dock', kind: 'charge', u: 300, v: 180, interactionNodeIds: ['b'] }],
   zones: [{ id: 'z7', type: 'BLOCKED', vertices: [{ u: 50, v: 20 }, { u: 70, v: 20 }, { u: 70, v: 40 }] }],
@@ -116,6 +116,7 @@ test('review does not save until confirmed, server conflict survives reload and 
   await button(page, 'Create & open').click()
   await expect(page).toHaveURL(/maps\/floor-copy$/)
   expect(state.maps[1].waypoints).toHaveLength(3)
+  expect(state.maps[1].waypoints[0]).toEqual(original.waypoints[0])
   expect(state.maps[0]).toEqual({ ...original, version: 8 })
   expect(state.patches).toHaveLength(1)
   await page.getByLabel('Map', { exact: true }).selectOption('floor')

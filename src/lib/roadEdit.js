@@ -6,6 +6,7 @@
  * поэтому скругление идёт вдоль прямых участков по обе стороны от угла: вершины,
  * попавшие внутрь поворота, убираются, дуга стыкуется с дорогой по касательной.
  */
+import { isPureTransit } from './nodeTraffic'
 import { unitVector, filletCorner, sampleArc } from './geometry'
 
 const EPS_PX = 0.5 // допуск прямолинейности участка
@@ -101,6 +102,7 @@ export function connectRoadCrossings(map, newEdges, newIds, protectedIds = new S
   }
   const drawn = [...segments.values()].filter(s => s.drawn)
   const existing = [...segments.values()].filter(s => !s.drawn)
+  const transit = new Set(map.waypoints.filter(w => w.compassNode?.usage === 'transit').map(w => w.id))
   const junctions = []
   const replacements = new Map()
   const endId = (seg, t) => t <= JOIN_EPS ? seg.from : t >= 1 - JOIN_EPS ? seg.to : null
@@ -116,6 +118,7 @@ export function connectRoadCrossings(map, newEdges, newIds, protectedIds = new S
         junctions.push(junction)
       }
       if (junction.oldId && oldId && junction.oldId !== oldId) return { error: 'ambiguous-crossing' }
+      junction.onCurve ||= [road, old].some(s => transit.has(s.from) && transit.has(s.to))
       junction.oldId ||= oldId
       if (roadId) junction.roadIds.add(roadId)
       if (!roadId) road.cuts.push({ t: p.t, junction })
@@ -132,6 +135,10 @@ export function connectRoadCrossings(map, newEdges, newIds, protectedIds = new S
     if (!j.id) {
       j.id = ids[nextId++]
       waypoints.push({ id: j.id, u: j.x, v: j.y, name: j.id, description: '', mapId: '' })
+    }
+    if (j.onCurve && !protectedIds.has(j.id)) {
+      const i = waypoints.findIndex(w => w.id === j.id)
+      if (i >= 0 && isPlainPoint(waypoints[i])) waypoints[i] = { ...waypoints[i], compassNode: {version:1, usage:'transit'} }
     }
     for (const id of j.roadIds) {
       if (id === j.id) continue
@@ -184,6 +191,13 @@ function edgeProfile(edge) {
 export function isPlainPoint(w) {
   if (!w || w.actions?.length || w.description || (w.name && w.name !== w.id)) return false
   return Object.keys(w).every(k => ['id', 'name', 'u', 'v', 'description', 'mapId', 'actions'].includes(k))
+}
+
+// Only unannotated geometry or a pure Transit point can move with the arc.
+export function isGeometryPoint(w) {
+  if (!w || !Object.hasOwn(w, 'compassNode')) return isPlainPoint(w)
+  const { compassNode, ...point } = w
+  return isPureTransit(compassNode) && isPlainPoint(point)
 }
 
 function walkLeg(p, n, pos, nb, byId, byPair) {
@@ -257,7 +271,7 @@ export function cornerAt(map, nodeId) {
   const topology = roadTopology(map)
   const [, nb, byId] = topology
   const links = nb.get(nodeId)
-  if (!byId.has(nodeId) || links?.size !== 2) return null
+  if (!isPlainPoint(byId.get(nodeId)) || links?.size !== 2) return null
   const legs = [...links].map(n => walkLeg(nodeId, n, ...topology))
   if (legs.some((l) => !l.dir || !l.items.length)) return null
   const cos = legs[0].dir.x * legs[1].dir.x + legs[0].dir.y * legs[1].dir.y
@@ -315,7 +329,7 @@ export function roundCorner(map, nodeId, rPx, stepPx, newIds, pointCount = 0) {
   const corner0 = map.waypoints.find((w) => w.id === nodeId)
   const make = (q) => {
     const id = ids.shift()
-    newWps.push({ id, u: q.x, v: q.y, name: id, description: '', mapId: corner0?.mapId || '' })
+    newWps.push({ id, compassNode: { version: 1, usage: 'transit' }, u: q.x, v: q.y, name: id, description: '', mapId: corner0?.mapId || '' })
     return id
   }
   const chain = []
@@ -352,11 +366,11 @@ export function roundCorner(map, nodeId, rPx, stepPx, newIds, pointCount = 0) {
     waypoints: [
       ...map.waypoints
         .filter((w) => !removed.has(w.id))
-        .map((w) => (w.id === nodeId ? { ...w, u: midPt.x, v: midPt.y } : w)),
+        .map((w) => (w.id === nodeId ? { ...w, compassNode: { version: 1, usage: 'transit' }, u: midPt.x, v: midPt.y } : w)),
       ...newWps,
     ],
     edges: [...keptEdges, ...newEdges],
     added: newWps.length,
-    removed: removed.size,
+    removed: removed.size, removedIds: [...removed],
   }
 }

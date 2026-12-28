@@ -21,7 +21,7 @@ test.describe('Map Editor — базовые сценарии', () => {
     const box = await page.locator('main').first().boundingBox()
     await page.mouse.click(box.x + 400, box.y + 300)
     await page.waitForTimeout(500)
-    await expect(page.locator('text=n001').first()).toBeVisible()
+    await expect(page.getByText('n001', { exact:true }).first()).toBeVisible()
   })
 
   test('Batch Lines рисует polyline (3 ноды → 2 edges)', async ({ page }) => {

@@ -74,7 +74,7 @@ export function useRoadTools({ map, tool, pointer, zoom, snapUV, pathTarget, nod
   }
   function apply() {
     if (tool.value === 'junction' && center.value && !junction.value.error) {
-      applyEdit(buildJunction(map.value,junction.value,config,reserveNodeIds))
+      if (applyEdit(buildJunction(map.value,junction.value,config,reserveNodeIds)) === false) return
       reset()
     }
     if (tool.value === 'smooth' && end.value && preview.value?.points) {

@@ -96,8 +96,13 @@ export function attachPoints(map, points, reserve) {
     const existing = network.points.filter(n => distance(n,p)<EPS)
     if (existing.length>1) throw Error('Multiple points overlap here. Resolve them first.')
     const id = existing[0]?.id ?? ids.shift()
-    if (!existing.length) waypoints.push({ id, name:id, u:p.x, v:p.y })
     const cuts = new Set(nearby(network,p,EPS).filter(r => r.inside).map(r => r.edge))
+    if (!existing.length) {
+      const transit = new Set(waypoints.filter(w => w.compassNode?.usage === 'transit').map(w => w.id))
+      const point = { id, name:id, u:p.x, v:p.y }
+      if ([...cuts].some(e => transit.has(e.from) && transit.has(e.to))) point.compassNode = {version:1, usage:'transit'}
+      waypoints.push(point)
+    }
     edges = edges.flatMap(e => {
       if (!cuts.has(e)) return [e]
       if (e.trajectory) throw Error('Cannot split a custom trajectory.')

@@ -44,7 +44,7 @@ export function useStationEditor({map,tool,selectedNodes,choose,applyEdit,reserv
     const draft=preview.value
     if (!draft?.patch) return
     cancel()
-    applyEdit(draft.patch)
+    if (applyEdit(draft.patch) === false) return
     choose('select')
     nextTick(()=>{ selectedNodes.value=draft.changed.map(s=>s.id) })
   }
