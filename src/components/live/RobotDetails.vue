@@ -12,8 +12,11 @@ import { severityOf } from '../../lib/alarms'
 import { formatEventTime } from '../../lib/journal'
 import FleetStatusTag from '../FleetStatusTag.vue'
 import DiagnosticsPanel from '../robots/DiagnosticsPanel.vue'
+import { useBackendHealth } from '../../composables/useBackendHealth'
+import { assignmentLocked, displayMapId, mapMismatch } from '../../lib/robotMaps'
 import PlaceRobotDialog from '../PlaceRobotDialog.vue'
 
+const { robotMapAssignment } = useBackendHealth()
 const props = defineProps({
   robot: { type: Object, required: true },
   route: Object,
@@ -133,7 +136,15 @@ const placing = ref(false)
 
   <section>
     <h3>{{ isLastReported(robot) || position?.stale ? 'Last known position' : 'Position' }}</h3>
-    <div class="line"><span>Map</span><span>{{ robot.mapId || '—' }}</span></div>
+    <template v-if="mapMismatch(robot)">
+      <p class="mismatch">Map mismatch · Check the robot’s location before assigning a mission.</p>
+      <div class="line"><span>Assigned map</span><span>{{ robot.assignedMapId }}</span></div>
+      <div class="line"><span>Current map</span><span>{{ robot.mapId }}</span></div>
+    </template>
+    <div v-else class="line">
+      <span>Map</span>
+      <span>{{ displayMapId(robot) || '—' }}<small v-if="robotMapAssignment && !robot.assignedMapId" class="muted"> · Not assigned</small></span>
+    </div>
     <template v-if="positioned">
       <div v-if="position" class="line">
         <span>{{ position.source === 'MQTT' ? 'MQTT received' : 'REST state' }}</span>
@@ -157,9 +168,9 @@ const placing = ref(false)
   <div class="actions">
     <NButton size="small" @click="diagnostics = 'overview'">Diagnostics</NButton>
     <slot name="actions" />
-    <NButton size="small" :disabled="stale || !!robot.mission || robot.lifecycle !== 'ACTIVE'" @click="placing = true">Place on node</NButton>
+    <NButton size="small" :disabled="stale || assignmentLocked(robot) || robot.lifecycle !== 'ACTIVE'" @click="placing = true">Place on node</NButton>
   </div>
-  <PlaceRobotDialog v-model:show="placing" :robot="robot" />
+  <PlaceRobotDialog v-if="placing" :robot="robot" @close="placing = false" />
   <NModal :show="!!diagnostics" preset="card" :title="'Diagnostics · ' + robot.id"
           style="width: min(790px, 96vw)" :bordered="true" @update:show="v => !v && (diagnostics = '')">
     <DiagnosticsPanel v-if="diagnostics" :initial-tab="diagnostics" :robot="robot" :snapshot="snapshot"
@@ -175,6 +186,7 @@ const placing = ref(false)
 .line > span:last-child { text-align: right; }
 .line > span:first-child:not(.status-tag), h3, .muted, time { color: var(--ui-muted); }
 h3 { font-size: 12px; margin-bottom: 5px; font-weight: 400; }
+.mismatch { color: light-dark(#995405, #ffbe6a); }
 .reason { margin-top: 9px; }
 time { font-size: 11px; }
 a, button { color: var(--ui-link); white-space: nowrap; cursor: pointer; }

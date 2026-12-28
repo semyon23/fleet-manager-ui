@@ -105,10 +105,10 @@ export const useRobotsStore = defineStore('robots', () => {
     if (!byId.value.has(robot.id)) robots.value.push({ ...robot })
   }
 
-  function updateConfiguration({ id, name, labels }) {
+  function updateConfiguration({ id, name, labels, assignedMapId }) {
     revision++
     const robot = byId.value.get(id)
-    if (robot) Object.assign(robot, { name, labels })
+    if (robot) Object.assign(robot, { name, labels, assignedMapId })
   }
 
   // Локально убрать робота по id (после успешного api.robots.deleteRobot).

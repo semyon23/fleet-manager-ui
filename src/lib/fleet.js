@@ -1,4 +1,5 @@
 import { availabilityOf, availabilityStateOf } from './availability'
+import { displayMapId, mapMismatch } from './robotMaps'
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 
@@ -26,12 +27,16 @@ export function fleetRows(robots, maps, alarms) {
   for (const alarm of alarms || []) {
     if (alarm.active && alarm.robotId) counts.set(alarm.robotId, (counts.get(alarm.robotId) || 0) + 1)
   }
+  function mapFields(robot) {
+    const mapId = displayMapId(robot)
+    return { mapId, map: names.get(mapId) || mapId, mismatch: mapMismatch(robot) }
+  }
   return robots.map(r => ({
     id: r.id, name: r.name, state: availabilityStateOf(r), status: availabilityOf(r),
     searchText: robotSearchText(r),
     load: r.loads?.length ? 'reported' : r.lastStateAt ? 'unreported' : 'unknown',
     reasons: r.availability?.reasons?.map(reason => reason.message || reason.code).join('\n'),
-    mode: r.operatingMode, mapId: r.mapId, map: names.get(r.mapId) || r.mapId,
+    mode: r.operatingMode, ...mapFields(r),
     battery: r.lastStateAt ? r.battery : null, charging: r.charging,
     node: r.lastNodeId, mission: r.mission, alarms: alarms ? counts.get(r.id) || 0 : null,
   }))

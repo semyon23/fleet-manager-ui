@@ -1,3 +1,4 @@
+import { getRobot } from './robots.mock'
 import { ApiError } from '../client'
 import * as maps from './maps.mock'
 import { addEvent as addJournalEvent } from './events.mock'
@@ -80,6 +81,12 @@ export function createMission(body) {
         previous.requestedRobotId === (body.requestedRobotId || null) && previous.priority === (body.priority || 'NORMAL') &&
         JSON.stringify(previous.steps) === JSON.stringify(body.steps)) return copy(previous)
     throw new ApiError(409, 'ALREADY_EXISTS', 'Mission ID already in use')
+  }
+  if (body.requestedRobotId) {
+    const robot = getRobot(body.requestedRobotId)
+    if (robot.assignedMapId !== body.mapId || robot.status.pose.mapId !== body.mapId) {
+      throw new ApiError(409, 'MAP_MISMATCH', 'Check the assigned and current maps')
+    }
   }
   const now = nowIso()
   const mission = {

@@ -2,8 +2,11 @@
 import { computed, nextTick, ref, reactive, shallowRef, watch } from 'vue'
 import { NButton, NInput, NSelect, NModal, NPopconfirm, useMessage } from 'naive-ui'
 import { getBaseUrl, getMockMode } from '../../api/client'
+import { getRobot } from '../../api/robots'
 import { getMap } from '../../api/maps'
 import { createMission } from '../../api/missions'
+import { useBackendHealth } from '../../composables/useBackendHealth'
+import { canRequestRobot } from '../../lib/robotMaps'
 import { useMapsStore } from '../../stores/maps'
 import { useRobotsStore } from '../../stores/robots'
 import { PRIORITIES, missionDraft, toCreateRequest, stepErrors } from '../../lib/missions'
@@ -16,11 +19,12 @@ const props = defineProps({ source: Object })
 const emit = defineEmits(['close', 'created'])
 const maps = useMapsStore()
 const robots = useRobotsStore()
+const { robotMapAssignment } = useBackendHealth()
 const msg = useMessage()
 const form = reactive(missionDraft(props.source, maps.maps[0]?.id))
 const priorities = Object.entries(PRIORITIES).map(([value, p]) => ({ value, label: p.label }))
 const mapOptions = computed(() => maps.maps.map(m => ({ label: m.name, value: m.id })))
-const robotOptions = computed(() => robots.robots.filter(r => r.mapId === form.mapId && r.lifecycle === 'ACTIVE')
+const robotOptions = computed(() => robots.robots.filter(r => canRequestRobot(r, form.mapId, robotMapAssignment.value))
   .map(r => ({ label: r.id, value: r.id })))
 const published = shallowRef(null)
 const destinations = computed(() => published.value && missionDestinations(published.value))
@@ -183,7 +187,10 @@ async function submit() {
   error.value = ''
   let submitted = false
   try {
-    const current = await getMap(body.mapId)
+    const [current, freshRobot] = await Promise.all([
+      getMap(body.mapId),
+      body.requestedRobotId && robotMapAssignment.value ? getRobot(body.requestedRobotId) : null,
+    ])
     if (form.mapId !== body.mapId) return
     const previous = published.value?.version
     readPublished(current)
@@ -191,6 +198,11 @@ async function submit() {
     if (issue) { error.value = issue; return }
     if (previous !== current.version || (!retry.value && JSON.stringify(payload.value) !== snapshot)) {
       error.value = 'Map or steps changed. Review the destinations before sending.'
+      return
+    }
+    const changed = freshRobot && (freshRobot.id !== body.requestedRobotId || !canRequestRobot(freshRobot, body.mapId, true))
+    if (changed || (body.requestedRobotId && !robotOptions.value.some(r => r.value === body.requestedRobotId))) {
+      error.value = 'Robot map changed. Check the assignment and current map before sending.'
       return
     }
     remember(body)
@@ -253,6 +265,7 @@ function showErrors() {
               <span role="alert" v-if="fields.mapId">{{ fields.mapId }}</span>
             </label>
             <label>Robot<NSelect v-model:value="form.requestedRobotId" :options="robotOptions" filterable clearable size="small" placeholder="Automatic · FMS selects" />
+              <small v-if="robotMapAssignment">Assigned and current maps must both match.</small>
               <span role="alert" v-if="fields.requestedRobotId">{{ fields.requestedRobotId }}</span>
             </label>
           </div>

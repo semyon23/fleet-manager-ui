@@ -1,5 +1,5 @@
 <script setup>
-import { ref, shallowRef, h, onMounted } from 'vue'
+import { computed, ref, shallowRef, h, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   NCard,
@@ -17,12 +17,18 @@ import MapCopyDialog from '../components/maps/MapCopyDialog.vue'
 import { hasLocalDraft } from '../lib/mapDrafts'
 import { MAP_ID_RE, readMapFile, downloadMap } from '../lib/mapFiles'
 import { formatEventTime } from '../lib/journal'
+import { useBackendHealth } from '../composables/useBackendHealth'
+import { useRobotsStore } from '../stores/robots'
+import { robotsByMap } from '../lib/robotMaps'
 import { useMapsStore } from '../stores/maps'
 import { parsePGM, pgmToDataURL } from '../lib/pgm'
 import { parseNav2Meta } from '../lib/nav2meta'
 import * as api from '../api'
 
 const store = useMapsStore()
+const fleet = useRobotsStore()
+const { robotMapAssignment } = useBackendHealth()
+const assigned = computed(() => robotsByMap(fleet.robots))
 const router = useRouter()
 const msg = useMessage()
 
@@ -161,6 +167,7 @@ async function submit() {
 }
 
 async function del(row) {
+  if (assigned.value.has(row.id)) return msg.warning('Reassign the robots on this map before deleting it.')
   const draft = store.get(row.id)?.dirty || hasLocalDraft(row.id)
   if (!confirm(`Delete "${row.name}"${draft ? ' and its unsaved local draft' : ''}?`)) return
   try {
@@ -215,9 +222,17 @@ const columns = [
     render: r => h('div', ['v' + r.version,
       (store.get(r.id)?.dirty || hasLocalDraft(r.id)) ? h('div', { class: 'text-xs text-amber-600' }, 'Local draft') : null]) },
   { title: 'Assigned to', key: 'assigned', minWidth: 140,
-    render: r => r.assignedRobots?.length
-      ? h('div', { class: 'flex flex-wrap gap-1' }, r.assignedRobots.map(id => h(NTag, { size: 'tiny' }, { default: () => id })))
-      : '—' },
+    render: r => {
+      const ids = assigned.value.get(r.id) || []
+      if (robotMapAssignment.value === false && !ids.length && r.assignedRobots?.length) {
+        return h('small', { class: 'text-(--ui-muted)' }, 'Map file only · ' + r.assignedRobots.join(', '))
+      }
+      const note = fleet.lastPollError ? 'Last known assignments' : !fleet.lastPollAt ? 'Loading…' : ''
+      return h('div', { class: 'flex flex-wrap gap-1' }, [
+        ...ids.map(id => h(NTag, { size: 'tiny' }, { default: () => id })),
+        note ? h('small', note) : !ids.length ? '—' : null,
+      ])
+    } },
   { title: 'Updated', key: 'updatedAt', width: 183,
     render: r => h('span', { class: 'font-mono text-xs text-(--ui-muted)' }, r.updatedAt ? formatEventTime(r.updatedAt) : '—') },
   { title: 'Actions', key: 'actions', width: 117,

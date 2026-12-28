@@ -198,6 +198,7 @@ export const RobotV2 = z.object({
   manufacturer: z.string(),
   serialNumber: z.string(),
   labels: z.record(z.string(), z.string()).default({}),
+  assignedMapId: z.string().nullable().optional(),
   lifecycle: RobotLifecycle,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -215,6 +216,7 @@ export const RegisterRobotRequest = z.object({
   manufacturer: z.string().min(1),
   serialNumber: z.string().min(1),
   labels: z.record(z.string(), z.string()).optional(),
+  assignedMapId: z.string().min(1).optional(),
 })
 
 // Внутренний робот, который ест UI (таблица, карта, дашборд). Строится из RobotV2.
@@ -240,7 +242,9 @@ export function toViewRobot(r) {
     x: s?.pose?.x ?? 0,
     y: s?.pose?.y ?? 0,
     theta: s?.pose?.theta ?? 0,
-    mapId: s?.pose?.mapId ?? null,
+    assignedMapId: r.assignedMapId || null,
+    statePose: s?.pose ?? null, // REST state, kept separate from faster MQTT updates.
+    mapId: s?.pose?.mapId || null,
     localized: s?.localized ?? null,  // Последний state от FMS. positionInitialized также обновляется из MQTT visualization.
     positionInitialized: s?.localized ?? false,
     driving: s?.driving ?? false,

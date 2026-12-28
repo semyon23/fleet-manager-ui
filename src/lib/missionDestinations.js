@@ -1,18 +1,11 @@
 import { routeNetwork } from './editor/routeCheck'
-import { inspectionIndex } from './mapInspection'
+import { selectableNodes } from './mapInspection'
 
 // Keep the station ID in the request. Control chooses the actual approach.
 export function missionDestinations(map) {
   const graph = routeNetwork(map)
-  const { nodes } = inspectionIndex({ ...map, edges: [], zones: [] })
-  const items = [...map.stations, ...map.waypoints].map(node => {
-    const item = nodes.get(node.id)
-    item.problem = graph.destinationProblem(node.id)
-    const showType = item.kind === 'station' && !node.name?.toLowerCase().includes(item.label.toLowerCase())
-    item.name = [node.id, node.name !== node.id && node.name, showType && item.label]
-      .filter(Boolean).join(' · ')
-    return item
-  })
+  const { nodes, items } = selectableNodes(map)
+  for (const item of items) item.problem = graph.destinationProblem(item.id)
   return { nodes, items, invalid: graph.invalid?.message, problem: graph.destinationProblem }
 }
 

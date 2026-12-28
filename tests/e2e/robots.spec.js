@@ -23,7 +23,7 @@ const alarm = {
   robotId: robot.id, missionId: 'M-2', active: true, createdAt: at, clearedAt: null, acknowledgedAt: null, acknowledgedBy: null,
 }
 
-async function open(page) {
+async function open(page, configure) {
   const fleet = [structuredClone(robot), { ...robot, id: 'AMR-01', serialNumber: '01', name: 'New', status: null, availability: null }]
   const commands = []
   const responses = {
@@ -33,6 +33,7 @@ async function open(page) {
     '/api/fms/events': { items: [], nextCursor: null }, '/api/fms/missions': { items: [mission], nextCursor: null },
     '/api/fms/missions/M-2': mission, '/api/fms/missions/M-2/events': { items: [] },
   }
+  configure?.(responses, fleet)
   await page.addInitScript(() => sessionStorage.setItem('fm.demo.signedIn', '1'))
   await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript',
     body: "window.__FLEET_CONFIG__ = { apiBaseUrl: '/api', useMocks: false, mqttUrl: '' }" }))
@@ -135,6 +136,7 @@ test('Registration validates MQTT identity and duplicate label keys before posti
   await page.getByText('+ Register robot').click()
   const modal = page.getByRole('dialog')
   const register = modal.getByRole('button', { name: 'Register', exact: true })
+  await expect(modal).toContainText('Map assignment is unavailable on this server')
   await modal.getByPlaceholder('amr-01').fill('AMR-03')
   await modal.getByPlaceholder('ktc').fill('KTC')
   await modal.getByPlaceholder('amr1').fill('x/#')
@@ -298,4 +300,144 @@ test('Load filter, missing passport, partial data and failed refresh', async ({ 
   await refresh.click()
   await expect(dialog.getByRole('alert')).toContainText('Last known data')
   await expect(dialog).toContainText('Schematic')
+})
+
+function enableMaps(data, fleet) {
+  data['/api/health'].capabilities = { robotMapAssignment: true }
+  data['/api/fms/maps/m1'] = {
+    ...map, waypoints: [{ id: 'p1', u: 60, v: 80 }, { id: 'p2', u: 150, v: 80 }],
+    edges: [{ id: 'e', from: 'p1', to: 'p2' }], assignedRobots: ['legacy'], extension: { dock: 3 },
+  }
+  const other = { ...map, id: 'm2', name: 'Annex' }
+  data['/api/fms/maps'] = [map, other]
+  data['/api/fms/maps/m2'] = other
+  Object.assign(fleet[0], { assignedMapId: 'm1', availability: { state: 'IDLE' } })
+  fleet[0].status.missionId = null
+}
+
+async function selectMap(page, name) {
+  await page.locator('.assignment .n-select').click()
+  await page.locator('.n-base-select-option').filter({ hasText: name }).click()
+}
+
+test('Work map is required on registration and assignment never initializes a pose', async ({ page }) => {
+  const { commands } = await open(page, enableMaps)
+  await page.getByText('+ Register robot').click()
+  const modal = page.getByRole('dialog')
+  await modal.getByPlaceholder('amr-01').fill('AMR-03')
+  await modal.getByPlaceholder('ktc').fill('KTC')
+  await modal.getByPlaceholder('amr1').fill('03')
+  const register = modal.getByRole('button', { name: 'Register', exact: true })
+  await register.click()
+  await expect(modal.getByRole('alert')).toContainText('Select an assigned map')
+  expect(commands).toHaveLength(0)
+  await selectMap(page, 'Annex')
+  await register.click()
+  await expect(page.locator('aside h2')).toHaveText('AMR-03')
+  await expect(page.locator('aside')).toContainText('m2')
+  await expect(page.locator('aside')).not.toContainText('Map mismatch')
+  expect(commands).toEqual([['POST', '/api/fms/robots',
+    { id: 'AMR-03', serialNumber: '03', manufacturer: 'KTC', labels: {}, assignedMapId: 'm2' }]])
+})
+
+test('Work map changes only the robot and a mismatch excludes it from mission selection', async ({ page }) => {
+  const { commands } = await open(page, enableMaps)
+  const row = page.locator('tbody tr').filter({ hasText: 'AMR-02' })
+  await expect(page.locator('thead th').filter({ hasText: /map/i })).toHaveText(['Map'])
+  await row.click()
+  const details = page.locator('aside')
+  await expect(details.getByText('Map', { exact: true })).toBeVisible()
+  await expect(details.getByText(/^(Assigned|Current) map$/)).toHaveCount(0)
+  await page.getByRole('button', { name: 'Configuration' }).click()
+  await selectMap(page, 'Annex')
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(row).toContainText('Annex')
+  await expect(row).not.toContainText('Workshop')
+  await expect(row).toContainText('Map mismatch')
+  await expect(details).toContainText('Map mismatch')
+  await expect(details.locator('.line').filter({ hasText: 'Assigned map' })).toContainText('m2')
+  await expect(details.locator('.line').filter({ hasText: 'Current map' })).toContainText('m1')
+  await page.goto('maps')
+  const annex = page.locator('tbody tr').filter({ hasText: 'Annex' })
+  await expect(annex).toContainText('AMR-02')
+  await annex.getByRole('button', { name: 'Actions for Annex' }).click()
+  await page.getByText('Delete', { exact: true }).click()
+  await expect(page.getByText(/Reassign the robots/)).toBeVisible()
+  await page.goto('missions')
+  await page.getByRole('button', { name: '+ Create mission' }).click()
+  await page.locator('.n-select').filter({ hasText: 'Automatic · FMS selects' }).click()
+  await expect(page.locator('.n-base-select-menu')).toBeVisible()
+  await expect(page.locator('.n-base-select-option')).toHaveCount(0)
+  expect(commands).toEqual([['PATCH', '/api/fms/robots/AMR-02', { assignedMapId: 'm2' }]])
+})
+
+test('Work map placement checks the published version and waits for a new state after 202', async ({ page }) => {
+  let published
+  const { fleet, commands } = await open(page, (data, robots) => {
+    enableMaps(data, robots)
+    published = data['/api/fms/maps/m1']
+  })
+  await page.locator('tbody').getByText('AMR-02').click()
+  await page.getByRole('button', { name: 'Place on node' }).click()
+  const modal = page.getByRole('dialog')
+  const point = modal.locator('[data-node="p1"]')
+  const place = modal.getByRole('button', { name: 'Place', exact: true })
+  await point.click()
+  published.version++
+  await place.click()
+  await expect(modal.getByRole('alert')).toContainText('Map changed')
+  await expect(place).toBeDisabled()
+  expect(commands).toHaveLength(0)
+  await point.click()
+  await modal.getByText('Set heading on map').click()
+  const box = await point.boundingBox()
+  await page.mouse.click(box.x + box.width / 2, box.y - 90)
+  await expect(modal).toContainText('p1 · 90°')
+  await place.click()
+  await expect(modal.getByRole('status')).toContainText('Waiting for a new robot state')
+  expect(commands).toEqual([['POST', '/api/fms/robots/AMR-02/position', { mapId: 'm1', nodeId: 'p1', theta: Math.PI / 2 }]])
+  Object.assign(fleet[0].status, { lastStateAt: new Date().toISOString(), pose: { mapId: 'm1', x: 6, y: 8, theta: Math.PI / 2 } })
+  await expect(modal.getByRole('status')).toContainText('Localized at p1 · Offset 0.00 m', { timeout: 8000 })
+  expect(commands).toHaveLength(1)
+})
+
+test('Work map stays unassigned if a server silently ignores the assignment', async ({ page }) => {
+  await open(page, (data, fleet) => {
+    enableMaps(data, fleet)
+    fleet[0].assignedMapId = null
+  })
+  await page.route('**/api/fms/robots/AMR-02', route => route.request().method() === 'PATCH'
+    ? route.fulfill({ json: { ...robot, assignedMapId: null } }) : route.fallback())
+  await page.locator('tbody').getByText('AMR-02').click()
+  await page.getByRole('button', { name: 'Configuration' }).click()
+  await selectMap(page, 'Annex')
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText(/FMS did not confirm/)).toBeVisible()
+  await expect(page.locator('aside')).toContainText('Not assigned')
+})
+
+test('Work map cannot change during a mission or initialize a busy robot', async ({ page }) => {
+  const { commands } = await open(page, (data, fleet) => {
+    enableMaps(data, fleet)
+    fleet[0].status.missionId = 'M-2'
+  })
+  await page.locator('tbody').getByText('AMR-02').click()
+  await expect(page.getByRole('button', { name: 'Place on node' })).toBeDisabled()
+  await page.getByRole('button', { name: 'Configuration' }).click()
+  await expect(page.locator('.assignment .n-base-selection--disabled')).toBeVisible()
+  expect(commands).toHaveLength(0)
+})
+
+test('Work map is checked again after reviewing a mission', async ({ page }) => {
+  const { fleet, commands } = await open(page, enableMaps)
+  await page.goto('missions')
+  await page.getByRole('button', { name: '+ Create mission' }).click()
+  await page.locator('.n-select').filter({ hasText: 'Automatic · FMS selects' }).click()
+  await page.locator('.n-base-select-option').filter({ hasText: 'AMR-02' }).click()
+  await page.locator('[data-node="p2"]').click()
+  await page.getByRole('button', { name: 'Review mission' }).click()
+  await page.route('**/api/fms/robots/AMR-02', route => route.fulfill({ json: { ...fleet[0], assignedMapId: 'm2' } }))
+  await page.getByRole('button', { name: 'Queue mission' }).click()
+  await expect(page.getByText(/Robot map changed/)).toBeVisible()
+  expect(commands).toHaveLength(0)
 })

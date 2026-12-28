@@ -1,136 +1,197 @@
 <script setup>
-import { ref, computed, watch } from 'vue'
-import { NModal, NSelect, NInputNumber, NButton, useMessage } from 'naive-ui'
-import * as api from '../api'
+import { ref, shallowRef, computed, watch, onUnmounted } from 'vue'
+import { NModal, NSelect, NInputNumber, NButton } from 'naive-ui'
+import { getMap } from '../api/maps'
+import { getRobot, setPosition } from '../api/robots'
 import { useMapsStore } from '../stores/maps'
 import { useRobotsStore } from '../stores/robots'
+import { useBackendHealth } from '../composables/useBackendHealth'
+import { assignmentLocked, mapChoices } from '../lib/robotMaps'
+import { headingFromPoint, localizationReport, placementTarget } from '../lib/robotPlacement'
+import { selectableNodes } from '../lib/mapInspection'
+import { radToDeg } from '../lib/geometry'
+import MapNodePicker from './maps/MapNodePicker.vue'
 
-/**
- * Поставить робота на узел карты (контракт, раздел 5.2, position). Робот после включения не знает,
- * на каком он узле, — оператор говорит это fms, fms шлёт роботу initializePosition с координатами узла.
- */
-const props = defineProps({
-  robot: { type: Object, default: null },   // робот из stores/robots
-  show: { type: Boolean, default: false },
-})
-const emit = defineEmits(['update:show'])
-
+const props = defineProps({ robot: { type: Object, required: true } })
+const emit = defineEmits(['close'])
 const maps = useMapsStore()
 const robots = useRobotsStore()
-const msg = useMessage()
-
-const mapId = ref(null)
+const { robotMapAssignment } = useBackendHealth()
+const { id, createdAt, manufacturer, serialNumber, assignedMapId } = props.robot
+const initial = { id, createdAt, manufacturer, serialNumber, assignedMapId }
+const panel = ref(null)
+const mapId = ref(initial.assignedMapId || (maps.saved(props.robot.mapId) ? props.robot.mapId : null))
+const map = shallowRef(null)
 const nodeId = ref(null)
-const headingDeg = ref(null)   // пусто — ориентация узла, у узла нет — прежняя
+const heading = ref(null)
+const pointing = ref(false)
 const error = ref('')
 const submitting = ref(false)
+const sent = shallowRef(null)
+const expired = ref(false)
+const locked = computed(() => submitting.value || !!sent.value)
+const nodes = computed(() => map.value && selectableNodes(map.value))
+const node = computed(() => nodes.value?.nodes.get(nodeId.value))
+const preview = computed(() => heading.value ?? (node.value?.raw.theta != null ? radToDeg(node.value.raw.theta) : null))
+const nodeOptions = computed(() => nodes.value?.items.map(p => ({ label: p.name, value: p.id })) || [])
+const report = computed(() => {
+  if (!sent.value || robots.lastPollError) return null
+  return changed(props.robot) ? 'Robot or assignment changed. Check the latest state.' : localizationReport(props.robot, sent.value)
+})
+let refresh, timeout
+onUnmounted(() => { clearTimeout(refresh); clearTimeout(timeout) })
 
-// Открыли: карта робота (pose.mapId), если она есть в fms, иначе первая; узел — тот, где робот стоит
-watch(() => props.show, (show) => {
-  if (!show) return
-  mapId.value = maps.get(props.robot?.mapId) ? props.robot.mapId : maps.maps[0]?.id || null
-  nodeId.value = props.robot?.lastNodeId || null
-  headingDeg.value = null
-  error.value = ''
-})
-
-watch(mapId, (id) => {
-  if (id) maps.loadFull(id).catch((e) => { error.value = `Map ${id} is not loaded: ${e.message}` })
-})
-
-const mapOptions = computed(() =>
-  maps.maps.map((m) => ({ label: m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id, value: m.id })),
-)
-const map = computed(() => {
-  const m = mapId.value ? maps.saved(mapId.value) : null
-  return m?.full ? m : null
-})
-// Узлы графа — waypoints и станции
-const nodeOptions = computed(() => {
-  if (!map.value) return []
-  const label = (n) => (n.name && n.name !== n.id ? `${n.name} (${n.id})` : n.id)
-  return [
-    ...(map.value.waypoints || []).map((n) => ({ label: label(n), value: n.id })),
-    ...(map.value.stations || []).map((n) => ({ label: `${label(n)} · station`, value: n.id })),
-  ]
-})
-// Узел не с этой карты — сбросить
-watch(nodeOptions, (options) => {
-  if (nodeId.value && options.length && !options.some((o) => o.value === nodeId.value)) nodeId.value = null
-})
-
-function errorText(e) {
-  if (e?.code === 'NETWORK') return 'No connection to the server'
-  if (e?.code === 'TIMEOUT') return 'The server is not responding'
-  if (e?.code === 'UNAVAILABLE') return 'fms is not ready yet (loading maps), try again in a few seconds'
-  if (e?.code === 'INVALID_INPUT' && e.details && Object.keys(e.details).length) return Object.values(e.details).join('; ')
-  return e?.message || 'Failed to send the position'
+function changed(robot) {
+  return Object.keys(initial).some(key => robot[key] !== initial[key])
 }
 
-async function submit() {
+function blocked(robot) {
+  if (changed(robot)) {
+    return 'Robot or assignment changed. Reopen this dialog.'
+  }
+  if (robotMapAssignment.value !== false && !robot.assignedMapId) return 'Assign a map in Configuration first.'
+  if (robot.assignedMapId && robot.assignedMapId !== mapId.value) return 'Check the assigned map.'
+  if (robot.lifecycle !== 'ACTIVE' || robot.connection !== 'ONLINE' || assignmentLocked(robot) || robots.lastPollError) {
+    return 'The robot must be online, stationary and free of missions.'
+  }
+  return ''
+}
+
+function choose(id) {
+  nodeId.value = id
+  heading.value = null
+  pointing.value = false
   error.value = ''
-  submitting.value = true
+}
+function setDirection() {
+  pointing.value = !pointing.value
+  if (pointing.value) panel.value.scrollTop = panel.value.scrollHeight
+}
+function aim(point) {
+  const angle = headingFromPoint(node.value, point)
+  if (angle == null) return
+  heading.value = angle
+  pointing.value = false
+}
+
+watch(mapId, async (id, _, cleanup) => {
+  let stopped = false
+  cleanup(() => { stopped = true })
+  map.value = null
+  choose(null)
+  if (!id) return
   try {
-    const theta = headingDeg.value === null ? undefined : (headingDeg.value * Math.PI) / 180
-    await api.robots.setPosition(props.robot.id, { mapId: mapId.value, nodeId: nodeId.value, theta })
-    msg.success(`Position sent to "${props.robot.id}"`)
-    emit('update:show', false)
-    // Ответ — «команда отправлена»; новое положение робот пришлёт в следующем state
-    setTimeout(() => robots.pollOnce(), 1000)
+    const current = await getMap(id)
+    if (stopped) return
+    if (current.id !== id) throw new Error('FMS returned a different map.')
+    map.value = current
   } catch (e) {
-    error.value = errorText(e)
+    if (!stopped) error.value = e.message || 'Published map unavailable.'
+  }
+}, { immediate: true })
+
+async function submit() {
+  if (!node.value || blocked(props.robot) || locked.value || pointing.value) return
+  submitting.value = true
+  error.value = ''
+  const target = placementTarget(map.value, node.value, heading.value)
+  let request
+  try {
+    const [current, fresh] = await Promise.all([getMap(mapId.value), getRobot(initial.id)])
+    if (current.id !== mapId.value || current.version !== map.value.version) {
+      choose(null)
+      map.value = current.id === mapId.value ? current : null
+      error.value = 'Map changed. Check the published map and select the node again.'
+      return
+    }
+    error.value = blocked(fresh) || blocked(props.robot)
+    if (error.value) return
+    request = { ...target, previousState: fresh.lastStateAt, sentAt: Date.now() }
+    await setPosition(initial.id, target.command)
+    sent.value = request
+  } catch (e) {
+    if (request && ['NETWORK', 'TIMEOUT'].includes(e.code)) {
+      sent.value = request
+      error.value = 'No response. Check telemetry before repeating the command.'
+    } else {
+      error.value = e.details ? Object.values(e.details).join(' · ') : e.message || 'Position request failed.'
+    }
   } finally {
     submitting.value = false
+    if (sent.value) {
+      refresh = setTimeout(robots.pollOnce, 1000)
+      timeout = setTimeout(() => { expired.value = true }, Math.max(15000, robots.pollSeconds * 2000))
+    }
   }
 }
 </script>
 
 <template>
-  <NModal
-    :show="show"
-    preset="card"
-    :title="robot ? `Place ${robot.id} on a node` : 'Place robot on a node'"
-    style="width: 440px"
-    :bordered="false"
-    :segmented="{ content: 'soft' }"
-    @update:show="(value) => emit('update:show', value)"
-  >
-    <div class="flex flex-col gap-4">
-      <div class="rounded bg-slate-50 dark:bg-slate-800 p-3 text-xs text-slate-600 dark:text-slate-400">
-        Tell fms which node the robot is standing on. The robot takes the node's coordinates as its position,
-        so it must really be there.
+  <NModal show preset="card" :title="'Place ' + robot.id + ' on a node'" style="width: min(990px, 96vw)"
+          :mask-closable="false" :closable="!submitting" :close-on-esc="!submitting" @update:show="v => !v && emit('close')">
+    <div ref="panel" class="placement">
+      <div class="settings">
+        <p>Only set the position when the robot is stationary at the selected node with this map loaded.</p>
+        <label>{{ initial.assignedMapId ? 'Assigned map' : 'Map' }}
+          <NSelect v-model:value="mapId" :options="mapChoices(maps.maps)" placeholder="Select a map"
+                   :disabled="locked || !!initial.assignedMapId || robotMapAssignment !== false" />
+        </label>
+        <p v-if="robot.mapId && robot.mapId !== mapId" class="warning">Robot reports {{ robot.mapId }}. Check the physical location.</p>
+        <p v-if="map?.meta.origin[2]" class="warning">Rotated origin. Check the reference frame. FMS ignores the origin rotation.</p>
+        <label>Node
+          <NSelect :value="nodeId" :options="nodeOptions" filterable placeholder="Select a node" @update:value="choose"
+                   :disabled="locked || !map" />
+        </label>
+        <label>Heading, °
+          <NInputNumber v-model:value="heading" :min="-180" :max="180" clearable placeholder="Auto"
+                        :disabled="locked || !node || pointing" />
+        </label>
+        <NButton size="small" :disabled="locked || !node" :type="pointing ? 'primary' : 'default'" @click="setDirection">
+          {{ pointing ? 'Cancel direction' : 'Set heading on map' }}
+        </NButton>
+        <small>Auto uses the node heading or the previous heading. Right is 0°, up is 90°.</small>
       </div>
-
-      <label class="text-sm text-slate-600 dark:text-slate-400">
-        Map
-        <NSelect v-model:value="mapId" :options="mapOptions" placeholder="No maps in fms" class="mt-1" />
-      </label>
-      <div v-if="robot?.mapId && robot.mapId !== mapId" class="-mt-2 text-xs text-amber-800 dark:text-amber-300">
-        The robot reports map {{ robot.mapId }}: the robot must have this map too.
-      </div>
-      <div v-if="map?.dirty" class="-mt-2 text-xs text-amber-800 dark:text-amber-300">
-        This map has unsaved changes: fms uses the saved version.
-      </div>
-
-      <label class="text-sm text-slate-600 dark:text-slate-400">
-        Node
-        <NSelect v-model:value="nodeId" :options="nodeOptions" filterable placeholder="Select a node" class="mt-1"
-                 :loading="!!mapId && !map" />
-      </label>
-
-      <label class="text-sm text-slate-600 dark:text-slate-400">
-        Heading, ° <span class="text-(color:--ui-muted) text-xs">(optional: the node's heading, otherwise the current one)</span>
-        <NInputNumber v-model:value="headingDeg" :min="-180" :max="180" clearable placeholder="auto" class="mt-1" />
-      </label>
-
-      <div v-if="error" class="text-sm text-rose-700 dark:text-rose-300">{{ error }}</div>
+      <MapNodePicker v-if="map" :key="map.id + ':' + map.version" aria-label="Placement map"
+                     :map="map" :destinations="nodes" :selected-id="nodeId" :locked="locked" :pointing="pointing"
+                     intent="Select node" @choose="choose" @point="aim">
+        <template #default="{ at }">
+          <g v-if="node" :transform="at(node)" pointer-events="none">
+            <circle r="13" fill="#3269ad" stroke="white" stroke-width="2"/>
+            <path v-if="preview != null" :transform="'rotate(' + -preview + ')'" d="M-5-5L26 0L-5 5Z" fill="#ffac46" stroke="#573e1d"/>
+            <circle r="3" fill="white"/>
+          </g>
+        </template>
+        <template #hint>
+          <span>{{ pointing ? 'Click in the direction the robot faces' : 'Published map · v' + map.version }}</span>
+          <span v-if="node">{{ node.id }} · {{ preview == null ? 'Auto' : Math.round(preview) + '°' }}</span>
+        </template>
+      </MapNodePicker>
+      <div v-else class="empty">{{ mapId && !error ? 'Loading published map…' : 'No map selected' }}</div>
     </div>
-
     <template #footer>
-      <div class="flex justify-end gap-2">
-        <NButton :disabled="submitting" @click="emit('update:show', false)">Cancel</NButton>
-        <NButton type="primary" :loading="submitting" :disabled="!mapId || !nodeId" @click="submit">Place</NButton>
+      <div class="actions">
+        <div>
+          <p v-if="error" role="alert" class="warning">{{ error }}</p>
+          <p v-if="sent" role="status">{{ report || (expired ? 'Localization unconfirmed. Check the robot state.' :
+            (error ? 'Waiting for telemetry…' : 'Command sent. Waiting for a new robot state…')) }}</p>
+          <p v-else-if="blocked(robot) || (map && !nodeOptions.length)" class="warning">{{ blocked(robot) || 'No nodes on this map.' }}</p>
+        </div>
+        <NButton :disabled="submitting" @click="emit('close')">{{ sent ? 'Close' : 'Cancel' }}</NButton>
+        <NButton v-if="!sent" type="primary" :loading="submitting" :disabled="!node || pointing || !!blocked(robot)" @click="submit">Place</NButton>
       </div>
     </template>
   </NModal>
 </template>
+
+<style scoped>
+.placement { display: grid; grid-template-columns: minmax(0, 265px) minmax(0, 1fr); gap: 18px; max-height: 65dvh; overflow-y: auto; }
+.settings { min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+.settings p, small, label { color: var(--ui-muted); }
+label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.placement > section, .empty { min-height: clamp(320px, 52dvh, 550px); }
+.empty { display: grid; place-items: center; background: var(--ui-canvas); }
+.actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.actions div { margin-right: auto; overflow-wrap: anywhere; }
+.warning, .settings .warning { color: light-dark(#995405, #ffbe6a); }
+@media (max-width: 720px) { .placement { grid-template-columns: minmax(0, 1fr); } }
+</style>

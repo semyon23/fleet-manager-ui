@@ -47,7 +47,9 @@ function sort(key) {
             </div>
             <template v-else>—</template>
           </td>
-          <td :title="r.mapId">{{ r.map || '—' }}</td>
+          <td :title="r.mapId">{{ r.map || '—' }}
+            <small v-if="r.mismatch" class="mismatch">Map mismatch</small>
+          </td>
           <td :title="r.node">{{ r.node || '—' }}</td>
           <td :title="r.mission">{{ r.mission || '—' }}</td>
           <td><span v-if="r.alarms" class="alarm">{{ r.alarms }}</span><span v-else class="muted">{{ r.alarms ?? '—' }}</span></td>
@@ -64,6 +66,7 @@ table { width: 100%; min-width: 835px; table-layout: fixed; border-collapse: sep
 th, td { padding: 0 12px; border-bottom: 1px solid var(--ui-border); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 th { position: sticky; top: 0; background: var(--ui-raised); color: var(--ui-muted); font-weight: 400; font-size: 12px; z-index: 1; }
 th:first-child, th:nth-child(5) { width: 17%; }
+.mismatch { color: light-dark(#995405, #ffbe6a); }
 th:nth-child(4) { width: 112px; }
 th:last-child { width: 84px; }
 th button { width: 100%; text-align: left; padding-block: 10px; }

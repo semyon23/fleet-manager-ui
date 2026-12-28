@@ -107,3 +107,16 @@ export function routeReferences(routes) {
   }
   return { nodes, edges }
 }
+
+// Node selection is independent of mission-specific routing rules.
+export function selectableNodes(map) {
+  const { nodes } = inspectionIndex({ ...map, edges: [], zones: [] })
+  const items = [...(map.stations || []), ...(map.waypoints || [])].map(node => {
+    const item = nodes.get(node.id)
+    const showType = item.kind === 'station' && !node.name?.toLowerCase().includes(item.label.toLowerCase())
+    item.name = [node.id, node.name !== node.id && node.name, showType && item.label]
+      .filter(Boolean).join(' · ')
+    return item
+  })
+  return { nodes, items }
+}

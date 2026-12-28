@@ -7,8 +7,8 @@ import * as mocks from './mocks/robots.mock'
  * Robots API — контракт v2, раздел 5.2. Шлюз разводит запросы: GET — в базу fms, остальное — в control.
  * - GET    /fms/robots                  → Robot[]
  * - GET    /fms/robots/:id              → Robot
- * - POST   /fms/robots                  { id, name?, manufacturer, serialNumber, labels? } → 201 Robot
- * - PATCH  /fms/robots/:id              { name?, labels? } → Robot
+ * - POST   /fms/robots                  { id, name?, manufacturer, serialNumber, labels?, assignedMapId? } → 201 Robot
+ * - PATCH  /fms/robots/:id              { name?, labels?, assignedMapId? } → Robot
  * - DELETE /fms/robots/:id[?force=true] → 202 Robot (lifecycle PENDING_DELETE); 409 ROBOT_BUSY без force
  * - POST   /fms/robots/:id/pause|resume → 202
  * - POST   /fms/robots/:id/position     { mapId, nodeId, theta? } → 202; поставить робота на узел карты
@@ -34,16 +34,18 @@ export async function getRobotFactsheet(id) {
   return request('GET', `${path(id)}/factsheet`, { schema: RobotFactsheet })
 }
 
-export async function registerRobot({ id, name, manufacturer, serialNumber, labels }) {
+export async function registerRobot({ id, name, manufacturer, serialNumber, labels, assignedMapId }) {
   const body = { id, manufacturer, serialNumber }
+  if (assignedMapId !== undefined) body.assignedMapId = assignedMapId
   if (name) body.name = name
   if (labels) body.labels = labels
   if (getMockMode()) return withMockDelay(toViewRobot(mocks.registerRobot(body)))
   return toViewRobot(await request('POST', '/fms/robots', { body, schema: RobotV2 }))
 }
 
-export async function updateRobot(id, { name, labels }) {
+export async function updateRobot(id, { name, labels, assignedMapId }) {
   const body = {}
+  if (assignedMapId !== undefined) body.assignedMapId = assignedMapId
   if (name !== undefined) body.name = name
   if (labels !== undefined) body.labels = labels
   if (getMockMode()) return withMockDelay(toViewRobot(mocks.updateRobot(id, body)))

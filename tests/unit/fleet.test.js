@@ -24,6 +24,16 @@ describe('Fleet', () => {
     expect(filterFleet(rows, { ...all, search: 'amr-1', withAlarms: true })).toEqual([])
     expect(filterFleet(rows, { ...all, map: '', states: ['UNKNOWN'] })).toEqual([rows[2]])
   })
+  it('sorts and filters by the single displayed map without changing telemetry', () => {
+    const moved = { ...first, assignedMapId: 'a' }
+    const maps = [{ id: 'a', name: 'Annex' }, { id: 'w', name: 'Workshop' }]
+    const fleet = fleetRows([second, moved, { ...fresh, assignedMapId: 'a' }], maps, [])
+    expect(fleet.map(r => r.mismatch)).toEqual([false, true, false])
+    expect(sortFleet(fleet, 'map', 1).map(r => r.map)).toEqual(['Annex', 'Annex', 'Workshop'])
+    expect(filterFleet(fleet, { ...all, map: 'a' })).toEqual(fleet.slice(1))
+    expect(filterFleet(fleet, { ...all, map: 'w' })).toEqual([fleet[0]])
+    expect(moved.mapId).toBe('w')
+  })
   it('sorts numeric IDs naturally and keeps unknown values last', () => {
     expect(sortFleet(rows, 'id', 1).map(r => r.id)).toEqual(['AMR-1', 'AMR-2', 'AMR-10'])
     expect(sortFleet(rows, 'battery', -1).map(r => r.battery)).toEqual([85, 0, null])

@@ -163,6 +163,7 @@ test('Live Map shows reported loads independently of missions and updates diagno
   await expect(offline.locator('.robot-load')).toBeVisible()
 
   busy.status.driving = true
+  busy.status.lastStateAt = new Date().toISOString()
   busy.status.loads = [{ loadId: 'PAL-41', loadType: 'EUR' }, { loadId: 'BOX-12', loadType: '' }]
   await expect(onMission.locator('.robot-load')).toBeVisible()
   await expect(onMission.locator('.robot-hub')).toHaveCount(0)

@@ -1,7 +1,10 @@
 <script setup>
-import { computed, ref } from 'vue'
-import { NButton, NInput, NModal, NPopconfirm, useMessage } from 'naive-ui'
+import { computed, onMounted, ref } from 'vue'
+import { NButton, NInput, NSelect, NModal, NPopconfirm, useMessage } from 'naive-ui'
 import { registerRobot, updateRobot, deleteRobot } from '../../api/robots'
+import { useMapsStore } from '../../stores/maps'
+import { useBackendHealth } from '../../composables/useBackendHealth'
+import { assignmentLocked, mapChoices } from '../../lib/robotMaps'
 import { useRobotsStore } from '../../stores/robots'
 import { useRobotMqtt } from '../../composables/useRobotMqtt'
 import { useRiskyAction } from '../../composables/useRiskyAction'
@@ -16,7 +19,17 @@ const msg = useMessage()
 const busy = ref(false)
 const error = ref('')
 // Опрос не должен перезаписать ввод оператора.
-const original = props.robot
+const original = props.robot && { ...props.robot }
+const maps = useMapsStore()
+const { robotMapAssignment } = useBackendHealth()
+const assignedMapId = ref(original?.assignedMapId || null)
+const mapOptions = computed(() => mapChoices(maps.maps))
+const mapLocked = computed(() => assignmentLocked(props.robot) || !!store.lastPollError)
+const mapError = ref('')
+onMounted(async () => {
+  try { await maps.load() }
+  catch { mapError.value = 'Cannot refresh maps. Reopen configuration to retry.' }
+})
 const id = ref(original?.id || '')
 const name = ref(original?.name || '')
 const manufacturer = ref(original?.manufacturer || '')
@@ -26,6 +39,8 @@ const locked = computed(() => busy.value || props.robot?.lifecycle === 'PENDING_
 const topic = computed(() => [mqtt.topicPrefix(), manufacturer.value.trim(), serial.value.trim()].join('/'))
 
 function requestError(e, fallback) {
+  if (e.code === 'ROBOT_BUSY') return 'The robot is busy. Wait before changing its map.'
+  if (e.code === 'MAP_NOT_FOUND') return 'This map no longer exists. Reopen configuration.'
   if (e.code === 'ALREADY_EXISTS') return 'This ID or manufacturer and serial number is already registered.'
   if (e.code === 'NOT_FOUND') return 'This robot is no longer registered.'
   if (e.code === 'INVALID_INPUT' && e.details) return Object.entries(e.details).map(([field, why]) => field + ': ' + why).join(' · ')
@@ -47,24 +62,41 @@ async function save() {
     if (keys.has(label.key)) return error.value = 'Each label key must be unique.'
     keys.add(label.key)
   }
+  const changeMap = original ? assignedMapId.value !== original.assignedMapId : robotMapAssignment.value
+  if (!robotMapAssignment.value && !original && assignedMapId.value) return error.value = 'Map support changed. Reopen registration.'
+  if (!original && robotMapAssignment.value === null) return error.value = 'Waiting for FMS Server capabilities.'
+  if (changeMap) {
+    if (!robotMapAssignment.value || mapError.value || (original && mapLocked.value)) {
+      return error.value = 'Map assignment is unavailable. Reopen configuration and try again.'
+    }
+    if (!maps.saved(assignedMapId.value)) return error.value = 'Select an assigned map.'
+    if (original && original.assignedMapId !== props.robot.assignedMapId) {
+      return error.value = 'Assignment changed. Reopen configuration before editing.'
+    }
+  }
+  const assignment = changeMap ? { assignedMapId: assignedMapId.value } : {}
   const next = Object.fromEntries(labels.value.map(l => [l.key, l.value]))
   busy.value = true
   error.value = ''
   try {
     if (original) {
-      const patch = {}
+      const patch = { ...assignment }
       if (name.value.trim() !== original.name) patch.name = name.value.trim()
       if (JSON.stringify(next) !== JSON.stringify(original.labels)) patch.labels = next
       if (Object.keys(patch).length) {
         const updated = await updateRobot(robotId, patch)
         store.updateConfiguration(updated)
-        msg.success('Configuration saved for ' + robotId)
+        if (changeMap && updated.assignedMapId !== assignment.assignedMapId) {
+          msg.warning('FMS did not confirm the requested map. Check Robot details.')
+        } else msg.success('Configuration saved for ' + robotId)
       }
     } else {
-      const created = await registerRobot({ id: robotId, name: name.value.trim(), ...identity, labels: next })
+      const created = await registerRobot({ id: robotId, name: name.value.trim(), ...identity, labels: next, ...assignment })
       store.addRobot(created)
       mqtt.subscribeRobot(created)
-      msg.success('Registered ' + robotId)
+      if (changeMap && created.assignedMapId !== assignment.assignedMapId) {
+        msg.warning('Registered ' + robotId + ' without confirmation of the requested map. Check Configuration.')
+      } else msg.success('Registered ' + robotId)
       emit('registered', created.id)
     }
     emit('close')
@@ -110,6 +142,22 @@ async function remove() {
         <label>Manufacturer<NInput v-model:value="manufacturer" :disabled="!!original || busy" placeholder="ktc" /></label>
         <label>Serial number<NInput v-model:value="serial" :disabled="!!original || busy" placeholder="amr1" /></label>
       </div>
+      <div class="assignment">
+        <template v-if="robotMapAssignment">
+          <label>Assigned map{{ original ? '' : ' *' }}
+            <NSelect v-model:value="assignedMapId" :options="mapOptions" filterable
+                     :disabled="locked || !!mapError || (!!original && mapLocked)"
+                     :placeholder="original ? 'Not assigned' : 'Select a map'" />
+          </label>
+          <p v-if="mapError">{{ mapError }}</p>
+          <p v-else-if="!mapOptions.length">Create or import a map in Maps first.</p>
+          <p v-else-if="original && mapLocked">Map changes require an idle robot and a current fleet update.</p>
+          <p v-else>Assignment does not load a map or set the robot’s position.</p>
+        </template>
+        <p v-else-if="robotMapAssignment === null">Waiting for FMS Server capabilities…</p>
+        <p v-else>Map assignment is unavailable on this server.{{ original ? '' : ' Registration only adds the robot to the fleet.' }}</p>
+        <p v-if="original">Current map · {{ robot.mapId || 'No report' }}</p>
+      </div>
       <div class="note">
         <p v-if="original">Connection · {{ robot.connection }} · {{ robot.lifecycle }}</p>
         <p v-if="manufacturer.trim() && serial.trim()">MQTT · {{ topic }}/…</p>
@@ -137,7 +185,9 @@ async function remove() {
 <style scoped>
 .configuration { max-height: 73dvh; overflow-y: auto; overflow-wrap: anywhere; }
 .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-label, .note { color: var(--ui-muted); font-size: 12px; }
+.assignment { margin-top: 14px; }
+.assignment p { margin-top: 5px; }
+label, .note, .assignment { color: var(--ui-muted); font-size: 12px; }
 label .n-input { margin-top: 5px; }
 .note { margin: 15px 0; padding: 10px 12px; background: var(--ui-canvas); border-radius: 4px; }
 .line { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 9px; }

@@ -1,5 +1,6 @@
 import { ApiError } from '../client'
 import { pixelToWorld } from '../../lib/nav2meta'
+import { MOCK_ROBOTS } from './registry'
 import * as maps from './maps.mock'
 
 /**
@@ -8,7 +9,6 @@ import * as maps from './maps.mock'
  * Зарегистрированный робот на связи, но, как настоящий после включения, не на графе:
  * его ставят на узел (setPosition), тогда он Idle. Готовность — по правилам fms (availabilityOf).
  */
-const MOCK_ROBOTS = []
 
 function find(id) {
   const robot = MOCK_ROBOTS.find((r) => r.id === id)
@@ -29,6 +29,12 @@ function availabilityOf(robot) {
   if (status.paused) return { state: 'PAUSED', reasons: [] }
   if (status.missionId) return { state: 'BUSY', reasons: [] }
   const mapId = status.pose.mapId
+  if (robot.assignedMapId && !status.localized) {
+    return { state: 'NOT_READY', reasons: [{ code: 'NOT_LOCALIZED', message: 'Set the initial position.' }] }
+  }
+  if (robot.assignedMapId && robot.assignedMapId !== mapId) {
+    return { state: 'NOT_READY', reasons: [{ code: 'MAP_MISMATCH', message: 'Reported map differs from assignment.' }] }
+  }
   const map = mapId ? maps.listMaps().find((m) => m.id === mapId) : null
   if (!map) {
     const message = mapId ? `robot map ${mapId} is not in fms: create the map with this id` : 'robot reports no mapId'
@@ -80,7 +86,12 @@ export function getRobotFactsheet(id) {
   }
 }
 
-export function registerRobot({ id, name, manufacturer, serialNumber, labels }) {
+function checkMap(id) {
+  if (!maps.listMaps().some(m => m.id === id)) throw new ApiError(404, 'MAP_NOT_FOUND', 'Unknown map')
+}
+
+export function registerRobot({ id, name, manufacturer, serialNumber, labels, assignedMapId }) {
+  if (assignedMapId !== undefined) checkMap(assignedMapId)
   if (MOCK_ROBOTS.some((r) => r.id === id || (r.manufacturer === manufacturer && r.serialNumber === serialNumber))) {
     throw new ApiError(409, 'ALREADY_EXISTS', 'robot_id or manufacturer + serial_number already registered')
   }
@@ -91,12 +102,14 @@ export function registerRobot({ id, name, manufacturer, serialNumber, labels }) 
     manufacturer,
     serialNumber,
     labels: labels || {},
+    assignedMapId: assignedMapId || null,
     lifecycle: 'ACTIVE',
     createdAt: now,
     updatedAt: now,
     status: {
       connection: 'ONLINE', operatingMode: 'AUTOMATIC',
-      pose: { x: 0, y: 0, theta: 0, mapId: maps.listMaps()[0]?.id || '' }, localized: true, lastNodeId: '',
+      pose: { x: 0, y: 0, theta: 0, mapId: assignedMapId ? '' : maps.listMaps()[0]?.id || '' },
+      localized: !assignedMapId, lastNodeId: '',
       driving: false, paused: false,
       power: { stateOfCharge: 80, charging: false, voltage: 48, range: null },
       safety: { emergencyStop: 'NONE', fieldViolation: false },
@@ -110,8 +123,13 @@ export function registerRobot({ id, name, manufacturer, serialNumber, labels }) 
   return withAvailability(robot)
 }
 
-export function updateRobot(id, { name, labels }) {
+export function updateRobot(id, { name, labels, assignedMapId }) {
   const robot = find(id)
+  if (assignedMapId !== undefined) {
+    checkMap(assignedMapId)
+    if (robot.status.missionId || robot.status.driving) throw new ApiError(409, 'ROBOT_BUSY', 'Robot is busy')
+    robot.assignedMapId = assignedMapId
+  }
   if (name !== undefined) robot.name = name || robot.id
   if (labels !== undefined) robot.labels = labels
   robot.updatedAt = new Date().toISOString()
@@ -145,6 +163,7 @@ export function setPosition(id, { mapId, nodeId, theta }) {
   if (!node) throw new ApiError(400, 'INVALID_INPUT', 'some fields are invalid', { nodeId: `no node ${nodeId} on map ${mapId}` })
 
   const robot = find(id)
+  if (robot.assignedMapId && robot.assignedMapId !== mapId) throw new ApiError(409, 'MAP_MISMATCH', 'Check the assigned map')
   if (robot.status.missionId) {
     throw new ApiError(409, 'ROBOT_BUSY', `robot ${id} is executing mission ${robot.status.missionId}; cancel it first`)
   }
@@ -152,6 +171,8 @@ export function setPosition(id, { mapId, nodeId, theta }) {
 
   const { x, y } = pixelToWorld(map.meta, node.u, node.v, map.height)
   robot.status.pose = { x, y, theta: theta ?? node.theta ?? robot.status.pose.theta, mapId }
+  robot.status.localized = true
+  robot.status.lastStateAt = new Date().toISOString()
   robot.status.lastNodeId = nodeId
   return {}
 }

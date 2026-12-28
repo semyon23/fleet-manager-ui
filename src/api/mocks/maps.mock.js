@@ -1,3 +1,4 @@
+import { MOCK_ROBOTS } from './registry'
 import { ApiError } from '../client'
 
 /**
@@ -85,6 +86,7 @@ export function updateMap(id, patch) {
 }
 
 export function deleteMap(id) {
+  if (MOCK_ROBOTS.some(r => r.assignedMapId === id)) throw new ApiError(409, 'INVALID_STATE', 'Reassign robots before deleting this map')
   const list = readAll()
   find(list, id)
   writeAll(list.filter((m) => m.id !== id))
