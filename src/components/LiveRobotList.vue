@@ -1,12 +1,15 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { availabilityOf, batteryColor } from '../lib/availability'
+import { robotSearchText } from '../lib/fleet'
 
 const props = defineProps({
   robots: { type: Array, required: true },
   selectedId: { type: String, default: null },
   emptyMessage: { type: String, default: 'No registered robots' },
+  goalText: Function,
 })
+const filter = defineModel('filter')
 const emit = defineEmits(['select', 'close'])
 
 
@@ -14,7 +17,8 @@ const query = ref('')
 
 const matching = computed(() => {
   const search = query.value.trim().toLowerCase()
-  return search ? props.robots.filter(robot => robot.id.toLowerCase().includes(search)) : props.robots
+  return search ? props.robots.filter(r => robotSearchText(r).includes(search) ||
+    r.mission?.toLowerCase().includes(search) || props.goalText(r).includes(search)) : props.robots
 })
 
 function reset() { query.value = '' }
@@ -24,9 +28,19 @@ defineExpose({ reset })
 <template>
   <aside id="live-map-robot-list" aria-label="Robots" @keydown.esc.stop="emit('close')">
     <div class="search">
-      <input v-model="query" type="search" aria-label="Search robots by ID" placeholder="Search robots by ID" />
+      <input v-model="query" type="search" aria-label="Search robots by ID, name, manufacturer, serial, label, load, mission or goal"
+             placeholder="Robot, load, mission, goal" title="ID, name, manufacturer, serial number, label, load ID, mission ID or goal" />
       <button title="Close robot list" aria-label="Close robot list" @click="emit('close')">×</button>
     </div>
+    <select v-model="filter" aria-label="Robot activity">
+      <option value="all">All robots</option>
+      <option value="loaded">With load</option>
+      <option value="unreported">No load reported</option>
+      <option value="mission">With mission</option>
+      <option value="idle">Without mission</option>
+      <option value="charging">Charging</option>
+      <option value="manual">Manual</option>
+    </select>
     <ul v-if="matching.length" aria-label="Fleet robots">
       <li v-for="robot in matching" :key="robot.id">
         <button :aria-pressed="robot.id === selectedId" :title="robot.id" @click="emit('select', robot.id)">
@@ -48,6 +62,7 @@ defineExpose({ reset })
 aside { min-width: 0; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--ui-border); background: var(--ui-surface); }
 .search { display: flex; padding: 10px 6px 10px 10px; gap: 6px; border-bottom: 1px solid var(--ui-border); }
 input { flex: 1; min-width: 0; background: var(--ui-canvas); padding: 6px 9px; border: 1px solid var(--ui-border); border-radius: 4px; }
+select { margin: 8px 10px; padding: 5px 7px; color: var(--ui-text); background: var(--ui-surface); border: 1px solid var(--ui-border); border-radius: 4px; }
 button { cursor: pointer; }
 .search button { width: 26px; font-size: 19px; }
 ul { overflow-y: auto; }

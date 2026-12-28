@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { releasedPoints, plannedPoints, goalPoints, toPolyline, routePolylines, routeGeometry, lastKnownProgress, nextRoutePoint } from '../../src/lib/robotRoutes'
+import { remainingStops, releasedPoints, plannedPoints, goalPoints, toPolyline, routePolylines, routeGeometry, lastKnownProgress, nextRoutePoint } from '../../src/lib/robotRoutes'
 
 // a ─ b ─ c ─ d по оси x, шаг 10
 const nodes = { a: { x: 0, y: 0 }, b: { x: 10, y: 0 }, c: { x: 20, y: 0 }, d: { x: 30, y: 0 } }
@@ -55,7 +55,7 @@ describe('robotRoutes — route nodes to points on the map', () => {
 
   it('goals with positions, unknown goals skipped', () => {
     expect(goalPoints(route(['a'], { goals: ['b', 'nope', 'd'] }), position))
-      .toEqual([{ id: 'b', x: 10, y: 0 }, { id: 'd', x: 30, y: 0 }])
+      .toMatchObject([{ id: 'b', x: 10, y: 0, steps: [1] }, { id: 'd', x: 30, y: 0, steps: [3] }])
   })
 
   it('polyline points attribute', () => {
@@ -104,4 +104,19 @@ describe('Live Map traffic overlays', () => {
     expect(shape.goals[0].final).toBe(false)
     expect(shape.releasedFrom({x:2,y:4})).toEqual(['20,0 30,0'])
   })
+})
+
+it('keeps individual actions for repeated stops and never borrows an action from a different target', () => {
+  const snapshot = route(['a'], { stepIndex:1, goals:['a','b','a'] })
+  const mission = { currentStep:1, steps:['d','a','c','a'].map((nodeId,i) => ({ nodeId, actions:[{ actionType:'a'+i }] })) }
+  expect(goalPoints(snapshot,position)).toMatchObject([
+    {id:'a',steps:[2,4],current:true,final:true}, {id:'b',steps:[3],current:false,final:false},
+  ])
+  expect(remainingStops(snapshot,mission)).toEqual([
+    { id:'a', number:2, actions:[{ actionType:'a1' }] },
+    { id:'b', number:3, actions:null },
+    { id:'a', number:4, actions:[{ actionType:'a3' }] },
+  ])
+  expect(remainingStops(null,mission).map(stop => stop.id)).toEqual(['a','c','a'])
+  expect(remainingStops(null,null)).toEqual([])
 })

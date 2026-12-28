@@ -20,6 +20,11 @@ const layers = defineModel({ type: Object, required: true })
     <div class="groups">
       <fieldset v-for="[title, options] in sections" :key="title">
         <legend>{{ title }}</legend>
+        <select v-if="title === 'FMS routes'" v-model="layers.routeMode" aria-label="Route display">
+          <option value="highlight">Highlight selected</option>
+          <option value="all">All routes</option>
+          <option value="selected">Selected route</option>
+        </select>
         <NCheckbox v-for="[key, label] in options" :key="key" :checked="layers[key]"
                    @update:checked="value => layers = { ...layers, [key]: value }">
           <i v-if="['routes','planned','robotPath','intermediate'].includes(key)" :class="key" aria-hidden="true"></i>
@@ -33,6 +38,7 @@ const layers = defineModel({ type: Object, required: true })
 
 <style scoped>
 .layers { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+select { color: var(--ui-text); background: var(--ui-surface); border: 1px solid var(--ui-border); border-radius: 4px; padding: 5px 8px; }
 .groups { max-height: min(74dvh, 550px); max-width: 77vw; overflow: auto; padding: 2px 6px; }
 fieldset { display: grid; gap: 7px; padding: 4px 0; }
 fieldset + fieldset { margin-top: 10px; }

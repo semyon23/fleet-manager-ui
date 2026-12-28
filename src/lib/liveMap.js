@@ -32,6 +32,7 @@ export function mapRoads({ waypoints = [], stations = [], edges = [] }, padding)
     const id = JSON.stringify([edge.from, edge.to].sort())
     const road = pairs.get(id)
     if (road) {
+      road.edges.push(edge)
       if (road.from !== edge.from) road.twoWay = true
       continue
     }
@@ -40,7 +41,7 @@ export function mapRoads({ waypoints = [], stations = [], edges = [] }, padding)
     const x = padding + a.u
     const y = padding + a.v
     pairs.set(id, {
-      id, from: edge.from, to: edge.to, twoWay: false, x, y,
+      id, from: edge.from, to: edge.to, twoWay: false, edges: [edge], x, y,
       d: `M${x} ${y}l${dx} ${dy}`,
       length: Math.hypot(dx, dy), angle: Math.atan2(dy, dx) * 180 / Math.PI,
     })

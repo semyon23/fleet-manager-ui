@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { NButton, NModal } from 'naive-ui'
-import { nextRoutePoint } from '../../lib/robotRoutes'
+import { nextRoutePoint, remainingStops } from '../../lib/robotRoutes'
 import { useAlarmsStore } from '../../stores/alarms'
 import { availabilityOf, batteryColor } from '../../lib/availability'
 import { severityOf } from '../../lib/alarms'
@@ -20,11 +20,18 @@ const props = defineProps({
   stale: Boolean,
   routesStale: Boolean,
   pollError: Boolean,
+  nodes: Map,
 })
+defineEmits(['locate'])
 const alarms = useAlarmsStore()
 const active = computed(() => alarms.sorted.filter(a => a.active && a.robotId === props.robot.id))
 const state = computed(() => availabilityOf(props.robot))
 const mission = computed(() => props.snapshot.mission)
+const stops = computed(() => {
+  if (!props.nodes || props.map?.id !== props.robot.mapId || props.stale) return []
+  return remainingStops(props.routesStale ? null : props.route, mission.value)
+    .map(step => ({ ...step, object: props.nodes.get(step.id) }))
+})
 const step = computed(() => {
   const index = mission.value?.currentStep
   if (Number.isInteger(index) && mission.value.steps[index]) {
@@ -100,6 +107,21 @@ const placing = ref(false)
       <span>{{ traffic.station?.name || traffic.finalId }}</span>
     </div>
     <div class="line muted"><span>Progress</span><span>{{ traffic.source }}</span></div>
+    <details v-if="stops.length" :key="robot.mission" class="stops">
+      <summary>Route details · {{ stops.length }} remaining</summary>
+      <button v-for="stop in stops" :key="stop.number" :disabled="!stop.object"
+              @click="$emit('locate', stop.object)">
+        <span>{{ stop.number }}</span>
+        <span>{{ stop.id }}{{ stop.object?.raw.name ? ' · ' + stop.object.raw.name : '' }}
+          <small v-if="!stop.object">Not on this map</small>
+          <small v-else-if="stop.actions">{{ stop.actions.map(a => a.actionType).join(', ') || 'Move' }}</small>
+        </span>
+      </button>
+    </details>
+    <div v-if="!routesStale && route?.nextMissionId" class="line">
+      <span>Next mission</span>
+      <RouterLink :to="{ name: 'missions', query: { missionId: route.nextMissionId } }">{{ route.nextMissionId }}</RouterLink>
+    </div>
   </section>
 
   <section>
@@ -146,6 +168,11 @@ h3 { font-size: 12px; margin-bottom: 5px; font-weight: 400; }
 time { font-size: 11px; }
 a, button { color: var(--ui-link); white-space: nowrap; cursor: pointer; }
 a:hover { text-decoration: underline; }
+.stops summary { color: var(--ui-link); padding: 6px 0; cursor: pointer; }
+.stops button { display: grid; grid-template-columns: 24px minmax(0, 1fr); text-align: left; width: 100%; padding: 6px; white-space: normal; border-top: 1px solid var(--ui-border); }
+.stops button:hover:enabled { background: var(--ui-hover); }
+.stops button:disabled, .stops small { color: var(--ui-muted); cursor: default; }
+.stops small { display: block; font-size: 12px; }
 .actions { flex-wrap: wrap; padding: 14px; }
 .alarm a:hover { text-decoration: underline; }
 .alarm { margin-top: 8px; padding-left: 9px; border-left: 2px solid; }

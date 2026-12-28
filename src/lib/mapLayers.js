@@ -13,7 +13,7 @@ export const layerGroups = [
 export const defaultLayers = {
   ...defaultZoneLayers, background: true, grid: true, roads: true, nodeLabels: false, stations: true, stationLabels: true,
   storage:true, equipment:true, interactions:false,
-  routes: true, planned: true, goals: true, robotLabels: true, missions: true, robotPath: true, intermediate: true,
+  routeMode: 'highlight', routes: true, planned: true, goals: true, robotLabels: true, missions: true, robotPath: true, intermediate: true,
 }
 const key = 'fm.liveMap.layers'
 

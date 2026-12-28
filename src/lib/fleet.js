@@ -2,6 +2,24 @@ import { availabilityOf, availabilityStateOf } from './availability'
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 
+export function robotSearchText(r) {
+  return [r.id, r.name, r.manufacturer, r.serialNumber,
+    ...Object.entries(r.labels || {}).map(([key, value]) => key + '=' + value),
+    ...(r.loads || []).map(load => load.loadId)].join('\n').toLowerCase()
+}
+
+export function matchesLiveFilter(robot, filter) {
+  switch (filter) {
+    case 'loaded': return !!robot.loads?.length
+    case 'unreported': return !!robot.lastStateAt && !robot.loads?.length
+    case 'mission': return !!robot.mission
+    case 'idle': return !!robot.lastStateAt && !robot.mission
+    case 'charging': return robot.charging || availabilityStateOf(robot) === 'CHARGING'
+    case 'manual': return robot.operatingMode === 'MANUAL'
+    default: return true
+  }
+}
+
 export function fleetRows(robots, maps, alarms) {
   const names = new Map(maps.map(m => [m.id, m.name]))
   const counts = new Map()
@@ -10,9 +28,7 @@ export function fleetRows(robots, maps, alarms) {
   }
   return robots.map(r => ({
     id: r.id, name: r.name, state: availabilityStateOf(r), status: availabilityOf(r),
-    searchText: [r.id, r.name, r.manufacturer, r.serialNumber,
-      ...Object.entries(r.labels || {}).map(([key, value]) => key + '=' + value),
-      ...(r.loads || []).map(load => load.loadId)].join('\n').toLowerCase(),
+    searchText: robotSearchText(r),
     load: r.loads?.length ? 'reported' : r.lastStateAt ? 'unreported' : 'unknown',
     reasons: r.availability?.reasons?.map(reason => reason.message || reason.code).join('\n'),
     mode: r.operatingMode, mapId: r.mapId, map: names.get(r.mapId) || r.mapId,

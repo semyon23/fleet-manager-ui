@@ -23,7 +23,7 @@ function robot(id, state, x, theta) {
 }
 
 async function openLiveMap(page, fleet = [robot('AMR-07', 'IDLE', 4, Math.PI / 2), robot('AMR-12', 'CHARGING', 16, 0)],
-                           { waypoints = [], edges = [], stations = [], zones = [], routes = [], missions = [], alarms = [] } = {}) {
+                           { waypoints = [], edges = [], stations = [], zones = [], routes = [], missions = [], alarms = [], extraMaps = [] } = {}) {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.route('**/config.js', route => route.fulfill({
     contentType: 'application/javascript',
@@ -31,13 +31,14 @@ async function openLiveMap(page, fleet = [robot('AMR-07', 'IDLE', 4, Math.PI / 2
   }))
   const responses = {
     '/api/health': { status: 'OK' },
-    '/api/fms/maps': [map],
+    '/api/fms/maps': [map, ...extraMaps],
     '/api/fms/maps/workshop': { ...map, waypoints, edges, stations, zones, pgmDataUrl: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="200" height="160"%3E%3Crect width="200" height="160" fill="gray"/%3E%3C/svg%3E' },
     '/api/fms/robots': fleet,
     '/api/fms/missions': { items: missions, nextCursor: null },
     '/api/fms/routes': { items: routes },
   }
   for (const mission of missions) responses[`/api/fms/missions/${mission.id}`] = mission
+  for (const extra of extraMaps) responses[`/api/fms/maps/${extra.id}`] = { ...responses['/api/fms/maps/workshop'], ...extra }
   await page.route('**/api/**', route => {
     const { pathname: path, searchParams } = new URL(route.request().url())
     if (path === '/api/fms/alarms') {
@@ -707,4 +708,155 @@ test('Waiting keeps the selected robot when the operator switches browser tabs',
   await expect(page.getByRole('button',{name:'Waiting (1)'})).toHaveAttribute('aria-pressed','true')
   await expect(details).toBeVisible({timeout:2000})
   await expect(details).toContainText('Waiting for traffic clearance')
+})
+
+function inspectionFixture() {
+  const data = trafficFixture()
+  data.fleet[0].name = 'Shuttle'
+  data.fleet[0].serialNumber = 'SN-042'
+  data.fleet[0].labels = { cell: 'West' }
+  data.fleet[0].status.loads = [{ loadId: 'PAL-57', loadType: 'EUR' }]
+  data.stations[0].interactionNodeIds = ['C', 'D']
+  data.stations.push({ id: 'P1', name: 'Bay 1', kind: 'parking', u: 44, v: 130 })
+  data.edges.push({ id: 'AB2', from: 'A', to: 'B', maxSpeed: 0.6 })
+  data.missions[0].steps = [{nodeId: 'A'}, {nodeId:'C'}, {nodeId:'S',actions:[{actionType:'drop'}]}, {nodeId:'C'}]
+  data.missions[0].currentStep = 1
+  Object.assign(data.routes[0], { goals: ['C','S','C'], stepIndex: 1, nextMissionId: 'M-next' })
+  data.routes.push({ ...data.routes[0], robotId: 'R2', missionId: 'M1', stepIndex: 0,
+    goals: ['C', 'S'], released: { nodes: ['B'], edges: [] }, planned: { nodes: ['B', 'A'], edges: ['BA'] } })
+  data.zones = [{ id: 'Z1', name: 'Slow area', type: 'SPEED_LIMIT', maximumSpeed: 0.4,
+    vertices: [{ u: 12, v: 10 }, { u: 65, v: 10 }, { u: 45, v: 46 }] }]
+  return data
+}
+
+test('Live inspection combines fleet filters, numbered stops, follow and route visibility', async ({page}) => {
+  const data = inspectionFixture()
+  await page.setViewportSize({width:1366, height:768})
+  await openLiveMap(page, data.fleet, data)
+  await page.getByRole('button', {name:'Busy (2)'}).click()
+  const search = page.getByRole('searchbox', {name:/Search robots/})
+  const list = page.getByRole('list', {name:'Fleet robots'}).getByRole('button')
+  await page.getByLabel('Robot activity').selectOption('loaded')
+  await expect(page.locator('.robot-marker')).toHaveCount(1)
+  for (const term of ['shuttle','sn-042','cell=west','PAL-57','M0','C']) {
+    await search.fill(term)
+    await expect(list).toHaveCount(1)
+  }
+  await search.fill('Dock 2')
+  await expect(list).toHaveCount(0)
+  await page.getByLabel('Robot activity').selectOption('all')
+  await expect(list).toHaveCount(1)
+  await expect(list).toContainText('R2')
+  await search.fill('pal-57')
+  await list.click()
+  await expect(page.locator('.step-number')).toHaveText(['2 · 4','3'])
+  await expect(page.locator('.current-goal')).toHaveCount(1)
+  const details = page.locator('#live-map-robot-details')
+  await expect(details.getByText('M-next')).toHaveAttribute('href', /missionId=M-next/)
+  await details.getByText(/Route details/).click()
+  await details.getByRole('button', {name:/Dock 2.*drop/}).click()
+  const follow = page.getByRole('button',{name:'Follow selected robot'})
+  await expect(follow).toHaveAttribute('aria-pressed','false')
+  await expect(page.locator('.object-focus circle')).toBeVisible()
+  await follow.click()
+  await expect(follow).toHaveAttribute('aria-pressed','true')
+  await page.getByRole('button',{name:'Layers'}).click()
+  const mode = page.getByLabel('Route display')
+  await expect(mode).toHaveValue('highlight')
+  await mode.selectOption('selected')
+  await expect(page.locator('.fleet-route')).toHaveCount(1)
+  await mode.selectOption('all')
+  await expect(page.locator('.fleet-route')).toHaveCount(2)
+  await expect(page.locator('.fleet-route[data-robot-id="R2"]')).toHaveAttribute('opacity','1')
+})
+
+test('Live inspection reads separate lane IDs, live route users and legacy station links without writes', async ({page}) => {
+  const data = inspectionFixture()
+  const writes = []
+  page.on('request', r => { if (r.method() !== 'GET') writes.push(r.url()) })
+  await page.addInitScript(()=>localStorage.setItem('fm.theme','light'))
+  await openLiveMap(page, data.fleet, data)
+  const card = page.getByRole('complementary', {name:'Map object'})
+  const find = async term => {
+    await page.getByRole('button', {name:'Search map',exact:true}).click()
+    const field = page.getByRole('searchbox', {name:'Find map object'})
+    await field.fill(term)
+    await field.press('Enter')
+  }
+  await find('AB2')
+  await expect(card).toContainText('Two-way')
+  await expect(card).toContainText('6.00 m')
+  await expect(card).toContainText('0.6 m/s')
+  await expect(card.locator('section').filter({hasText:'AB · A → B'})).toContainText('R1Released')
+  await expect(card.locator('section').filter({hasText:'BA · B → A'})).toContainText('R2Planned')
+  await expect(card.locator('section').filter({hasText:'AB2 · A → B'})).toContainText('No reported routes')
+  await find('parking')
+  await expect(card).toContainText('Bay 1')
+  await find('Slow area')
+  await expect(card).toContainText('0.4 m/s')
+  await find('dock 2')
+  await expect(card).toContainText('Interaction points')
+  await expect(card).toContainText('R1Goal')
+  await card.getByRole('button',{name:'C',exact:true}).click()
+  await expect(card).toContainText('Waypoint · C')
+  await expect(card).toContainText('Serves stations')
+  await card.getByRole('button',{name:/R1/}).click()
+  await expect(page.locator('#live-map-robot-details h2')).toHaveText('R1')
+  await expect(card).toHaveCount(0)
+  expect(writes).toEqual([])
+})
+
+test('Live inspection ignores a drag, picks a road at screen scale and labels stale results', async ({page}) => {
+  const data = inspectionFixture()
+  await openLiveMap(page, data.fleet, data)
+  const inspect = page.getByRole('button', {name:'Inspect',exact:true})
+  await inspect.click()
+  const card = page.getByRole('complementary', {name:'Map object'})
+  const road = page.locator('.map-road[data-two-way="true"]')
+  const middle = () => road.evaluate(el => {
+    const p = el.getPointAtLength(el.getTotalLength() / 2).matrixTransform(el.getScreenCTM())
+    return {x:p.x, y:p.y}
+  })
+  await page.getByRole('button',{name:'Zoom in'}).click()
+  const start = await middle()
+  await page.mouse.move(start.x,start.y)
+  await page.mouse.down()
+  await page.mouse.move(start.x + 42,start.y + 22,{steps:4})
+  await page.mouse.up()
+  await expect(card).toHaveCount(0)
+  const end = await middle()
+  await page.mouse.click(end.x,end.y)
+  await expect(card).toContainText('Road · AB')
+  await page.route('**/api/fms/routes?**', r => r.fulfill({ status:503, json:{} }))
+  await expect(card).toContainText('Last known routes')
+  await expect(card).toContainText('Last known · Released')
+  await page.keyboard.press('Escape')
+  await expect(card).toHaveCount(0)
+  await expect(inspect).toHaveAttribute('aria-pressed','false')
+})
+
+test('Live inspection clears selection on a map change even with identical edge IDs', async ({page}) => {
+  const data = inspectionFixture()
+  data.extraMaps = [{ ...map, id:'annex', name:'Annex', stations:[{ id:'S', name:'West bay', kind:'parking', u:40, v:40 }] }]
+  await openLiveMap(page, data.fleet, data)
+  const search = page.getByRole('button',{name:'Search map',exact:true})
+  const field = page.getByLabel('Find map object')
+  const card = page.getByRole('complementary',{name:'Map object'})
+  await search.click()
+  await field.fill('AB')
+  await field.press('Enter')
+  await expect(card).toContainText('R1')
+  await page.locator('.map-picker').click()
+  await page.locator('.n-base-select-option:visible').filter({hasText:'Annex'}).click()
+  await expect(card).toHaveCount(0)
+  await expect(page.locator('.object-focus')).toHaveCount(0)
+  await search.click()
+  await field.fill('Dock 2')
+  await expect(page.getByText('No matching objects on this map')).toBeVisible()
+  await field.fill('AB')
+  await field.press('Enter')
+  await expect(card).toContainText('No reported routes')
+  await expect(card).not.toContainText('R1')
+  await page.keyboard.press('Escape')
+  await expect(card).toHaveCount(0)
 })

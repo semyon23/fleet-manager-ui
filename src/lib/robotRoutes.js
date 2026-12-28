@@ -40,7 +40,32 @@ export function plannedPoints(route, position, { keepGaps = false } = {}) {
 }
 
 export function goalPoints(route, position) {
-  return (route?.goals || []).map((id) => ({ id, ...position(id) })).filter((p) => p.x !== undefined)
+  // Keep the original step numbers across missing coordinates and repeated visits.
+  const grouped = new Map()
+  route?.goals.forEach((id, i) => {
+    const point = position(id)
+    if (!point) return
+    if (!grouped.has(id)) grouped.set(id, { id, ...point, steps: [], current: false, final: false })
+    const goal = grouped.get(id)
+    goal.steps.push(route.stepIndex + i + 1)
+    if (i === 0) goal.current = true
+    if (i === route.goals.length - 1) goal.final = true
+  })
+  for (const goal of grouped.values()) {
+    const steps = goal.steps
+    goal.label = steps.length <= 4 ? steps.join(' · ') : steps.slice(0, 2).join(' · ') + ' +' + (steps.length - 2)
+  }
+  return [...grouped.values()]
+}
+
+export function remainingStops(route, mission) {
+  const first = route?.stepIndex ?? mission?.currentStep
+  if (!Number.isInteger(first) || first < 0) return []
+  const goals = route?.goals.length ? route.goals : mission?.steps.slice(first).map(step => step.nodeId) || []
+  return goals.map((id, i) => {
+    const step = mission?.steps[first + i]
+    return { id, number: first + i + 1, actions: step?.nodeId === id ? step.actions : null }
+  })
 }
 
 export function toPolyline(points) {
@@ -90,9 +115,7 @@ export function routeGeometry(route, position) {
   return {
     next: point ? { ...next, ...point } : null,
     planned: routePolylines(plannedPoints(route, position, { keepGaps: true })),
-    goals: goalPoints(route, position).map(goal => ({
-      ...goal, current: goal.id === route.goals[0], final: goal.id === route.goals.at(-1),
-    })),
+    goals: goalPoints(route, position),
     releasedFrom(start = original) {
       if (!start) return routePolylines(ahead)
       return tail ? [`${start.x},${start.y} ${tail}`, ...rest] : rest
