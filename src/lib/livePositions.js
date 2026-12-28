@@ -1,14 +1,47 @@
-/**
- * Индикатор «живые позы» в строке состояния: идут ли позы роботов из MQTT (контракт 10). Без них Live Map живёт
- * только опросом REST раз в 5 с — роботы прыгают. Подсказка говорит, что проверить в config.js.
- */
+import { hasPosition, isLastReported } from './fleet'
+
+export const MQTT_PRIORITY_MS = 3000
 export const NO_DATA_MS = 10_000
+
+// REST has the Dispatch state timestamp, not a separate pose measurement timestamp.
+export function positionInfo(robot, now, pollSeconds) {
+  if (!hasPosition(robot)) return null
+  const mqtt = robot.poseSource === 'MQTT'
+  const at = mqtt ? robot.mqttPoseAt : Date.parse(robot.lastStateAt)
+  const limit = mqtt ? NO_DATA_MS : Math.max(NO_DATA_MS, 2 * pollSeconds * 1000)
+  const age = Number.isFinite(at) && at <= now + 1000 ? Math.max(0, now - at) : null
+  return { source: mqtt ? 'MQTT' : 'REST', age, stale: age == null || age >= limit }
+}
+
+export function positionCounts(robots, now, pollSeconds, connectedAt) {
+  const stale = new Set()
+  let online = 0, live = 0, missing = 0
+  for (const robot of robots) {
+    if (isLastReported(robot)) continue
+    online++
+    const info = positionInfo(robot, now, pollSeconds)
+    if (!info) { missing++; continue }
+    if (info.stale) stale.add(robot.id)
+    if (connectedAt != null && robot.mqttPoseAt >= connectedAt &&
+        robot.mqttPoseAt <= now + 1000 && now - robot.mqttPoseAt < NO_DATA_MS) live++
+  }
+  return { online, live, stale, missing }
+}
+
+export function positionAge(ms) {
+  if (ms == null) return 'Unknown'
+  const seconds = Math.floor(ms / 1000)
+  if (seconds < 60) return seconds + ' s ago'
+  if (seconds < 3600) return Math.floor(seconds / 60) + ' min ago'
+  if (seconds < 86400) return Math.floor(seconds / 3600) + ' h ago'
+  return Math.floor(seconds / 86400) + ' d ago'
+}
 
 /**
  * mqtt — { state, lastError, lastPoseAt } из useRobotMqtt; onlineRobots — сколько роботов на связи;
  * hasPassword — вписан ли mqttPassword. → { level: 'ok'|'warn'|'error'|'off', label, hint }
  */
-export function livePositionsStatus({ state, lastError, lastPoseAt, onlineRobots, hasPassword, prefix, now }) {
+export function livePositionsStatus({ state, lastError, lastPoseAt, onlineRobots, liveRobots, hasPassword, prefix, now }) {
   if (state === 'disabled' || state === 'idle') {
     return { level: 'off', label: 'Off', hint: 'Live positions are off. Check demo mode and MQTT in Settings → Connection.' }
   }
@@ -23,13 +56,17 @@ export function livePositionsStatus({ state, lastError, lastPoseAt, onlineRobots
     }
   }
   if (state === 'connecting') return { level: 'warn', label: 'Connecting…', hint: 'Connecting to the MQTT broker' }
-  if (onlineRobots > 0 && (!lastPoseAt || now - lastPoseAt > NO_DATA_MS)) {
+  const noPositions = liveRobots != null ? liveRobots === 0 : !lastPoseAt || now - lastPoseAt >= NO_DATA_MS
+  if (onlineRobots > 0 && noPositions) {
     return {
       level: 'warn',
       label: 'No positions',
       hint: `Connected to the broker, but no positions on ${prefix}/+/+/visualization for ${NO_DATA_MS / 1000} s. ` +
         'Check mqttInterface / mqttVersion in config.js against the robot topics.',
     }
+  }
+  if (liveRobots < onlineRobots) {
+    return { level: 'warn', label: 'Partial', hint: `Recent MQTT positions for ${liveRobots} of ${onlineRobots} online robots.` }
   }
   return { level: 'ok', label: 'Online', hint: 'Live robot positions from the MQTT broker' }
 }

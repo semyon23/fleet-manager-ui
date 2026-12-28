@@ -1,89 +1,81 @@
-import { ref, computed, onMounted, onBeforeUnmount, readonly } from 'vue'
-import { checkServer } from '../lib/connections'
+import { ref, computed, readonly, shallowRef } from 'vue'
+import { readHealth } from '../lib/connections'
+import { checkFailure, serverHealth } from '../lib/serverHealth'
 import { getMockMode, getBaseUrl } from '../api/client'
-
-/**
- * Пингует бэк раз в PING_MS, определяет 4 состояния: online / degraded / offline / mock.
- * Правило (по договорённости с Семёном 2026-09-01):
- *   - GET /api/health возвращает 200 за <2сек → online (зелёный)
- *   - GET /api/health возвращает 200 за >=2сек → degraded (жёлтый)
- *   - 3 подряд провала (сеть/таймаут/5xx/404) → offline (красный)
- *   - localStorage mock mode → mock (амбер-пульс)
- *
- * Singleton — один инстанс на всё приложение. Импортируется в топбаре и в других
- * местах если нужно; startPing() вызвать один раз в App.vue.onMounted.
- */
 
 const PING_MS = 3000
 const TIMEOUT_MS = 2800
-const DEGRADED_MS = 2000
 const FAIL_THRESHOLD = 3
 
-const state = ref('unknown')  // 'online' | 'degraded' | 'offline' | 'mock' | 'unknown'
+// App owns a single polling loop. A failed gateway check says nothing about individual services.
+const state = ref('unknown')
 const latencyMs = ref(null)
 const lastCheckedAt = ref(null)
+const lastSuccessAt = ref(null)
+const services = shallowRef(null)
+const reason = ref('')
 let failStreak = 0
 let timer = null
+let pending = null
 
 async function pingOnce() {
+  if (pending) return
   if (getMockMode()) {
     state.value = 'mock'
-    latencyMs.value = null
-    lastCheckedAt.value = new Date()
     return
   }
   const controller = new AbortController()
-  const to = setTimeout(() => controller.abort(), TIMEOUT_MS)
-  const t0 = performance.now()
+  pending = controller
+  const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS)
+  const start = performance.now()
   try {
-    const status = await checkServer(getBaseUrl(), controller.signal)
-    const dt = performance.now() - t0
-    latencyMs.value = Math.round(dt)
-    lastCheckedAt.value = new Date()
+    const data = await readHealth(getBaseUrl(), controller.signal)
+    if (pending !== controller) return
+    const elapsed = performance.now() - start
+    const result = serverHealth(data, elapsed)
+    latencyMs.value = Math.round(elapsed)
     failStreak = 0
-    state.value = status === 'DEGRADED' || dt >= DEGRADED_MS ? 'degraded' : 'online'
-  } catch (_e) {
+    state.value = result.state
+    services.value = result.services
+    reason.value = result.reason
+    lastSuccessAt.value = new Date()
+  } catch (e) {
+    if (pending !== controller) return
     latencyMs.value = null
-    lastCheckedAt.value = new Date()
+    services.value = null
     failStreak++
-    if (failStreak >= FAIL_THRESHOLD) state.value = 'offline'
+    state.value = failStreak >= FAIL_THRESHOLD ? 'offline' : 'degraded'
+    reason.value = checkFailure(e) + (failStreak < FAIL_THRESHOLD ? ' · Retrying…' : '')
   } finally {
-    clearTimeout(to)
+    clearTimeout(timeout)
+    if (pending === controller) {
+      lastCheckedAt.value = new Date()
+      pending = null
+    }
   }
 }
 
 function startPing() {
-  if (timer) return
+  if (timer !== null) return
   pingOnce()
   timer = setInterval(pingOnce, PING_MS)
 }
 function stopPing() {
-  if (timer) { clearInterval(timer); timer = null }
+  clearInterval(timer)
+  timer = null
+  pending?.abort()
+  pending = null
 }
 
+const colors = { online:'#22c55e', degraded:'#eab308', offline:'#ef4444', mock:'#f59e0b', unknown:'#94a3b8' }
+const labels = { online:'Connected', offline:'Not connected', mock:'Local mocks', unknown:'Checking…' }
 export function useBackendHealth() {
-  onMounted(startPing)
-  onBeforeUnmount(() => { /* singleton — не останавливаем при unmount отдельного компонента */ })
   return {
-    state: readonly(state),
-    latencyMs: readonly(latencyMs),
-    lastCheckedAt: readonly(lastCheckedAt),
-    startPing,
-    stopPing,
-    // Доп. computed для UI
-    color: computed(() => (
-      state.value === 'online' ? '#22c55e' :
-      state.value === 'degraded' ? '#eab308' :
-      state.value === 'offline' ? '#ef4444' :
-      state.value === 'mock' ? '#f59e0b' :
-      '#94a3b8'
-    )),
-    label: computed(() => (
-      state.value === 'online' ? 'Connected' :
-      state.value === 'degraded' ? 'Slow connection' :
-      state.value === 'offline' ? 'Not connected' :
-      state.value === 'mock' ? 'Local mocks' :
-      'Checking…'
-    )),
+    state: readonly(state), latencyMs: readonly(latencyMs),
+    lastCheckedAt: readonly(lastCheckedAt), lastSuccessAt: readonly(lastSuccessAt),
+    services: readonly(services), reason: readonly(reason),
+    startPing, stopPing,
+    color: computed(() => colors[state.value]),
+    label: computed(() => reason.value || labels[state.value]),
   }
 }

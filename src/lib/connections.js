@@ -82,12 +82,16 @@ export function endpoint({ protocol, host, port, path }, broker = false) {
   return base + (url.pathname.replace(/\/+$/, '') || '/')
 }
 
-export async function checkServer(base, signal) {
+export async function readHealth(base, signal) {
   const response = await fetch(base.replace(/\/$/, '') + '/health', {
     signal, cache: 'no-store', redirect: 'error',
   })
   if (!response.ok) throw new Error('HTTP ' + response.status)
   const data = await response.json().catch(() => null)
   if (!['OK', 'DEGRADED'].includes(data?.status)) throw new Error('Invalid health response.')
-  return data.status
+  return data
+}
+
+export async function checkServer(base, signal) {
+  return (await readHealth(base, signal)).status
 }

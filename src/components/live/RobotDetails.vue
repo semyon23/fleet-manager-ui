@@ -1,5 +1,9 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, toRaw } from 'vue'
+import { useRobotsStore } from '../../stores/robots'
+import { usePositionStatus } from '../../composables/usePositionStatus'
+import { positionInfo, positionAge } from '../../lib/livePositions'
+import { isLastReported } from '../../lib/fleet'
 import { NButton, NModal } from 'naive-ui'
 import { nextRoutePoint, remainingStops } from '../../lib/robotRoutes'
 import { useAlarmsStore } from '../../stores/alarms'
@@ -24,6 +28,9 @@ const props = defineProps({
 })
 defineEmits(['locate'])
 const alarms = useAlarmsStore()
+const robots = useRobotsStore()
+const { now } = usePositionStatus()
+const position = computed(() => positionInfo(toRaw(props.robot), now.value.getTime(), robots.pollSeconds))
 const active = computed(() => alarms.sorted.filter(a => a.active && a.robotId === props.robot.id))
 const state = computed(() => availabilityOf(props.robot))
 const mission = computed(() => props.snapshot.mission)
@@ -125,9 +132,13 @@ const placing = ref(false)
   </section>
 
   <section>
-    <h3>{{ stale ? 'Last known position' : 'Position' }}</h3>
+    <h3>{{ isLastReported(robot) || position?.stale ? 'Last known position' : 'Position' }}</h3>
     <div class="line"><span>Map</span><span>{{ robot.mapId || '—' }}</span></div>
     <template v-if="positioned">
+      <div v-if="position" class="line">
+        <span>{{ position.source === 'MQTT' ? 'MQTT received' : 'REST state' }}</span>
+        <span>{{ positionAge(position.age) }}</span>
+      </div>
       <div class="line"><span>X, Y</span><span>{{ robot.x.toFixed(2) }}, {{ robot.y.toFixed(2) }} m</span></div>
       <div class="line"><span>Heading</span><span>{{ (robot.theta * 180 / Math.PI).toFixed(1) }}°</span></div>
     </template>

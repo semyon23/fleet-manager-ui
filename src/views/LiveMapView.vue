@@ -18,6 +18,7 @@ import { diagnoseRobot } from '../lib/robotDiagnostics'
 import { worldToPixel } from '../lib/nav2meta'
 import { useLiveTraffic } from '../composables/useLiveTraffic'
 import { useMapInspection } from '../composables/useMapInspection'
+import { usePositionStatus } from '../composables/usePositionStatus'
 import { routeReferences } from '../lib/mapInspection'
 import MapLookup from '../components/live/MapLookup.vue'
 import MapInspector from '../components/live/MapInspector.vue'
@@ -50,6 +51,9 @@ const activity = ref('all')
 
 const isLastReported = robot => lastKnown(robot, robots.lastPollError)
 const lastReported = computed(() => selected.value && isLastReported(selected.value))
+const { staleIds } = usePositionStatus()
+const stalePosition = robot => lastKnown(robot) || staleIds.value.has(robot.id)
+const selectedPositionStale = computed(() => selected.value && stalePosition(selected.value))
 const { waiting, missionFor, snapshot: diagnosticMission, failed: trafficFailed } = useLiveTraffic(robots, () => {
   const robot = selected.value
   return robot?.lastStateAt && !lastReported.value && (detailsOpen.value || !robot.driving) ? robot : null
@@ -445,7 +449,7 @@ function routeFor(robot) {
 const markers = computed(() => positionedRobots.value.map(robot => {
   const { u, v } = worldToPixel(activeMap.value.meta, robot.x, robot.y, activeMap.value.height)
   return {
-    flag: isLastReported(robot) ? 'Last known' : isWaiting(robot.id) ? 'Waiting' : '',
+    flag: lastKnown(robot) ? 'Last known' : staleIds.value.has(robot.id) ? 'Stale' : isWaiting(robot.id) ? 'Waiting' : '',
     id: robot.id, mapId: robot.mapId, robot, px: PADDING + u, py: PADDING + v,
     route: routeFor(robot),
     routeColor: routeColorFor(robot.id),
@@ -467,7 +471,7 @@ const labels = computed(() => {
 const smoothCamera = ref(false)
 watch(() => following.value ? selectedMarker.value : null, (target, previous) => {
   smoothCamera.value = !!target && target.id === previous?.id && target.mapId === previous.mapId
-    && !isLastReported(target.robot)
+    && !stalePosition(target.robot)
   if (target && (target.px !== center.value.x || target.py !== center.value.y)) {
     cameraCenter.value = { x: target.px, y: target.py }
   }
@@ -487,7 +491,7 @@ const robotPaths = computed(() => {
     return { x: PADDING + u, y: PADDING + v }
   }
   return markersInDrawOrder.value
-    .filter(m => m.robot.path && !isLastReported(m.robot))
+    .filter(m => m.robot.path && !stalePosition(m.robot))
     .map((m) => ({
       id: m.id,
       color: m.routeColor,
@@ -507,7 +511,7 @@ const routeLines = computed(() => {
     const historical = lastKnownProgress(m.route, missionFor(m.robot))
     const start = routesStale.value ? staleStarts.get(m.id) : { x: m.px, y: m.py }
     const selected = m.id === selectedId.value
-    const stale = historical || isLastReported(m.robot) || routesStale.value
+    const stale = historical || isLastReported(m.robot) || stalePosition(m.robot) || routesStale.value
     return {
       id: m.id, color: m.routeColor, selected, stale,
       opacity: (stale ? .42 : 1) * (layers.value.routeMode === 'highlight' && selectedRoute.value && !selected ? .28 : 1),
@@ -625,7 +629,7 @@ const routeLines = computed(() => {
 
             <RobotMarker v-for="m in markersInDrawOrder" :key="m.id" :robot="m.robot"
                          :x="m.px" :y="m.py" :unit="perScreenPx" :length="robotSize.length"
-                         :selected="m.id === selectedId" :stale="isLastReported(m.robot)"
+                         :selected="m.id === selectedId" :stale="stalePosition(m.robot)"
                          :alarm="alarms.activeRobotIds.has(m.id)"
                          :flag="m.flag" :names="layers.robotLabels"
                          :name-at="labels.get(m.id).nameAt" :mission-at="labels.get(m.id).missionAt"
@@ -659,14 +663,14 @@ const routeLines = computed(() => {
           <span v-if="robots.lastPollError">{{ robots.lastPollAt ? 'Showing last known fleet counts.' : 'Fleet counts unavailable.' }}</span>
           <span v-if="alarms.error">{{ alarms.hasLoaded ? 'Showing the last known alarm count.' : 'Alarm count unavailable.' }}</span>
           <span v-if="elsewhereCount">{{ elsewhereCount }} on other maps or without a map</span>
-          <span v-if="following && selectedMarker">{{ lastReported ? 'Last known position' : 'Following' }} · {{ selectedId }}</span>
+          <span v-if="following && selectedMarker">{{ selectedPositionStale ? 'Last known position' : 'Following' }} · {{ selectedId }}</span>
           <span v-if="activity !== 'all' && !listOpen">Activity filter applied</span>
           <span v-if="inspecting && !item">Select a point, station, road or zone</span>
         </div>
         <MapLookup v-if="index" :key="activeMap.id" :index="index" :inspecting="inspecting" @mode="mode" @pick="pick" />
         <MapTools v-if="activeMap" :grid="layers.grid ? grid : null"
                   :plane="mapPlane" :map="activeMap" :padding="PADDING" :viewport="viewport"
-                  :following="following && !!selectedMarker && !lastReported" :can-follow="!!selectedMarker && !lastReported"
+                  :following="following && !!selectedMarker && !selectedPositionStale" :can-follow="!!selectedMarker && !selectedPositionStale"
                   @zoom="changeZoom" @fit="zoomReset" @center="centerMap" @follow="followRobot" />
       </div>
       <MapInspector v-if="item" :item="item" :map="activeMap" :index="index" :hits="hits" :users="objectUsers"

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { livePositionsStatus, NO_DATA_MS } from '../../src/lib/livePositions'
+import { livePositionsStatus, NO_DATA_MS, positionInfo, positionCounts, positionAge } from '../../src/lib/livePositions'
 
 const base = { state: 'open', lastError: null, lastPoseAt: 1000, onlineRobots: 1, hasPassword: true, prefix: 'amr/v3', now: 2000 }
 const status = (fields) => livePositionsStatus({ ...base, ...fields })
@@ -34,5 +34,34 @@ describe('livePositionsStatus — are robot positions really arriving', () => {
 
   it('no robot online — silence is fine', () => {
     expect(status({ lastPoseAt: null, onlineRobots: 0 }).level).toBe('ok')
+  })
+})
+
+describe('individual positions', () => {
+  const now = Date.parse('2026-12-28T15:00:00Z')
+  const robot = { id:'R1', connection:'ONLINE', x:0, y:0, mapId:'A', positionInitialized:true, lastStateAt:new Date(now-12000).toISOString() }
+  it('measures age from state time and allows for a slow configured REST poll', () => {
+    expect(positionInfo(robot,now,5)).toEqual({source:'REST',age:12000,stale:true})
+    expect(positionInfo(robot,now,30).stale).toBe(false)
+    expect(positionInfo(robot,now+48000,30).stale).toBe(true)
+    expect(positionInfo({...robot,lastStateAt:null},now,1).age).toBeNull()
+    expect(positionAge(0)).toBe('0 s ago')
+    expect(positionAge(null)).toBe('Unknown')
+    expect(positionAge(62000)).toBe('1 min ago')
+  })
+  it('uses the receive time of the displayed MQTT point, independently of REST', () => {
+    const current = {...robot,poseSource:'MQTT',mqttPoseAt:now-500}
+    expect(positionInfo(current,now,5)).toEqual({source:'MQTT',age:500,stale:false})
+    expect(positionInfo(current,now+9500,30).stale).toBe(true)
+    expect(positionInfo({...current,positionInitialized:false},now,1)).toBeNull()
+  })
+  it('counts unique online robots with recent positions in this broker session', () => {
+    const fleet = [robot, {...robot,id:'R2',poseSource:'MQTT',mqttPoseAt:now-1},
+      {...robot,id:'R3',positionInitialized:false}, {...robot,id:'R4',connection:'OFFLINE'}]
+    expect(positionCounts(fleet,now,5,now-3000)).toEqual({online:3,live:1,stale:new Set(['R1']),missing:1})
+    expect(positionCounts(fleet,now,5,now).live).toBe(0)
+    expect(positionCounts(fleet,now,5,null).live).toBe(0)
+    expect(status({liveRobots:1,onlineRobots:3})).toMatchObject({label:'Partial',level:'warn'})
+    expect(status({liveRobots:1,onlineRobots:3,state:'disabled'}).label).toBe('Off')
   })
 })

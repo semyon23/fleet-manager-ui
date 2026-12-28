@@ -6,7 +6,7 @@ const map = {
 }
 
 function robot(id, state, x, theta) {
-  const timestamp = '2026-01-01T12:00:00Z'
+  const timestamp = new Date().toISOString()
   return {
     id, name: id, manufacturer: 'AMR', serialNumber: id, lifecycle: 'ACTIVE',
     createdAt: timestamp, updatedAt: timestamp, graphPosition: null, info: null,
@@ -23,11 +23,11 @@ function robot(id, state, x, theta) {
 }
 
 async function openLiveMap(page, fleet = [robot('AMR-07', 'IDLE', 4, Math.PI / 2), robot('AMR-12', 'CHARGING', 16, 0)],
-                           { waypoints = [], edges = [], stations = [], zones = [], routes = [], missions = [], alarms = [], extraMaps = [] } = {}) {
+                           { waypoints = [], edges = [], stations = [], zones = [], routes = [], missions = [], alarms = [], extraMaps = [], mqtt = false } = {}) {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.route('**/config.js', route => route.fulfill({
     contentType: 'application/javascript',
-    body: "window.__FLEET_CONFIG__ = { apiBaseUrl: '/api', useMocks: false, mqttUrl: '' }",
+    body: 'window.__FLEET_CONFIG__ = ' + JSON.stringify({ apiBaseUrl: '/api', useMocks: false, mqttUrl: mqtt ? 'ws://127.0.0.1:18888/mqtt' : '' }),
   }))
   const responses = {
     '/api/health': { status: 'OK' },
@@ -276,7 +276,7 @@ test('Live Map diagnoses the selected robot from its current mission and hides s
   const waiting = robot('AMR-07', 'BUSY', 4, 0)
   waiting.status.missionId = 'M-184'
   const stateAt = waiting.status.lastStateAt
-  const missionAt = '2026-01-01T12:00:03Z'
+  const missionAt = new Date(Date.parse(stateAt) + 3000).toISOString()
   const mission = {
     id: 'M-184', name: 'Deliver to dock', mapId: map.id, priority: 'NORMAL', state: 'RUNNING',
     requestedRobotId: null, robotId: waiting.id, currentStep: 1, steps: [{ nodeId: 'N-11' }, { nodeId: 'N-23' }],
@@ -322,7 +322,7 @@ test('Live Map diagnoses the selected robot from its current mission and hides s
   faulted.status.connection = 'OFFLINE'
   await expect(diagnostics.getByText('Robot connection lost', { exact: true })).toBeVisible()
   await expect(diagnostics).not.toContainText(error.hint)
-  await expect(diagnostics.locator(`time[datetime="${stateAt}"]`)).toBeVisible()
+  await expect(diagnostics.locator(`time[datetime="${faulted.status.lastStateAt}"]`)).toBeVisible()
 })
 
 test('Live Map distinguishes road directions and released and planned routes for each robot', async ({ page }) => {
@@ -435,6 +435,7 @@ test('Live Map covers the viewport with its grid and follows a moving robot', as
   await expect.poll(() => centerOffset(first)).toBeGreaterThan(40)
   const afterPan = await imageLeft()
   fleet[0].status.pose.x = 9
+  fleet[0].status.lastStateAt = new Date().toISOString()
   await expect(page.getByText('9.00, 11.00 m', { exact: true })).toBeVisible()
   expect(await imageLeft()).toBeCloseTo(afterPan, 0)
   await expectGridCoverage()
@@ -859,4 +860,110 @@ test('Live inspection clears selection on a map change even with identical edge 
   await expect(card).not.toContainText('R1')
   await page.keyboard.press('Escape')
   await expect(card).toHaveCount(0)
+})
+
+test('System Status separates unavailable services from failed checks and recovers', async ({ page }) => {
+  await openLiveMap(page)
+  let health = { status: 'DEGRADED', services: { control: 'OK', dispatch: 'OK', database: 'DOWN' } }
+  await page.route('**/api/health', route => health ? route.fulfill({ json: health }) : route.fulfill({ status: 503 }))
+  const server = page.getByRole('button', { name: /FMS Server ·/ })
+  await expect(server).toContainText('Degraded')
+  await server.click()
+  const status = page.getByRole('dialog', { name: 'System Status' })
+  await expect(status.getByRole('status')).toHaveText('Database unavailable')
+  await expect(status.locator('dt.service + dd')).toHaveText(['Online', 'Offline', 'Online'])
+  const last = status.locator('dt:has-text("Last successful check") + dd')
+  const success = await last.textContent()
+  expect(success).not.toBe('—')
+  health = null
+  await expect(status.getByRole('status')).toContainText('HTTP 503')
+  await expect(status.locator('dt.service + dd')).toHaveText(['Unknown', 'Unknown', 'Unknown'])
+  await expect(last).toHaveText(success)
+  health = { status: 'OK', services: { control: 'OK', dispatch: 'OK', database: 'OK' } }
+  await expect(server).toContainText('Online')
+  await expect(status.locator('dt.service + dd')).toHaveText(['Online', 'Online', 'Online'])
+  await expect(last).not.toHaveText(success)
+  await expect(status.getByRole('status')).toHaveCount(0)
+})
+
+test('System Status distinguishes stale REST positions, missing localization and offline robots', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))
+  const fleet = [4, 8, 12, 16].map(x => robot('R' + x, 'IDLE', x, 0))
+  await page.clock.setFixedTime(new Date('2026-01-01T12:00:01Z'))
+  for (const r of fleet) r.status.lastStateAt = '2026-01-01T12:00:00Z'
+  fleet[1].status.lastStateAt = '2026-01-01T11:59:49Z'
+  fleet[2].status.localized = false
+  fleet[3].status.connection = 'OFFLINE'
+  fleet[3].availability.state = 'OFFLINE'
+  await openLiveMap(page, fleet)
+  const old = page.getByRole('button', { name: 'R8 · Idle', exact: true })
+  await expect(page.locator('.robot-marker')).toHaveCount(3)
+  await expect(page.locator('.robot-marker.stale')).toHaveCount(2)
+  await expect(page.locator('.stale-position')).toHaveCount(1)
+  await old.click()
+  await expect(page.getByText('REST state', { exact: true })).toBeVisible()
+  await expect(page.getByText('12 s ago', { exact: true })).toBeVisible()
+  await expect(page.getByText('Last known position · R8')).toBeVisible()
+  await page.getByRole('button', { name: 'MQTT · Off' }).click()
+  await expect(page.locator('dt:has-text("Stale positions") + dd')).toHaveText('1')
+  await expect(page.locator('dt:has-text("Position unavailable") + dd')).toHaveText('1')
+  await page.keyboard.press('Escape')
+  fleet[1].status.lastStateAt = '2026-01-01T12:00:01Z'
+  await expect(page.locator('.stale-position')).toHaveCount(0)
+  await expect(page.getByText('Following · R8')).toBeVisible()
+  await expect(page.getByText('0 s ago', { exact: true })).toBeVisible()
+})
+
+// MQTT 3.1.1 over a local WebSocket mock. The short QoS 0 packets fit in one length byte.
+async function mockPositions(page) {
+  let socket
+  await page.routeWebSocket('**/mqtt', ws => {
+    socket = ws
+    ws.onMessage(data => {
+      if (data[0] === 16) ws.send(Buffer.from([32, 2, 0, 0]))
+      if (data[0] === 130) ws.send(Buffer.from([144, 4, data[2], data[3], 0, 0]))
+    })
+  })
+  return {
+    close: () => socket.close(),
+    send(id, x, retain = false) {
+      const topic = Buffer.from('amr/v3/AMR/' + id + '/visualization')
+      const body = Buffer.from(JSON.stringify({ mobileRobotPosition: { x, y: 8, theta: 0, mapId: map.id } }))
+      const header = Buffer.from([retain ? 49 : 48, 2 + topic.length + body.length, 0, topic.length])
+      socket.send(Buffer.concat([header, topic, body]))
+    },
+  }
+}
+
+test('System Status counts individual live MQTT robots and clears the count on reconnect', async ({ page }) => {
+  const broker = await mockPositions(page)
+  await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))
+  const fleet = await openLiveMap(page, undefined, { mqtt: true })
+  const mqtt = page.getByRole('button', { name: /MQTT ·/ })
+  await expect(mqtt).toContainText('No positions')
+  await page.getByRole('button', { name: 'AMR-07 · Idle', exact: true }).click()
+  await expect(page.getByText('REST state', { exact: true })).toBeVisible()
+  broker.send('AMR-07', 5)
+  broker.send('AMR-07', 6)
+  broker.send('AMR-12', 15, true)
+  broker.send('AMR-12', null)
+  await expect(page.getByText('MQTT received', { exact: true })).toBeVisible()
+  await expect(mqtt).toContainText('Partial')
+  await mqtt.click()
+  const live = page.locator('dt:has-text("Live MQTT positions") + dd')
+  await expect(live).toHaveText('1 / 2')
+  await expect(page.locator('dt:has-text("Stale positions") + dd')).toHaveText('0')
+  broker.send('AMR-12', 14)
+  await expect(mqtt).toContainText('Online')
+  await expect(live).toHaveText('2 / 2')
+  fleet[0].status.lastStateAt = new Date().toISOString()
+  await page.keyboard.press('Escape')
+  await broker.close()
+  await expect(mqtt).toContainText('Offline')
+  await expect(page.getByText('REST state', { exact: true })).toBeVisible()
+  await mqtt.click()
+  await expect(live).toHaveText('0 / 2')
+  broker.send('AMR-07', 7)
+  broker.send('AMR-12', 13)
+  await expect(live).toHaveText('2 / 2')
 })

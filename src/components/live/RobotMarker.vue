@@ -27,7 +27,7 @@ const missionWidth = computed(() => 14 + (mission.value?.length || 0) * 6.7)
      :aria-label="`${robot.id} · ${look.label}`" :aria-pressed="selected"
      @click.stop="$emit('select', robot.id)" @keydown.enter.prevent="$emit('select', robot.id)"
      @keydown.space.prevent="$emit('select', robot.id)">
-    <title>{{ robot.id }} · {{ robot.model }} · {{ look.label }}{{ robot.lastStateAt ? ' · ' + Math.round(robot.battery) + '%' : '' }}{{ robot.mission ? ' · ' + robot.mission : '' }}</title>
+    <title>{{ robot.id }} · {{ robot.model }} · {{ look.label }}{{ robot.lastStateAt ? ' · ' + Math.round(robot.battery) + '%' : '' }}{{ robot.mission ? ' · ' + robot.mission : '' }}{{ flag === 'Stale' ? ' · Stale position' : '' }}</title>
     <circle :r="Math.max(length * .75, 22 * unit)" fill="transparent" />
     <MapRobotShape :length="length" :color="look.color" :rotate="worldAngleToSvgDeg(robot.theta)"
                    :selected="selected" :detailed="length / unit >= 44" :loaded="robot.loads.length > 0"
@@ -35,6 +35,11 @@ const missionWidth = computed(() => 14 + (mission.value?.length || 0) * 6.7)
     <g v-if="flag === 'Waiting'" class="wait-indicator" :transform="`translate(${length * .45} ${-length * .4}) scale(${unit})`">
       <circle r="7" fill="#eab14c" stroke="var(--ui-surface)" />
       <path d="M0-4V0L3 2" stroke="#382706" stroke-width="1.6" fill="none" stroke-linecap="round" />
+    </g>
+    <g v-if="flag === 'Stale'" class="stale-position" :transform="`translate(${length * .45} ${-length * .4}) scale(${unit})`">
+      <title>Stale position</title>
+      <path d="M0-8 8 6H-8Z" fill="#eab14c" stroke="var(--ui-surface)" stroke-linejoin="round" />
+      <path d="M0-3V1M0 2.5V4" stroke="#382706" stroke-width="1.6" />
     </g>
     <g v-if="missionAt" class="robot-mission"
        :transform="`scale(${unit}) ${missionAt} translate(0 10)`">

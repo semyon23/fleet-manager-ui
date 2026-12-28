@@ -33,6 +33,25 @@ describe('robots store — pose from MQTT is not overwritten by the older REST p
     store.mergeRobots([fromRest(2)])
     expect(store.robots[0].x).toBe(2)
   })
+
+  it('keeps the last point until REST advances, without transferring it to another registration', () => {
+    const store = useRobotsStore()
+    const first = { ...fromRest(1), positionInitialized: true, lastStateAt: new Date().toISOString() }
+    store.mergeRobots([first])
+    vi.advanceTimersByTime(500)
+    const receivedAt = Date.now()
+    store.applyTelemetry(first.id, { x: 5, receivedAt })
+    vi.advanceTimersByTime(4000)
+    store.mergeRobots([first])
+    expect(store.robots[0]).toMatchObject({ x: 5, poseSource: 'MQTT', mqttPoseAt: receivedAt })
+    store.mergeRobots([{ ...first, x: 6, lastStateAt: new Date().toISOString() }])
+    expect(store.robots[0]).toMatchObject({ x: 6, mqttPoseAt: receivedAt })
+    expect(store.robots[0].poseSource).toBeUndefined()
+    store.applyTelemetry(first.id, { x: 7 })
+    store.mergeRobots([{ ...first, serialNumber: 'different' }])
+    expect(store.robots[0].x).toBe(1)
+    expect(store.robots[0].mqttPoseAt).toBeUndefined()
+  })
 })
 
 vi.mock('../../src/api', () => ({ robots: { listRobots: vi.fn(async () => []) } }))

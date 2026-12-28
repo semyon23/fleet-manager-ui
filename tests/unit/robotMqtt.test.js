@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
+import { effectScope } from 'vue'
+import { usePositionStatus } from '../../src/composables/usePositionStatus'
 
 // Брокер подменён: клиент запоминает подписки и отдаёт сообщения, которые «пришли» из теста
 const fake = vi.hoisted(() => ({ client: null }))
@@ -131,4 +133,41 @@ describe('Robot diagnostics · MQTT speed', () => {
     mqttModule.unsubscribeRobot(robot.id)
     mqttModule.disconnect()
   })
+})
+
+it('shares one timer for 1000 robots and avoids a fleet scan on each MQTT frame', () => {
+  vi.useFakeTimers()
+  setActivePinia(createPinia())
+  const scope = effectScope()
+  try {
+    mqttModule.connect()
+    fake.client.emit('connect')
+    const store = useRobotsStore()
+    const lastStateAt = new Date().toISOString()
+    store.mergeRobots(Array.from({ length: 1000 }, (_, i) =>
+      ({ ...robot, id: String(i), mapId: 'w', positionInitialized: true, lastStateAt })))
+    const { counts, staleIds } = scope.run(usePositionStatus)
+    expect(scope.run(usePositionStatus).counts).toBe(counts)
+    expect(vi.getTimerCount()).toBe(1)
+    const snapshot = counts.value
+    const initial = staleIds.value
+    expect(snapshot.online).toBe(1000)
+    for (let i = 0; i < 500; i++) {
+      store.applyTelemetry(String(i), { x: 1 })
+      store.applyTelemetry(String(i), { x: 2 })
+    }
+    expect(counts.value).toBe(snapshot)
+    vi.advanceTimersByTime(1000)
+    expect(counts.value.live).toBe(500)
+    expect(staleIds.value).toBe(initial)
+    vi.advanceTimersByTime(9000)
+    expect(counts.value.live).toBe(0)
+    expect(staleIds.value.size).toBe(1000)
+    scope.stop()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    scope.stop()
+    mqttModule.disconnect()
+    vi.useRealTimers()
+  }
 })

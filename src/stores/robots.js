@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
+import { MQTT_PRIORITY_MS } from '../lib/livePositions'
 import { availabilityStateOf } from '../lib/availability'
 
 export const FLEET_INTERVALS = [1, 2, 5, 10, 30]
@@ -113,14 +114,8 @@ export const useRobotsStore = defineStore('robots', () => {
   // Локально убрать робота по id (после успешного api.robots.deleteRobot).
   function removeRobot(id) {
     revision++
-    poseAt.delete(id)
     robots.value = robots.value.filter((r) => r.id !== id)
   }
-
-  // Когда поза робота пришла из MQTT. Пока она свежая, опрос REST позу не трогает: в базе поза старше
-  // (dispatch пишет её не чаще раза в секунду), и робот на карте прыгал бы назад раз в 5 с
-  const POSE_FRESH_MS = 3000
-  const poseAt = new Map()
 
   // Патч от MQTT (useRobotMqtt): поза из visualization, потеря связи из connection.
   // Только для уже известных роботов — нового подтянет опрос. Остальное не трогаем: это данные fms.
@@ -128,7 +123,10 @@ export const useRobotsStore = defineStore('robots', () => {
     const cur = byId.value.get(robotId)
     if (!cur) return
     const sameMap = patch.mapId === undefined || patch.mapId === cur.mapId
-    if (patch.x !== undefined) poseAt.set(robotId, Date.now())
+    if (patch.x !== undefined) {
+      cur.mqttPoseAt = patch.receivedAt ?? Date.now()
+      cur.poseSource = 'MQTT'
+    }
     // Обновление координат не должно перерисовывать таблицу всего парка.
     Object.assign(cur, {
       x: patch.x ?? cur.x,
@@ -142,15 +140,24 @@ export const useRobotsStore = defineStore('robots', () => {
     })
   }
 
-  // Заменить список свежим с бэка (GET /fms/robots). Поза — из MQTT, если она свежая (см. poseAt)
+  // Protect live coordinates against an older REST snapshot, but keep the server's status.
   function mergeRobots(freshList) {
     const now = Date.now()
     const previous = byId.value
-    robots.value = freshList.map((r) => {
+    robots.value = freshList.map(r => {
       const cur = previous.get(r.id)
-      if (!cur || !(now - (poseAt.get(r.id) || 0) < POSE_FRESH_MS)) return { ...r }
-      return { ...r, x: cur.x, y: cur.y, theta: cur.theta, mapId: cur.mapId,
-        positionInitialized: cur.positionInitialized, path: cur.path }
+      if (!cur || cur.createdAt !== r.createdAt || cur.serialNumber !== r.serialNumber ||
+          cur.manufacturer !== r.manufacturer || cur.mqttPoseAt == null) return { ...r }
+      const { mqttPoseAt } = cur
+      const sameMap = cur.mapId === r.mapId
+      // Re-reading an older state must not move the marker backwards after a broker outage.
+      const olderState = sameMap && r.positionInitialized && cur.positionInitialized &&
+        Date.parse(r.lastStateAt) < mqttPoseAt
+      if (cur.poseSource === 'MQTT' && (now - mqttPoseAt < MQTT_PRIORITY_MS || olderState)) {
+        return { ...r, mqttPoseAt, poseSource: 'MQTT', x: cur.x, y: cur.y, theta: cur.theta,
+          mapId: cur.mapId, positionInitialized: cur.positionInitialized, path: cur.path }
+      }
+      return sameMap && cur.positionInitialized ? { ...r, mqttPoseAt } : { ...r }
     })
   }
 

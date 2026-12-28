@@ -4,6 +4,7 @@ import { brokerOptions, connections } from '../lib/connections'
 import { getMockMode } from '../api/client'
 import { useRobotsStore } from '../stores/robots'
 import { robotPathOf } from '../lib/robotPath'
+import { MQTT_PRIORITY_MS } from '../lib/livePositions'
 
 /**
  * MQTT over WebSocket: живая поза и связь роботов напрямую от брокера (контракт v2, раздел 10).
@@ -39,6 +40,7 @@ function topicsFor(key) {
 
 const state = ref('idle')  // 'idle' | 'connecting' | 'open' | 'closed' | 'error' | 'disabled'
 const lastError = ref(null)
+const connectedAt = ref(null)
 const lastPoseAt = ref(null)   // когда пришла последняя поза — для индикатора «живые позы» в шапке
 let client = null
 // manufacturer/serialNumber → id робота. Источник правды для подписок: при реконнекте переподписываемся по ней.
@@ -52,15 +54,20 @@ const samples = new Map()
 export function latestVisualization(id, now = Date.now()) {
   const sample = samples.get(id)
   if (!sample) return null
-  return { ...sample, fresh: now - sample.at < 3000 }
+  return { ...sample, fresh: now - sample.at < MQTT_PRIORITY_MS }
 }
 let rafId = null
 
 function flushPoses() {
   rafId = null
   const store = useRobotsStore()
-  for (const [robotId, pose] of pendingPose) store.applyTelemetry(robotId, pose)
-  if (pendingPose.size) lastPoseAt.value = Date.now()
+  let latest = lastPoseAt.value
+  for (const [robotId, pose] of pendingPose) {
+    if (!store.byId.has(robotId)) continue
+    store.applyTelemetry(robotId, pose)
+    latest = Math.max(latest ?? 0, pose.receivedAt)
+  }
+  lastPoseAt.value = latest
   pendingPose.clear()
 }
 
@@ -93,6 +100,7 @@ function handleMessage(topic, payload, packet) {
     if (!p || ![p.x, p.y, p.theta].every(Number.isFinite)) return
     if (typeof p.mapId !== 'string' || !p.mapId) return
     schedulePose(robotId, {
+      receivedAt: Date.now(),
       x: p.x,
       y: p.y,
       theta: p.theta,
@@ -147,6 +155,7 @@ export function connect() {
   }
 
   client.on('connect', () => {
+    connectedAt.value = Date.now()
     lastPoseAt.value = null
     state.value = 'open'
     lastError.value = null
@@ -162,6 +171,7 @@ export function connect() {
 }
 
 function clearFrames() {
+  connectedAt.value = null
   samples.clear()
   if (rafId != null) { cancelAnimationFrame(rafId); rafId = null }
   pendingPose.clear()
@@ -196,9 +206,9 @@ export function unsubscribeRobot(robotId) {
 
 // Подписки = список роботов из опроса: новых подписать, тех, кого в списке нет, отписать
 export function syncRobots(robots) {
-  const ids = new Set(robots.map((r) => r.id))
-  for (const id of new Set(subscriptions.values())) {
-    if (!ids.has(id)) unsubscribeRobot(id)
+  const keys = new Map(robots.map(r => [r.id, robotKey(r)]))
+  for (const [key, id] of subscriptions) {
+    if (keys.get(id) !== key) unsubscribeRobot(id)
   }
   for (const r of robots) subscribeRobot(r)
 }
@@ -207,6 +217,7 @@ export function useRobotMqtt() {
   return {
     state: readonly(state),
     lastError: readonly(lastError),
+    connectedAt: readonly(connectedAt),
     lastPoseAt: readonly(lastPoseAt),
     topicPrefix,
     connect,
