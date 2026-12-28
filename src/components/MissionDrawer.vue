@@ -1,7 +1,9 @@
 <script setup>
-import { computed, shallowRef, ref } from 'vue'
+import { computed, shallowRef, ref, reactive } from 'vue'
 import { NButton, NModal, NPopconfirm, useMessage } from 'naive-ui'
-import { getMission, listMissionEvents, cancelMission } from '../api/missions'
+import { getMission, cancelMission } from '../api/missions'
+import { useMissionTimeline } from '../composables/useMissionTimeline'
+import { useMapsStore } from '../stores/maps'
 import { useMissionPolling } from '../composables/useMissionPolling'
 import { stateOf, PRIORITIES, progressOf, timingOf, formatDuration, canCancel, isFinished, waitingForTraffic } from '../lib/missions'
 import { formatEventTime } from '../lib/journal'
@@ -12,16 +14,21 @@ const props = defineProps({ missionId: { type: String, required: true } })
 const emit = defineEmits(['close', 'changed', 'copy'])
 const msg = useMessage()
 const mission = shallowRef(null)
-const events = shallowRef([])
+const maps = useMapsStore()
 const checkedAt = ref(Date.now())
 const error = ref('')
-const eventError = ref('')
 const canceling = ref(false)
 const cancellationAccepted = ref(false)
 const execution = ref(false)
 const timing = computed(() => timingOf(mission.value, checkedAt.value))
 const progress = computed(() => progressOf(mission.value))
-const reason = computed(() => events.value.findLast(e => e.type === 'STATE' && e.state === mission.value.state)?.reason)
+const timeline = reactive(useMissionTimeline(mission, execution))
+const destination = computed(() => {
+  const id = progress.value.nodeId || mission.value.steps[0]?.nodeId
+  const map = maps.saved(mission.value.mapId)
+  const name = map?.stations?.find(s => s.id === id)?.name || map?.waypoints?.find(p => p.id === id)?.name
+  return name ? id + ' · ' + name : id
+})
 const refresh = useMissionPolling(() => !canceling.value && !isFinished(mission.value), async stopped => {
   try {
     const next = await getMission(props.missionId)
@@ -36,23 +43,6 @@ const refresh = useMissionPolling(() => !canceling.value && !isFinished(mission.
   } catch (e) {
     if (!stopped()) error.value = e.status === 404 ? 'Mission not found' : e.message || 'Mission updates unavailable'
     return e.status !== 404
-  }
-})
-
-// Only fetch the timeline for an open report or a final failure/cancellation reason.
-const refreshEvents = useMissionPolling(() => {
-  const m = mission.value
-  return m && (execution.value || ['FAILED', 'CANCELED'].includes(m.state)) ? m.state : false
-}, async stopped => {
-  try {
-    const list = await listMissionEvents(props.missionId)
-    if (stopped()) return
-    events.value = list.filter(e => e.missionId === props.missionId)
-    eventError.value = ''
-    return !isFinished(mission.value)
-  } catch (e) {
-    if (!stopped()) eventError.value = e.message || 'Timeline unavailable'
-    return !isFinished(mission.value)
   }
 })
 
@@ -83,7 +73,7 @@ async function cancel() {
       <h2>{{ missionId }}</h2>
       <button aria-label="Close mission details" @click="$emit('close')">×</button>
     </header>
-    <section v-if="error" role="alert">{{ error }} <button @click="refresh">Retry</button></section>
+    <section v-if="error" role="alert">{{ error }} {{ mission ? '· Last known mission data' : '' }} <button @click="refresh">Retry</button></section>
     <section v-else-if="!mission">Loading mission…</section>
     <template v-if="mission">
       <section>
@@ -93,26 +83,26 @@ async function cancel() {
           <span>{{ PRIORITIES[mission.priority].label }} priority</span>
         </div>
         <p v-if="mission.error" class="fault">{{ mission.error.code }} · {{ mission.error.message }}</p>
-        <p v-if="reason">{{ reason }}</p>
+        <p v-if="timeline.reason">{{ timeline.reason }}</p>
+        <p v-else-if="timeline.error && isFinished(mission)">History unavailable · <button @click="timeline.retry">Retry</button></p>
         <dl>
           <dt>{{ !mission.robotId && mission.requestedRobotId ? 'Requested robot' : 'Robot' }}</dt>
           <dd>{{ mission.robotId || mission.requestedRobotId || (isFinished(mission) ? '—' : 'Automatic') }}</dd>
-          <dt>Map</dt><dd>{{ mission.mapId }}</dd>
+          <dt>Map</dt><dd>{{ maps.saved(mission.mapId)?.name || mission.mapId }}</dd>
         </dl>
       </section>
       <section>
         <div class="state"><span>Completed steps</span>{{ progress.done }} / {{ progress.total }}</div>
         <progress :max="progress.total || 1" :value="progress.done" aria-label="Completed steps" />
         <template v-if="!isFinished(mission)">
-          <div v-if="progress.nodeId" class="state"><span>Step {{ mission.currentStep + 1 }}</span>{{ progress.nodeId }}</div>
-          <div v-else class="state"><span>First destination</span>{{ mission.steps[0]?.nodeId || '—' }}</div>
-          <p v-if="waitingForTraffic(mission)">Waiting for traffic clearance</p>
+          <div v-if="progress.nodeId" class="state"><span>Step {{ mission.currentStep + 1 }}</span>{{ destination }}</div>
+          <div v-else class="state"><span>First destination</span>{{ destination || '—' }}</div>
+          <p v-if="!error && waitingForTraffic(mission)" class="wait">Waiting for traffic clearance</p>
         </template>
       </section>
       <section>
         <dl>
-          <dt>Created</dt><dd>{{ formatEventTime(mission.createdAt) }}</dd>
-          <dt>Started</dt><dd>{{ mission.startedAt ? formatEventTime(mission.startedAt) : '—' }}</dd>
+          <dt>{{ mission.startedAt ? 'Started' : 'Created' }}</dt><dd>{{ formatEventTime(mission.startedAt || mission.createdAt) }}</dd>
           <template v-if="mission.finishedAt"><dt>Finished</dt><dd>{{ formatEventTime(mission.finishedAt) }}</dd></template>
           <dt>Waited</dt><dd>{{ formatDuration(timing.waited) }}</dd>
           <dt>Execution time</dt><dd>{{ formatDuration(timing.ran) }}</dd>
@@ -137,9 +127,9 @@ async function cancel() {
           Cancel {{ mission.id }}? <span v-if="mission.startedAt">The robot will stop this mission.</span>
         </NPopconfirm>
       </div>
-      <NModal v-model:show="execution" preset="card" :title="'Execution · ' + mission.id" style="width:min(760px,96vw)">
-        <MissionExecution v-if="execution" :mission="mission" :events="events" :event-error="eventError"
-                          :error="error" :now="checkedAt" @retry="refreshEvents" />
+      <NModal v-model:show="execution" preset="card" :title="'Execution · ' + mission.id" style="width:min(810px,96vw)">
+        <MissionExecution v-if="execution" :mission="mission" :timeline="timeline"
+                          :error="error" :now="checkedAt" />
       </NModal>
     </template>
   </aside>
@@ -160,6 +150,7 @@ dl { display: grid; grid-template-columns: auto 1fr; gap: 9px; font-variant-nume
 dd { text-align: right; }
 dt, .state > span:not(.status-tag) { color: var(--ui-muted); }
 .fault, [role=alert] { padding-left: 10px; border-left: 2px solid #db5151; }
+.wait { color:light-dark(#926010,#eab967); }
 .links, .actions { flex-wrap: wrap; padding: 12px 15px; }
 .links { font-size: 12px; gap: 17px; }
 .actions { padding-top: 2px; }

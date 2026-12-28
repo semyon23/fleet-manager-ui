@@ -1,41 +1,110 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { NTabs, NTabPane } from 'naive-ui'
 import { useAlarmsStore } from '../../stores/alarms'
-import { stateOf, formatEvent, formatDuration, timingOf, waitingForTraffic, isFinished } from '../../lib/missions'
+import { useMapsStore } from '../../stores/maps'
+import { stateOf, formatDuration, timingOf, waitingForTraffic, progressOf, isFinished } from '../../lib/missions'
+import { executionSteps, nextMission } from '../../lib/missionExecution'
 import { formatEventTime } from '../../lib/journal'
 import { severityOf } from '../../lib/alarms'
+import { listRoutes } from '../../api/routes'
+import { useMissionPolling } from '../../composables/useMissionPolling'
 import EventRow from '../EventRow.vue'
-import JournalList from '../JournalList.vue'
+import MissionTimeline from './MissionTimeline.vue'
 
-const props = defineProps({ mission: Object, now: Number, events: Array, eventError: String, error: String })
-defineEmits(['retry'])
-const tab = ref('overview')
+const props = defineProps({ mission: Object, now: Number, timeline: Object, error: String })
+const tab = ref('timeline')
 const alarms = useAlarmsStore()
+const maps = useMapsStore()
 const related = computed(() => alarms.sorted.filter(a => a.missionId === props.mission.id))
 const timing = computed(() => timingOf(props.mission, props.now))
-const lines = computed(() => props.events.map(e => ({ ...e, ...formatEvent(e, props.mission) })))
-const steps = computed(() => props.mission.steps.map((step, index) => {
-  const report = props.mission.stepStates[index]
-  const current = props.mission.currentStep === index && !isFinished(props.mission)
-  const end = report?.finishedAt ? Date.parse(report.finishedAt) : current ? props.now : null
-  const actions = report?.actions || []
-  // Map actions can be mixed in with requested actions. Never attribute a status by index alone.
-  const matches = actions.length === step.actions.length && actions.every((a, i) => a.actionType === step.actions[i].actionType)
-  return {
-    ...step, current, report, state: report?.state || 'PENDING',
-    source: step.afterDropMissionId || step.inferredDropMissionId,
-    duration: report?.startedAt && end ? formatDuration(end - Date.parse(report.startedAt)) : '—',
-    actions: step.actions.map((a, i) => ({ ...a, status: matches ? actions[i].status : null })),
-    additional: matches ? [] : actions,
+const progress = computed(() => progressOf(props.mission))
+const steps = computed(() => executionSteps(props.mission, props.now))
+const waiting = computed(() => !props.error && waitingForTraffic(props.mission))
+const published = computed(() => maps.saved(props.mission.mapId))
+const mapError = ref(false)
+async function loadMap() {
+  mapError.value = false
+  try { await maps.loadFull(props.mission.mapId) }
+  catch { mapError.value = true }
+}
+watch(() => props.mission.mapId, loadMap, { immediate:true })
+const nodes = computed(() => {
+  const map = published.value
+  return new Map([...(map?.waypoints || []), ...(map?.stations || [])].map(node => [node.id, node]))
+})
+function targetName(id) {
+  const name = nodes.value.get(id)?.name
+  return name ? id + ' · ' + name : id
+}
+function onMap(nodeId) {
+  return { name:'live', query:{ mapId:props.mission.mapId, nodeId } }
+}
+
+// Only Control knows the next mission. Do not infer it from queue positions.
+const routes = shallowRef([])
+const following = computed(() => !props.error && nextMission(routes.value, props.mission))
+useMissionPolling(() => {
+  const m = props.mission
+  return !props.error && m.robotId && !isFinished(m) && Number.isInteger(m.currentStep) ? m.mapId : false
+}, async stopped => {
+  try {
+    const data = await listRoutes(props.mission.mapId)
+    if (!stopped()) routes.value = data
+  } catch {
+    if (!stopped()) routes.value = []
   }
-}))
+})
 </script>
 
 <template>
   <div class="execution">
     <p v-if="error" role="alert">{{ error }} · Last known mission data</p>
+    <div class="summary">
+      <span>{{ stateOf(mission).label }} · {{ mission.robotId || 'Unassigned' }}</span>
+      <span v-if="!isFinished(mission) && progress.nodeId">Step {{ mission.currentStep + 1 }} / {{ progress.total }} · {{ targetName(progress.nodeId) }}</span>
+      <span v-else>{{ progress.done }} / {{ progress.total }} completed</span>
+      <span>{{ formatDuration(timing.total) }} total</span>
+    </div>
+    <div v-if="waiting || following" class="line">
+      <p v-if="waiting && tab !== 'steps'" class="wait">Waiting for traffic clearance</p>
+      <p v-if="following">Next mission · <RouterLink :to="{ name:'missions', query:{ missionId:following } }">{{ following }}</RouterLink></p>
+    </div>
     <NTabs v-model:value="tab" type="line" size="small">
+      <NTabPane name="timeline" tab="Timeline">
+        <MissionTimeline :mission="mission" :timeline="timeline" :nodes="nodes" />
+      </NTabPane>
+      <NTabPane name="steps" tab="Steps">
+        <p v-if="mapError" role="alert">Published map unavailable · <button @click="loadMap">Retry</button></p>
+        <p v-else-if="published?.full" class="muted">Names and links use the published map · {{ published.name }} v{{ published.version }}</p>
+        <ol>
+          <li v-for="(step, i) in steps" :key="i" :class="{ current: step.current, done: step.state === 'COMPLETED', failed: step.state === 'FAILED' }">
+            <div class="line">
+              <strong>{{ i + 1 }} · {{ targetName(step.nodeId) }}</strong>
+              <span>{{ step.state }} · {{ step.duration }}</span>
+            </div>
+            <div class="line muted">
+              <span>
+                <time v-if="step.report?.startedAt">{{ formatEventTime(step.report.startedAt) }}</time>
+                <template v-if="step.report?.finishedAt"> → {{ formatEventTime(step.report.finishedAt) }}</template>
+              </span>
+              <RouterLink v-if="nodes.has(step.nodeId)" :to="onMap(step.nodeId)">Show on map</RouterLink>
+              <span v-else-if="published?.full">Not on the published map</span>
+            </div>
+            <p v-if="step.current && waiting" class="wait">Waiting for traffic clearance</p>
+            <p v-if="step.afterDropMissionId">After drop · <RouterLink :to="{ name:'missions', query:{ missionId:step.afterDropMissionId } }">{{ step.afterDropMissionId }}</RouterLink></p>
+            <p v-if="step.inferredDropMissionId && step.inferredDropMissionId !== step.afterDropMissionId">Matched by FMS · <RouterLink :to="{ name:'missions', query:{ missionId:step.inferredDropMissionId } }">{{ step.inferredDropMissionId }}</RouterLink></p>
+            <details v-for="(a,j) in step.actions" :key="j" class="action">
+              <summary>{{ a.actionType }} · {{ a.result?.status || '—' }}
+                <span v-if="a.result?.actionId || a.actionId"> · {{ a.result?.actionId || a.actionId }}</span>
+              </summary>
+              <p>Blocking · {{ a.blockingType || 'HARD' }}</p>
+              <p v-for="(param,k) in a.actionParameters" :key="k">{{ param.key }} = {{ param.value }}</p>
+            </details>
+            <div v-for="a in step.additional" :key="a.actionId" class="line action">Reported · {{ a.actionType }} · {{ a.actionId }}<span>{{ a.status }}</span></div>
+          </li>
+        </ol>
+      </NTabPane>
       <NTabPane name="overview" tab="Overview">
         <h3>{{ mission.name }}</h3>
         <dl>
@@ -51,42 +120,7 @@ const steps = computed(() => props.mission.steps.map((step, index) => {
           <dt>Execution time</dt><dd>{{ formatDuration(timing.ran) }}</dd>
           <dt>Total</dt><dd>{{ formatDuration(timing.total) }}</dd>
         </dl>
-        <p v-if="waitingForTraffic(mission)">Waiting for traffic clearance</p>
         <p v-if="mission.error">{{ mission.error.code }} · {{ mission.error.message }}</p>
-      </NTabPane>
-      <NTabPane name="steps" tab="Steps">
-        <ol>
-          <li v-for="(step, i) in steps" :key="i" :class="{ current: step.current }">
-            <div class="line"><strong>{{ i + 1 }} · {{ step.nodeId }}</strong><span>{{ step.state }} · {{ step.duration }}</span></div>
-            <p v-if="step.report?.startedAt" class="muted">
-              {{ formatEventTime(step.report.startedAt) }}
-              <template v-if="step.report.finishedAt"> → {{ formatEventTime(step.report.finishedAt) }}</template>
-            </p>
-            <p v-if="step.current && waitingForTraffic(mission)">Waiting for traffic clearance</p>
-            <p v-if="step.source">After drop · <RouterLink :to="{ name: 'missions', query: { missionId: step.source } }">{{ step.source }}</RouterLink>
-              {{ step.afterDropMissionId ? '' : ' · matched by FMS' }}</p>
-            <div v-for="(a,j) in step.actions" :key="j" class="line action">
-              <div>{{ a.actionType }} · {{ a.blockingType || 'HARD' }}
-                <span v-for="(param,k) in a.actionParameters" :key="k" class="muted"> · {{ param.key }} = {{ param.value }}</span>
-              </div>
-              <span>{{ a.status || '—' }}</span>
-            </div>
-            <div v-for="a in step.additional" :key="a.actionId" class="line action">Reported · {{ a.actionType }} · {{ a.actionId }}<span>{{ a.status }}</span></div>
-          </li>
-        </ol>
-      </NTabPane>
-      <NTabPane name="timeline" tab="Timeline">
-        <p v-if="eventError" role="alert">{{ eventError }} <button @click="$emit('retry')">Retry</button></p>
-        <p v-else-if="lines.length >= 1000" class="muted">FMS returned 1,000 events. The timeline may be incomplete.</p>
-        <p v-else-if="!lines.length" class="muted">No events reported</p>
-        <ol>
-          <li v-for="line in lines" :key="line.id" :style="{borderLeftColor: line.color}">
-            <EventRow :at="line.at">
-              {{ line.title }} <span v-if="line.robotId && line.state !== 'ASSIGNED'"> · {{ line.robotId }}</span>
-              <p v-if="line.detail" class="muted">{{ line.detail }}</p>
-            </EventRow>
-          </li>
-        </ol>
       </NTabPane>
       <NTabPane name="events" tab="Events">
         <h3>Open alarms</h3>
@@ -94,28 +128,33 @@ const steps = computed(() => props.mission.steps.map((step, index) => {
         <p v-else-if="!related.length" class="muted">No open alarms for this mission</p>
         <div v-for="alarm in related" :key="alarm.id" class="alarm" :style="{borderLeftColor: severityOf(alarm).color}">
           <EventRow :at="alarm.createdAt">
-            <RouterLink :to="{ name: 'events', query: { alarmId: alarm.id, missionId: mission.id } }">{{ alarm.title }}</RouterLink>
+            <RouterLink :to="{ name:'events', query:{alarmId:alarm.id, missionId:mission.id} }">{{ alarm.title }}</RouterLink>
             · {{ alarm.detail }}
           </EventRow>
         </div>
-        <h3>Journal</h3>
-        <JournalList v-if="tab === 'events'" :mission-id="mission.id" />
+        <h3>Robot, alarm and system events</h3>
+        <MissionTimeline :mission="mission" :timeline="timeline" incidents />
       </NTabPane>
     </NTabs>
   </div>
 </template>
 
 <style scoped>
-.execution { max-height: 72dvh; overflow-y: auto; overflow-wrap: anywhere; font-size: 13px; font-variant-numeric: tabular-nums; }
-.execution :deep(.n-tab-pane) { min-height: min(360px, 45dvh); }
-dl { display: grid; grid-template-columns: auto 1fr; gap: 9px; margin: 12px 0; }
-dd { text-align: right; }
-dt, .muted, .action { color: var(--ui-muted); font-size: 12px; }
-h3 { margin: 8px 0 12px; }
-a, button { color: var(--ui-link); cursor: pointer; }
-li, .alarm { margin: 5px 0; padding: 10px 12px; border-left: 2px solid var(--ui-border); background: var(--ui-canvas); }
-li.current { border-color: var(--ui-primary); background: var(--ui-hover); }
-.line { display:flex; flex-wrap: wrap; justify-content: space-between; gap: 5px 14px; }
-strong { font-weight: 500; }
-p, .action { margin-top: 5px; }
+.execution { max-height:72dvh; overflow-y:auto; overflow-wrap:anywhere; font-size:13px; font-variant-numeric:tabular-nums; }
+.execution :deep(.n-tab-pane) { min-height:min(340px,42dvh); }
+.summary, .line { display:flex; flex-wrap:wrap; justify-content:space-between; gap:5px 14px; }
+.summary { padding:9px 12px; background:var(--ui-canvas); border-radius:4px; }
+.wait { color:light-dark(#926010,#eab967); }
+dl { display:grid; grid-template-columns:auto 1fr; gap:9px; margin:12px 0; }
+dd { text-align:right; }
+dt, .muted, .action { color:var(--ui-muted); font-size:12px; }
+h3 { margin:8px 0 12px; }
+a, button, summary { color:var(--ui-link); cursor:pointer; }
+li, .alarm { margin:6px 0; padding:10px 12px; border-left:2px solid var(--ui-border); background:var(--ui-canvas); }
+li.current { border-color:var(--ui-primary); background:var(--ui-hover); }
+li.done { border-color:#269b77; }
+li.failed { border-color:#dc5454; }
+strong { font-weight:500; }
+p, .action { margin-top:5px; }
+.action { padding-left:12px; }
 </style>

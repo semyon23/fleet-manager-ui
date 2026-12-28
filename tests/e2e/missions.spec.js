@@ -26,7 +26,7 @@ async function open(page, { count = 0, loseResponse = false, extraMap = false } 
     '/api/health': { status: 'OK' }, '/api/fms/maps': [map], '/api/fms/maps/m1': { ...map,
       waypoints: [{ id: 'p1', name: 'Pickup', u: 1, v: 2 }],
       stations: [{ id: 'p2', name: 'Dock', kind: 'loading', u: 50, v: 60, interactionNodeIds: ['p1'] }] },
-    '/api/fms/routes': { items: [] }, '/api/fms/robots': [], '/api/fms/events': { items: [], nextCursor: null },
+    '/api/fms/routes': { items: [] }, '/api/fms/robots': [],
     '/api/fms/alarms': { items: [], nextCursor: null }, '/api/fms/missions/M-2': current, '/api/fms/missions/M-9': past,
     '/api/fms/missions/M-2/events': { items: [
       { id: 1, missionId: 'M-2', type: 'STATE', state: 'QUEUED', reason: 'Returned to queue', at, robotId: null },
@@ -60,6 +60,11 @@ async function open(page, { count = 0, loseResponse = false, extraMap = false } 
       if (loseResponse && commands.length === 1) return route.abort('failed')
       return route.fulfill({ json: created })
     }
+    if (pathname === '/api/fms/events') {
+      const history = responses['/api/fms/missions/' + searchParams.get('missionId') + '/events']
+      const items = (history?.items || []).map(e => ({ source:'MISSION', alarmId:null, ...e })).reverse()
+      return route.fulfill({ json:{ items, nextCursor:null } })
+    }
     if (pathname === '/api/fms/missions') {
       queries.push(Object.fromEntries(searchParams))
       if (searchParams.get('state').includes('CANCELED')) {
@@ -74,7 +79,7 @@ async function open(page, { count = 0, loseResponse = false, extraMap = false } 
     return Object.hasOwn(responses, pathname) ? route.fulfill({ json: responses[pathname] }) : route.fulfill({ status: 404 })
   })
   await page.goto('missions')
-  return { commands, current, queries, published:responses['/api/fms/maps/m1'] }
+  return { commands, current, queries, published:responses['/api/fms/maps/m1'], responses }
 }
 
 test('Current follows cursors, filters and opens execution for the selected mission', async ({ page }) => {
@@ -93,7 +98,7 @@ test('Current follows cursors, filters and opens execution for the selected miss
   await button(details, 'Execution').click()
   await page.locator('.n-tabs-tab').filter({ hasText: 'Steps' }).click()
   await expect(page.locator('.execution')).toContainText('PL-1')
-  await expect(page.locator('.execution a')).toHaveText('M-1')
+  await expect(page.locator('.execution').getByRole('link', {name:'M-1'})).toHaveAttribute('href', /missionId=M-1/)
   await page.locator('.n-tabs-tab').filter({ hasText: 'Timeline' }).click()
   await expect(page.locator('.execution')).toContainText('Returned to queue')
   await page.keyboard.press('Escape')
@@ -249,4 +254,161 @@ test('Changing the published map preserves mission steps and actions for review'
   await expect(page.locator('.step').first()).toContainText('pick')
   await expect(button(page,'Queue mission')).toBeDisabled()
   expect(commands).toHaveLength(0)
+})
+
+async function openReport(page) {
+  await button(page, 'M-2').click()
+  await button(page, 'Execution').click()
+  return page.locator('.execution')
+}
+
+test('Execution joins assignments, returns, actions and alarms without extra journal polls', async ({page}) => {
+  await page.setViewportSize({width:1366,height:768})
+  await page.addInitScript(()=>localStorage.setItem('fm.missions.pollSeconds','30'))
+  const { current, responses, commands } = await open(page)
+  const requests = []
+  page.on('request',req=>{
+    if (req.url().includes('/fms/events?') || req.url().endsWith('/M-2/events')) requests.push(req.url())
+  })
+  current.steps[1].inferredDropMissionId = 'M-8'
+  current.stepStates[0].actions = [{ actionId:'pick-1', actionType:'pick', status:'RUNNING' }]
+  responses['/api/fms/routes'].items = [{ missionId:current.id, robotId:current.robotId, mapId:map.id, stepIndex:0,
+    released:{nodes:['p1'],edges:[]}, planned:{nodes:[],edges:[]}, goals:['p1','p2'],nextMissionId:'M-3' }]
+  responses['/api/fms/missions/M-2/events'].items = [
+    { type:'STATE',state:'ASSIGNED',robotId:'R-1' },
+    { type:'STATE',state:'QUEUED',robotId:'R-1',reason:'Charger required' },
+    { type:'STATE',state:'ASSIGNED',robotId:'AMR-02' },
+    { type:'STEP',stepIndex:0,state:'RUNNING' },
+    { type:'ACTION',stepIndex:0,actionType:'pick',actionId:'pick-1',status:'RUNNING' },
+    { source:'ALARM',type:'RAISED',alarmId:'A-42',code:'E42',title:'Lift fault' },
+    { source:'ROBOT',type:'ERROR',errorType:'Sensor failure' },
+    { type:'STATE',state:'FAILED',missionId:'foreign' },
+  ].map((e,i)=>({missionId:current.id,at,id:i+1,robotId:current.robotId,...e}))
+  const report = await openReport(page)
+  const lines = report.getByRole('list',{name:'Execution history'}).locator('li')
+  await expect(lines).toHaveCount(7)
+  await expect(lines.nth(0)).toContainText('R-1')
+  await expect(lines.nth(1)).toContainText('Charger required')
+  await expect(lines.nth(2)).toContainText('AMR-02')
+  await expect(lines.nth(4)).toContainText('pick-1')
+  await expect(lines.nth(5).getByRole('link')).toHaveAttribute('href',/alarmId=A-42/)
+  await expect(report.getByText('M-3')).toHaveAttribute('href',/missionId=M-3/)
+  await report.getByText('Events',{exact:true}).click()
+  await expect(lines).toHaveCount(2)
+  await report.getByText('Steps',{exact:true}).click()
+  await expect(report.getByText('M-8')).toHaveAttribute('href',/missionId=M-8/)
+  await report.locator('summary').first().click()
+  await expect(report.getByText('loadId = PL-1')).toBeVisible()
+  expect(requests).toHaveLength(1)
+  await report.getByRole('link',{name:'Show on map'}).last().click()
+  await expect(page).toHaveURL(/live.*mapId=m1.*nodeId=p2/)
+  await expect(page.getByRole('complementary',{name:'Map object'})).toContainText('Dock')
+  await expect(page.locator('.object-focus circle')).toBeVisible()
+  expect(commands).toEqual([])
+})
+
+test('Execution paginates 1001 events, retries a failed page and stops on a repeated cursor', async ({page}) => {
+  const { current } = await open(page)
+  Object.assign(current, { state:'COMPLETED', finishedAt:at })
+  let fail = true
+  const cursors = []
+  await page.route('**/api/fms/events?**', r=>{
+    const params = new URL(r.request().url()).searchParams
+    const before = params.get('before')
+    cursors.push(before)
+    if (before && fail) {
+      fail = false
+      return r.fulfill({status:503,json:{}})
+    }
+    const last = before ? Number(before)-1 : 1001
+    const items = Array.from({length:Math.min(last,Number(params.get('limit')))},(_,i)=>({
+      id:last-i,missionId:'M-2',robotId:'AMR-02',alarmId:null,at,source:'MISSION',type:'STATE',
+      state:last-i===1001?'COMPLETED':'RUNNING',reason:'Record '+(last-i),
+    }))
+    const nextCursor = last > items.length ? String(items.at(-1).id) : null
+    return r.fulfill({json:{items,nextCursor}})
+  })
+  // Completed missions have already left the active queue.
+  await page.goto('missions?missionId=M-2')
+  await button(page,'Execution').click()
+  const report = page.locator('.execution')
+  const more = button(report,'Load earlier events')
+  const rows = report.locator('ol li')
+  await expect(rows.last()).toContainText('Record 1001')
+  await more.click()
+  await expect(report.getByRole('alert')).toBeVisible()
+  await expect(rows).toHaveCount(100)
+  await button(report,'Retry').click()
+  await expect(rows).toHaveCount(200)
+  await page.route('**/api/fms/events?**',r=>r.fulfill({json:{items:[],nextCursor:'802'}}),{times:1})
+  await more.click()
+  await expect(report).toContainText('Repeated journal cursor')
+  for (let n=3;n<=11;n++) {
+    await more.click()
+    await expect(rows).toHaveCount(Math.min(1001,n*100))
+  }
+  await expect(rows.first()).toContainText('Record 1')
+  await expect(rows.last()).toContainText('Record 1001')
+  await expect(more).toHaveCount(0)
+  expect(cursors.slice(0,3)).toEqual([null,'902','902'])
+})
+
+test('Execution keeps legacy history and identifies missing targets on a modified published map', async ({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('fm.theme','light'))
+  const { published, responses } = await open(page)
+  published.waypoints = []
+  responses['/api/fms/missions/M-2/events'].items = Array.from({length:1000},(_,i)=>({
+    id:i+1,missionId:'M-2',robotId:null,at,type:'STATE',state:'QUEUED',
+  }))
+  await page.route('**/api/fms/events?**',r=>r.fulfill({status:404,json:{}}))
+  const report = await openReport(page)
+  await expect(report).toContainText('History may be incomplete')
+  await report.getByText('Steps',{exact:true}).click()
+  await expect(report).toContainText('Not on the published map')
+  await expect(report.getByRole('link',{name:'Show on map'})).toHaveCount(1)
+  await expect(report).toContainText('p1')
+})
+
+test('Execution marks interrupted updates and removes stale traffic and next mission hints', async ({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('fm.missions.pollSeconds','1'))
+  const { current, responses } = await open(page)
+  responses['/api/fms/routes'].items = [{ missionId:current.id, robotId:current.robotId, mapId:map.id, stepIndex:0,
+    released:{nodes:['p1'],edges:[]}, planned:{nodes:[],edges:[]}, goals:['p1','p2'],nextMissionId:'M-3' }]
+  const report = await openReport(page)
+  await expect(report).toContainText('Returned to queue')
+  await expect(report).toContainText('Waiting for traffic clearance')
+  await expect(report.getByText('M-3')).toBeVisible()
+  const fail = r=>r.fulfill({status:503,json:{}})
+  await page.route('**/api/fms/missions/M-2',fail)
+  await page.route('**/api/fms/events?**',fail)
+  await expect(report).toContainText('Last known mission data')
+  await expect(report).toContainText('Showing last known events')
+  await expect(report).toContainText('Returned to queue')
+  await expect(report).not.toContainText('Waiting for traffic clearance')
+  await expect(report.getByText('M-3')).toHaveCount(0)
+  current.currentStep = 1
+  await page.unroute('**/api/fms/missions/M-2',fail)
+  await page.unroute('**/api/fms/events?**',fail)
+  await expect(report).toContainText('Step 2 / 2')
+  await expect(report).not.toContainText('Showing last known events')
+  await expect(report.getByText('M-3')).toHaveCount(0)
+})
+
+test('Execution opens the exact map for a shared node ID and releases focus on manual map change', async ({page})=>{
+  const { current, responses } = await open(page,{extraMap:true})
+  const other = responses['/api/fms/maps/other']
+  other.waypoints = [{id:'p1',name:'Annex pickup',u:85,v:52}]
+  current.mapId = other.id
+  const report = await openReport(page)
+  await report.getByText('Steps',{exact:true}).click()
+  await expect(report).toContainText('Annex pickup')
+  await report.getByRole('link',{name:'Show on map'}).click()
+  const card = page.getByRole('complementary',{name:'Map object'})
+  await expect(card).toContainText('Annex pickup')
+  await page.locator('.map-picker').click()
+  await page.locator('.n-base-select-option:visible').filter({hasText:'Workshop'}).click()
+  await expect(page).not.toHaveURL(/nodeId=/)
+  await expect(page.locator('.map-picker')).toContainText('Workshop')
+  await expect(card).toHaveCount(0)
+  await expect(page.locator('.object-focus')).toHaveCount(0)
 })

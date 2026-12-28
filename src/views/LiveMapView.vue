@@ -100,13 +100,18 @@ function selectRobot(id) {
     roster.value?.reset()
   }
   if (route.query.robotId === id) focusRobot(id)
-  else router.replace({ query: { ...route.query, robotId: id } })
+  else router.replace({ query: { ...route.query, robotId: id, mapId: undefined, nodeId: undefined } })
 }
 
 // Карт может быть несколько сразу: робот на той, что в его pose.mapId. Пока оператор карту не выбрал сам —
 // показываем ту, на которой есть роботы (роботы приходят опросом позже карт), иначе первую.
 const selectedMapId = ref(null)
 const mapPicked = ref(false)
+const linkedPoint = computed(() => {
+  const { mapId, nodeId, robotId } = route.query
+  if (!robotId && typeof mapId === 'string' && mapId && typeof nodeId === 'string' && nodeId) return { mapId, nodeId }
+  return null
+})
 watch(() => route.query.robotId, (id) => {
   // Ссылка из Events или из истории браузера должна открыть робота даже вне выбранной группы.
   if (id && filtering.value && !matchingFleet.value.some(robot => robot.id === id)) {
@@ -128,6 +133,10 @@ watch(() => {
   detailsOpen.value = false
 })
 watchEffect(() => {
+  if (linkedPoint.value) {
+    selectedMapId.value = linkedPoint.value.mapId
+    return
+  }
   if (following.value && selected.value?.mapId) {
     selectedMapId.value = selected.value.mapId
     return
@@ -139,7 +148,9 @@ watchEffect(() => {
 function pickMap(id) {
   focusRobot(null)
   detailsOpen.value = false
-  if (route.query.robotId) router.replace({ query: { ...route.query, robotId: undefined } })
+  if (route.query.robotId || linkedPoint.value) {
+    router.replace({ query: { ...route.query, robotId: undefined, mapId: undefined, nodeId: undefined } })
+  }
   selectedMapId.value = id
   mapPicked.value = true
 }
@@ -352,6 +363,19 @@ const { inspecting, item, hits, highlight, index, mode, locate, pick, inspectAt 
     if (window.matchMedia('(max-width: 960px)').matches) listOpen.value = false
     cameraCenter.value = { x: target.x + PADDING, y: target.y + PADDING }
   })
+
+// A step identifies a published map and a node, independently of the robot's current pose.
+const missingPoint = ref('')
+watch([linkedPoint, index], ([link, objects]) => {
+  missingPoint.value = ''
+  if (!link || !objects || activeMap.value.id !== link.mapId) return
+  const target = objects.nodes.get(link.nodeId)
+  if (target) pick(target)
+  else {
+    mode(false)
+    missingPoint.value = link.nodeId
+  }
+}, { immediate: true })
 
 function followRobot() {
   mode(false)
@@ -629,6 +653,7 @@ const routeLines = computed(() => {
           <span v-else>No maps in FMS</span>
         </div>
         <div class="notices" role="status">
+          <span v-if="missingPoint">{{ missingPoint }} is not on the published map</span>
           <span v-if="trafficFailed">Waiting count unavailable</span>
           <span v-if="routeNotice">{{ routeNotice }}</span>
           <span v-if="robots.lastPollError">{{ robots.lastPollAt ? 'Showing last known fleet counts.' : 'Fleet counts unavailable.' }}</span>
