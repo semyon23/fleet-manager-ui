@@ -32,6 +32,10 @@ const missionWidth = computed(() => 14 + (mission.value?.length || 0) * 6.7)
     <MapRobotShape :length="length" :color="look.color" :rotate="worldAngleToSvgDeg(robot.theta)"
                    :selected="selected" :detailed="length / unit >= 44" :loaded="robot.loads.length > 0"
                    :driving="robot.driving && !stale" />
+    <g v-if="flag === 'Waiting'" class="wait-indicator" :transform="`translate(${length * .45} ${-length * .4}) scale(${unit})`">
+      <circle r="7" fill="#eab14c" stroke="var(--ui-surface)" />
+      <path d="M0-4V0L3 2" stroke="#382706" stroke-width="1.6" fill="none" stroke-linecap="round" />
+    </g>
     <g v-if="missionAt" class="robot-mission"
        :transform="`scale(${unit}) ${missionAt} translate(0 10)`">
       <title>{{ robot.mission }}</title>
@@ -46,7 +50,7 @@ const missionWidth = computed(() => 14 + (mission.value?.length || 0) * 6.7)
         <circle :cx="7 - labelWidth / 2" r="3" :fill="look.color" />
         <text x="5" y="4">{{ robot.id }}</text>
       </g>
-      <g v-if="flag" :transform="`translate(0 ${names ? 19 : 0})`">
+      <g v-if="flag" :class="{waiting: flag === 'Waiting'}" :transform="`translate(0 ${names ? 19 : 0})`">
         <rect x="-35" y="-8" width="70" height="16" rx="3" fill="var(--ui-surface)" />
         <text y="4">{{ flag }}</text>
       </g>
@@ -61,6 +65,7 @@ const missionWidth = computed(() => 14 + (mission.value?.length || 0) * 6.7)
 <style scoped>
 .robot-marker { cursor: pointer; }
 text { text-anchor: middle; font: 11px var(--font-sans); fill: var(--ui-text); }
+.waiting text { fill: light-dark(#895300, #f3bf66); }
 .robot-name text { font-size: 12px; }
 .robot-mission text { fill: color-mix(in srgb, var(--route-color) 60%, var(--ui-text)); }
 .stale :deep(.robot-chassis), .stale :deep(.robot-heading) { opacity: .63; }

@@ -5,6 +5,7 @@ import { AVAILABILITY, availabilityOf } from '../lib/availability'
 const props = defineProps({
   controls: { type: String, default: 'live-map-robot-list' },
   byState: { type: Object, required: true },
+  waitingCount: Number,
   alarmCount: { type: Number, default: null },
   fleetReady: { type: Boolean, default: false },
   selected: { type: String, default: 'ALL' },
@@ -17,6 +18,7 @@ const extraKeys = ['ERROR', 'PAUSED', 'NOT_READY', 'DELETING', 'UNKNOWN']
 const statuses = {
   ...AVAILABILITY,
   ALL: { label: 'All robots' },
+  WAITING: { label: 'Waiting', color: '#ce9029' },
   WITH_ALARMS: { label: 'With alarms', color: AVAILABILITY.ERROR.color },
   UNKNOWN: availabilityOf(null),
 }
@@ -24,13 +26,16 @@ const statuses = {
 function countFor(key) {
   if (!props.fleetReady) return null
   if (key === 'ALL') return props.byState.total
+  if (key === 'WAITING') return props.waitingCount
   if (key === 'WITH_ALARMS') return props.alarmCount
   return props.byState[key] || 0
 }
 
 const counters = computed(() => {
   const extras = extraKeys.filter((key) => props.byState[key] > 0 || props.selected === key)
-  return [...primaryKeys, ...extras].map((key) => ({ key, ...statuses[key], count: countFor(key) }))
+  const keys = [...primaryKeys, ...extras]
+  if (props.waitingCount !== undefined) keys.splice(2, 0, 'WAITING')
+  return keys.map((key) => ({ key, ...statuses[key], count: countFor(key) }))
 })
 </script>
 

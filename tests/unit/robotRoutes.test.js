@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { releasedPoints, plannedPoints, goalPoints, toPolyline, routePolylines } from '../../src/lib/robotRoutes'
+import { releasedPoints, plannedPoints, goalPoints, toPolyline, routePolylines, routeGeometry, lastKnownProgress, nextRoutePoint } from '../../src/lib/robotRoutes'
 
 // a ─ b ─ c ─ d по оси x, шаг 10
 const nodes = { a: { x: 0, y: 0 }, b: { x: 10, y: 0 }, c: { x: 20, y: 0 }, d: { x: 30, y: 0 } }
@@ -61,5 +61,47 @@ describe('robotRoutes — route nodes to points on the map', () => {
   it('polyline points attribute', () => {
     expect(toPolyline([nodes.a, nodes.b])).toBe('0,0 10,0')
     expect(toPolyline([])).toBe('')
+  })
+})
+
+describe('Live Map traffic overlays', () => {
+  it('distinguishes confirmed, last known and legacy progress', () => {
+    for (const progressSource of [undefined, null, 'mission_stream', 'scoped_read'])
+      expect(lastKnownProgress({ progressSource })).toBe(false)
+    for (const progressSource of ['last_known', 'future_source'])
+      expect(lastKnownProgress({ progressSource })).toBe(true)
+  })
+
+  it('does not combine a previous route with a new mission step', () => {
+    const path = route(['a','b'], {progressSource:'mission_stream'})
+    expect(lastKnownProgress(path, {currentStep:0})).toBe(false)
+    expect(lastKnownProgress(path, {currentStep:1})).toBe(true)
+  })
+
+  it('distinguishes a released node from a pending node with either plan boundary format', () => {
+    expect(nextRoutePoint(route(['a','b']))).toEqual({ id:'b', pending:false })
+    for (const planned of [['a','b'], ['b']]) {
+      expect(nextRoutePoint(route(['a'], { planned:{ nodes:planned } }))).toEqual({ id:'b', pending:true })
+    }
+    expect(nextRoutePoint(route(['a'], { planned:{ nodes:['a'] } }))).toBeNull()
+  })
+
+  it('reuses the graph across position updates and keeps gaps and the original start', () => {
+    const data = route(['a','b','missing','c','d'], { goals:['b','unknown','d'] })
+    let reads = 0
+    const shape = routeGeometry(data, id => { reads++; return position(id) })
+    const count = reads
+    expect(shape.releasedFrom()).toEqual(['0,0 10,0','20,0 30,0'])
+    expect(shape.releasedFrom({x:4,y:7})).toEqual(['4,7 10,0','20,0 30,0'])
+    expect(reads).toBe(count)
+    expect(shape.goals.map(g => [g.id,g.current,g.final])).toEqual([['b',true,false],['d',false,true]])
+  })
+
+  it('never promotes a later node to next or final when coordinates are missing', () => {
+    const data = route(['a','missing','c','d'], {goals:['b','missing']})
+    const shape = routeGeometry(data, position)
+    expect(shape.next).toBeNull()
+    expect(shape.goals[0].final).toBe(false)
+    expect(shape.releasedFrom({x:2,y:4})).toEqual(['20,0 30,0'])
   })
 })

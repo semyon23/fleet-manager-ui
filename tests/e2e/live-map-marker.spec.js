@@ -34,6 +34,7 @@ async function openLiveMap(page, fleet = [robot('AMR-07', 'IDLE', 4, Math.PI / 2
     '/api/fms/maps': [map],
     '/api/fms/maps/workshop': { ...map, waypoints, edges, stations, zones, pgmDataUrl: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="200" height="160"%3E%3Crect width="200" height="160" fill="gray"/%3E%3C/svg%3E' },
     '/api/fms/robots': fleet,
+    '/api/fms/missions': { items: missions, nextCursor: null },
     '/api/fms/routes': { items: routes },
   }
   for (const mission of missions) responses[`/api/fms/missions/${mission.id}`] = mission
@@ -599,4 +600,111 @@ test('zone layers persist visibility and opacity independently of roads and stat
   await expect(svg.locator('.map-zone')).toHaveCount(1)
   await expect(svg.locator('.map-zone')).toHaveAttribute('fill-opacity','0.3')
   await expect(svg.locator('[data-zone="slow"] text')).toHaveCount(0)
+})
+
+function trafficFixture() {
+  const fleet = [robot('R1','BUSY',4,0), robot('R2','BUSY',16,0)]
+  const missions = fleet.map((r,i) => {
+    const at = r.status.lastStateAt
+    r.status.missionId = 'M' + i
+    return {
+      id:r.status.missionId, robotId:r.id, name:'Transfer', mapId:map.id, priority:'NORMAL', state:'RUNNING',
+      requestedRobotId:null, currentStep:0, steps:[{nodeId:'C'},{nodeId:'S'}],
+      stepStates:[{state:'RUNNING',startedAt:at,finishedAt:null,waitingForTraffic:i===0}],
+      createdBy:null, createdAt:at, updatedAt:at, startedAt:at, assignedAt:at, finishedAt:null, error:null,
+    }
+  })
+  const waypoints = [{id:'A',u:25,v:80},{id:'B',u:85,v:80},{id:'C',u:125,v:80},{id:'D',u:85,v:30}]
+  const stations = [{id:'S',name:'Dock 2',kind:'loading',u:145,v:40}]
+  const edges = ['AB','BA','BC','BD'].map(id=>({id,from:id[0],to:id[1]}))
+  const routes = [{
+    mapId:map.id, robotId:'R1', missionId:'M0', stepIndex:0, progressSource:'mission_stream',
+    released:{nodes:['A','B'],edges:['AB']}, planned:{nodes:['B','C'],edges:['BC']},
+    goals:['C','S'], nextMissionId:null,
+  }]
+  return {fleet,missions,waypoints,stations,edges,routes}
+}
+
+test('Waiting uses one mission list, filters live markers and clears after release', async ({page}) => {
+  const data = trafficFixture()
+  const requests = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.pathname.includes('/fms/missions')) requests.push(url)
+  })
+  await page.addInitScript(()=>localStorage.setItem('fm.missions.pollSeconds','1'))
+  await openLiveMap(page, data.fleet, data)
+  await expect(page.locator('.wait-indicator')).toHaveCount(1)
+  await expect(page.locator('.map-junction')).toHaveCount(1)
+  await page.getByRole('button',{name:'Waiting (1)',exact:true}).click()
+  await expect(page.locator('.robot-marker')).toHaveCount(1)
+  await page.locator('#live-map-robot-list li button').click()
+  const panel = page.getByRole('region',{name:'Traffic',exact:true})
+  await expect(panel).toContainText('Next released nodeB')
+  await expect(panel).toContainText('Current goalC')
+  await expect(panel).toContainText('Final stationDock 2')
+  await expect(panel).toContainText('Mission stream')
+  await expect(page.locator('.route-next')).toHaveCount(1)
+  await expect(page.locator('.current-goal')).toHaveCount(1)
+  await expect(page.locator('.final-goal')).toHaveCount(1)
+  data.missions[0].stepStates[0].waitingForTraffic = false
+  await expect(page.getByRole('button',{name:'Waiting (0)'})).toHaveAttribute('aria-pressed','true')
+  await expect(page.locator('.robot-marker')).toHaveCount(0)
+  expect(requests.length).toBeGreaterThanOrEqual(2)
+  expect(requests.every(url=>url.pathname==='/api/fms/missions' && url.searchParams.get('state').includes('RUNNING'))).toBe(true)
+})
+
+test('Last known progress stays on the graph and a new release restores live guidance', async ({page}) => {
+  const data = trafficFixture()
+  const route = data.routes[0]
+  route.progressSource = 'last_known'
+  await openLiveMap(page,data.fleet,data)
+  await page.getByRole('button',{name:'R1 · Busy'}).press('Enter')
+  const panel = page.getByRole('region',{name:'Traffic',exact:true})
+  await expect(panel).toContainText('Last known route')
+  const line = page.locator('.fleet-route')
+  const initial = await line.locator('.route-released').getAttribute('points')
+  await expect(line).toHaveAttribute('opacity','0.42')
+  await expect(page.locator('.route-next')).toHaveCount(0)
+  route.progressSource = 'scoped_read'
+  await expect(panel).toContainText('Control snapshot')
+  await expect(line.locator('.route-released')).not.toHaveAttribute('points',initial)
+  route.released = {nodes:['B'],edges:[]}
+  await expect(panel).toContainText('Next planned nodeC')
+  await expect(page.locator('.route-next.pending')).toHaveCount(1)
+  await expect(line.locator('.route-released')).toHaveCount(0)
+})
+
+test('An unavailable fleet mission list never reports zero waiting robots', async ({page}) => {
+  const data = trafficFixture()
+  await page.addInitScript(()=>localStorage.setItem('fm.missions.pollSeconds','1'))
+  await openLiveMap(page,data.fleet,data)
+  const count = page.getByRole('button',{name:/^Waiting \(/})
+  await expect(count).toHaveText('Waiting 1')
+  await page.route('**/api/fms/missions?*',r=>r.fulfill({status:503}))
+  await expect(count).toBeDisabled()
+  await expect(page.locator('.wait-indicator')).toHaveCount(0)
+  await page.getByRole('button',{name:'R1 · Busy'}).press('Enter')
+  await expect(page.locator('#live-map-robot-details')).toContainText('Waiting for traffic clearance')
+  await page.unroute('**/api/fms/missions?*')
+  await expect(count).toBeEnabled()
+  await expect(count).toHaveText('Waiting 1')
+})
+
+test('Waiting keeps the selected robot when the operator switches browser tabs', async ({page}) => {
+  const data = trafficFixture()
+  await openLiveMap(page,data.fleet,data)
+  await page.getByRole('button',{name:'Waiting (1)'}).click()
+  await page.locator('#live-map-robot-list li button').click()
+  const details = page.locator('#live-map-robot-details')
+  await expect(details).toContainText('Waiting for traffic clearance')
+  const visibility = state => page.evaluate(value => {
+    Object.defineProperty(document, 'visibilityState', {configurable:true, value})
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, state)
+  await visibility('hidden')
+  await visibility('visible')
+  await expect(page.getByRole('button',{name:'Waiting (1)'})).toHaveAttribute('aria-pressed','true')
+  await expect(details).toBeVisible({timeout:2000})
+  await expect(details).toContainText('Waiting for traffic clearance')
 })

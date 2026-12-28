@@ -315,6 +315,7 @@ export const RobotRoute = z.object({
   mapId: z.string(),
   missionId: z.string(),
   stepIndex: z.number().int(),
+  progressSource: z.string().nullish(),
   released: RoutePart,
   planned: RoutePart,
   goals: z.array(z.string()),

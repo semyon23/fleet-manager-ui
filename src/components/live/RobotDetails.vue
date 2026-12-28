@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { NButton, NModal } from 'naive-ui'
+import { nextRoutePoint } from '../../lib/robotRoutes'
 import { useAlarmsStore } from '../../stores/alarms'
 import { availabilityOf, batteryColor } from '../../lib/availability'
 import { severityOf } from '../../lib/alarms'
@@ -12,6 +13,7 @@ import PlaceRobotDialog from '../PlaceRobotDialog.vue'
 const props = defineProps({
   robot: { type: Object, required: true },
   route: Object,
+  map: Object,
   diagnosis: { type: Object, required: true },
   snapshot: { type: Object, required: true },
   positioned: Boolean,
@@ -32,6 +34,19 @@ const step = computed(() => {
     return { number: props.route.stepIndex + 1, target: props.route.goals[0] }
   }
   return null
+})
+const traffic = computed(() => {
+  const route = props.route
+  const outdated = props.stale || props.routesStale
+  const next = route && !outdated ? nextRoutePoint(route) : null
+  const finalId = mission.value?.steps.at(-1)?.nodeId || (!outdated && route?.goals.at(-1))
+  const station = finalId && props.map?.id === props.robot.mapId && props.map.stations?.find(s => s.id === finalId)
+  return {
+    next, finalId, station,
+    source: outdated ? 'Last known route' : !route ? 'Route unavailable'
+      : route.progressSource === 'mission_stream' ? 'Mission stream'
+      : route.progressSource === 'scoped_read' ? 'Control snapshot' : 'Source not reported',
+  }
 })
 const reason = computed(() => {
   if (props.diagnosis.kind !== 'unexplained') return props.diagnosis.title
@@ -70,9 +85,21 @@ const placing = ref(false)
     <p v-else class="muted">{{ robot.lastStateAt ? 'No mission' : '—' }}</p>
     <template v-if="step">
       <div class="line"><span>Step</span><span>{{ step.number }}<template v-if="step.total"> / {{ step.total }}</template></span></div>
-      <div v-if="step.target" class="line"><span>Destination</span><span>{{ step.target }}</span></div>
+      <div v-if="!map && step.target" class="line"><span>Destination</span><span>{{ step.target }}</span></div>
     </template>
-    <p v-if="routesStale && route" class="muted">Last known route</p>
+  </section>
+
+  <section v-if="map && robot.mission && !stale" aria-label="Traffic">
+    <h3>Traffic</h3>
+    <div v-if="traffic.next" class="line">
+      <span>{{ traffic.next.pending ? 'Next planned node' : 'Next released node' }}</span><span>{{ traffic.next.id }}</span>
+    </div>
+    <div v-if="step?.target" class="line"><span>Current goal</span><span>{{ step.target }}</span></div>
+    <div v-if="traffic.station || (traffic.finalId && traffic.finalId !== step?.target)" class="line">
+      <span>{{ traffic.station ? 'Final station' : 'Final goal' }}</span>
+      <span>{{ traffic.station?.name || traffic.finalId }}</span>
+    </div>
+    <div class="line muted"><span>Progress</span><span>{{ traffic.source }}</span></div>
   </section>
 
   <section>

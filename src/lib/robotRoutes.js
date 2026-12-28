@@ -5,10 +5,10 @@
 
 // Один и тот же ID сохраняет цвет при смене состояния, карты и порядка обновления флота.
 const routeColors = [
-  'light-dark(#376f43, #81c894)', 'light-dark(#3858ac, #93adff)',
-  'light-dark(#a5484c, #f39b96)', 'light-dark(#7851a6, #c6a2ef)',
-  'light-dark(#187b78, #78d0c3)', 'light-dark(#a15e1d, #f1b36d)',
-  'light-dark(#9c437e, #e79bc9)', 'light-dark(#1d7198, #78c6ea)',
+  'light-dark(#226daa, #72b9ff)', 'light-dark(#3e5fb5, #9fb3ff)',
+  'light-dark(#167997, #68cbe8)', 'light-dark(#265b9c, #85aff4)',
+  'light-dark(#3565c5, #8cb4ff)', 'light-dark(#227298, #75c4ef)',
+  'light-dark(#445ba1, #a4b9f4)', 'light-dark(#146ab4, #69b8ff)',
 ]
 export function routeColorFor(robotId) {
   let hash = 0
@@ -61,4 +61,41 @@ export function routePolylines(points) {
   }
   if (run.length > 1) lines.push(toPolyline(run))
   return lines
+}
+
+// A missing source is valid on older Control versions. An explicit unknown
+// source must not be interpreted as a fresh progress report.
+export function lastKnownProgress(route, mission) {
+  if (route && Number.isInteger(mission?.currentStep) && mission.currentStep !== route.stepIndex) return true
+  const source = route?.progressSource
+  return source != null && source !== 'scoped_read' && source !== 'mission_stream'
+}
+
+export function nextRoutePoint(route) {
+  const released = route.released.nodes
+  if (released.length > 1) return { id: released[1], pending: false }
+  const plan = route.planned.nodes
+  const id = plan[0] === released[0] ? plan[1] : plan[0]
+  return id ? { id, pending: true } : null
+}
+
+// Prepare the graph once per route snapshot. MQTT changes only the first vertex.
+export function routeGeometry(route, position) {
+  const [original, ...ahead] = releasedPoints(route, position, null, { keepGaps: true })
+  const gap = ahead.findIndex(point => !point)
+  const tail = toPolyline(gap < 0 ? ahead : ahead.slice(0, gap))
+  const rest = gap < 0 ? [] : routePolylines(ahead.slice(gap + 1))
+  const next = nextRoutePoint(route)
+  const point = next && position(next.id)
+  return {
+    next: point ? { ...next, ...point } : null,
+    planned: routePolylines(plannedPoints(route, position, { keepGaps: true })),
+    goals: goalPoints(route, position).map(goal => ({
+      ...goal, current: goal.id === route.goals[0], final: goal.id === route.goals.at(-1),
+    })),
+    releasedFrom(start = original) {
+      if (!start) return routePolylines(ahead)
+      return tail ? [`${start.x},${start.y} ${tail}`, ...rest] : rest
+    },
+  }
 }
