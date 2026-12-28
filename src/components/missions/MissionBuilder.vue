@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, reactive, shallowRef, watch } from 'vue'
+import { computed, nextTick, ref, reactive, shallowRef, watch } from 'vue'
 import { NButton, NInput, NSelect, NModal, NPopconfirm, useMessage } from 'naive-ui'
 import { getBaseUrl, getMockMode } from '../../api/client'
 import { getMap } from '../../api/maps'
@@ -7,7 +7,9 @@ import { createMission } from '../../api/missions'
 import { useMapsStore } from '../../stores/maps'
 import { useRobotsStore } from '../../stores/robots'
 import { PRIORITIES, missionDraft, toCreateRequest, stepErrors } from '../../lib/missions'
-import { routeNetwork } from '../../lib/editor/routeCheck'
+import { missionDestinations } from '../../lib/missionDestinations'
+import MissionMap from './MissionMap.vue'
+import MissionReview from './MissionReview.vue'
 import StepActions from './StepActions.vue'
 
 const props = defineProps({ source: Object })
@@ -20,7 +22,13 @@ const priorities = Object.entries(PRIORITIES).map(([value, p]) => ({ value, labe
 const mapOptions = computed(() => maps.maps.map(m => ({ label: m.name, value: m.id })))
 const robotOptions = computed(() => robots.robots.filter(r => r.mapId === form.mapId && r.lifecycle === 'ACTIVE')
   .map(r => ({ label: r.id, value: r.id })))
-const nodes = shallowRef([])
+const published = shallowRef(null)
+const destinations = computed(() => published.value && missionDestinations(published.value))
+const nodes = computed(() => destinations.value?.items.filter(p => !p.problem)
+  .map(p => ({ label: p.name, value: p.id })) || [])
+const reviewing = ref(false)
+const panel = ref(null)
+const fullMap = ref(false)
 const loading = ref(false)
 const mapError = ref('')
 const error = ref('')
@@ -48,6 +56,43 @@ try {
   }
 } catch { /* No pending request. */ }
 
+const selected = shallowRef(form.steps[0])
+const replacing = ref(false)
+const active = computed(() => form.steps.indexOf(selected.value))
+const target = computed(() => {
+  if (replacing.value || !selected.value?.nodeId) return active.value
+  return form.steps.findIndex(step => !step.nodeId)
+})
+function select(step, reveal = false) {
+  if (editing.value !== step) editing.value = null
+  selected.value = step
+  replacing.value = false
+  if (reveal) nextTick(() => panel.value?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' }))
+}
+function addStep(id = null) {
+  form.steps.push({ nodeId: id, actions: [] })
+  select(form.steps.at(-1), true)
+}
+function choose(id) {
+  if (!id || problem(id)) return
+  if (target.value < 0) return addStep(id)
+  const step = form.steps[target.value]
+  step.nodeId = id
+  select(step, true)
+}
+function remove(i) {
+  const [step] = form.steps.splice(i, 1)
+  if (selected.value === step) select(form.steps[i] || form.steps.at(-1))
+}
+function replace(step) {
+  const cancel = replacing.value && selected.value === step
+  select(step)
+  replacing.value = !cancel
+}
+function actionLabel(action) {
+  const load = action.actionParameters.find(p => p.key === 'loadId')
+  return [action.actionType || 'Action', load?.value].filter(Boolean).join(' · ')
+}
 function newId() {
   const bytes = crypto.getRandomValues(new Uint8Array(8))
   return 'm-' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
@@ -56,29 +101,23 @@ function changeMap(id) {
   if (id === form.mapId) return
   form.mapId = id
   form.requestedRobotId = null
+  select(form.steps[0])
   editing.value = null
 }
 
-const network = shallowRef(null)
-const version = ref(null)
 function readPublished(map) {
-  version.value = map.version
-  const graph = routeNetwork(map)
-  network.value = graph
-  nodes.value = [...map.stations, ...map.waypoints].filter(n => !graph.destinationProblem(n.id)).map(n => ({
-    value: n.id, label: [n.id, n.name !== n.id && n.name, n.kind && 'Station'].filter(Boolean).join(' · '),
-  }))
-  mapError.value = graph.invalid?.message || (nodes.value.length ? '' : 'This map has no destinations.')
+  if (map.id !== form.mapId) throw new Error('The server returned a different map.')
+  published.value = map
+  mapError.value = destinations.value.invalid || (nodes.value.length ? '' : 'This map has no destinations.')
 }
 function problem(id) {
-  return id && network.value?.destinationProblem(id)
+  return id && destinations.value?.problem(id)
 }
 const reload = ref(0)
 watch([() => form.mapId, reload], async ([id], _, cleanup) => {
   let stopped = false
   cleanup(() => { stopped = true })
-  network.value = null
-  nodes.value = []
+  published.value = null
   mapError.value = ''
   if (!id) { loading.value = false; return }
   loading.value = true
@@ -98,6 +137,7 @@ watch(form, () => { error.value = ''; fields.value = {} })
 function move(i, by) {
   const [step] = form.steps.splice(i, 1)
   form.steps.splice(i + by, 0, step)
+  select(step, true)
 }
 function validate() {
   const details = {}
@@ -125,8 +165,16 @@ function validate() {
   return details
 }
 
+function review() {
+  fullMap.value = false
+  fields.value = validate()
+  if (Object.keys(fields.value).length) return showErrors()
+  error.value = ''
+  reviewing.value = true
+}
+
 async function submit() {
-  if (sending.value) return
+  if (sending.value || (!retry.value && !reviewing.value)) return
   fields.value = retry.value ? {} : validate()
   if (Object.keys(fields.value).length) return showErrors()
   const snapshot = JSON.stringify(payload.value)
@@ -137,7 +185,7 @@ async function submit() {
   try {
     const current = await getMap(body.mapId)
     if (form.mapId !== body.mapId) return
-    const previous = version.value
+    const previous = published.value?.version
     readPublished(current)
     const issue = mapError.value || body.steps.map(s => problem(s.nodeId)).find(Boolean)
     if (issue) { error.value = issue; return }
@@ -165,76 +213,90 @@ async function submit() {
       error.value = e.message || 'No confirmation received.'
     }
   } finally {
+    reviewing.value = false
     sending.value = false
   }
 }
 function showErrors() {
+  reviewing.value = false
   error.value = 'Check the highlighted fields.'
   const path = Object.keys(fields.value).find(k => k.startsWith('steps['))
-  if (path) editing.value = form.steps[Number(path.split('[')[1].split(']')[0])]
+  if (path) {
+    const step = form.steps[Number(path.split('[')[1].split(']')[0])]
+    if (step) { select(step, true); editing.value = step }
+  }
 }
 </script>
 
 <template>
-  <NModal show preset="card" :title="retry ? 'Confirm submission' : source ? 'Create from mission · ' + source.id : 'Create mission'"
-          style="width:min(850px,96vw)" :closable="!sending" :mask-closable="false" :close-on-esc="!sending"
+  <NModal show preset="card" :title="retry ? 'Confirm submission' : reviewing ? 'Review mission' : source ? 'Create from mission · ' + source.id : 'Create mission'"
+          :style="{ width: retry || reviewing ? 'min(660px,96vw)' : 'min(1360px,96vw)' }"
+          :closable="!sending" :mask-closable="false" :close-on-esc="!sending"
           @update:show="v => !v && emit('close')">
     <div class="builder" :inert="sending">
       <p v-if="error" role="alert">{{ error }}</p>
-      <template v-if="retry">
-        <p>{{ retry.name }} · {{ retry.id }}</p>
-        <p v-if="!sending">The previous request may have reached FMS. Retry sends the same ID and steps. Check the mission before discarding this request.</p>
-        <details>
-          <summary>Advanced · Request JSON</summary>
-          <pre>{{ JSON.stringify(retry, null, 2) }}</pre>
-        </details>
+      <p v-if="mapError" role="alert">{{ mapError }} <button @click="reload++">Retry</button></p>
+      <template v-if="retry || reviewing">
+        <p v-if="retry">The previous request may have reached FMS. Retry sends the same ID and steps. Check the mission before discarding this request.</p>
+        <MissionReview :request="retry || payload" :map="published" :destinations="destinations" />
       </template>
-      <template v-else>
-        <div class="fields">
-          <label>Name<NInput v-model:value="form.name" placeholder="Mission name (optional)" />
-            <span role="alert" v-if="fields.name">{{ fields.name }}</span>
-          </label>
-          <label>Priority<NSelect v-model:value="form.priority" :options="priorities" />
-            <span role="alert" v-if="fields.priority">{{ fields.priority }}</span>
-          </label>
-          <label>Map<NSelect :value="form.mapId" :options="mapOptions" placeholder="Select map" @update:value="changeMap" />
-            <span role="alert" v-if="fields.mapId">{{ fields.mapId }}</span>
-          </label>
-          <label>Robot<NSelect v-model:value="form.requestedRobotId" :options="robotOptions" filterable clearable placeholder="Automatic · FMS selects" />
-            <span role="alert" v-if="fields.requestedRobotId">{{ fields.requestedRobotId }}</span>
-          </label>
-        </div>
-        <p v-if="mapError" role="alert">{{ mapError }} <button @click="reload++">Retry</button></p>
-        <div class="heading">Steps · {{ form.steps.length }}
-          <NButton size="small" :disabled="!nodes.length" @click="form.steps.push({nodeId:null,actions:[]})">+ Add step</NButton>
-        </div>
-        <div v-for="(s,i) in form.steps" :key="i" class="step" :class="{ invalid: stepErrors(fields,i).length }">
-          <div class="row">
-            <span>{{ i + 1 }}</span>
-            <NSelect v-model:value="s.nodeId" :loading="loading" :options="nodes" filterable size="small"
-                     placeholder="Search node or station" class="destination" />
-            <button class="edit" :aria-expanded="editing === s" @click="editing = editing === s ? null : s">
-              {{ s.actions.map(a => a.actionType || 'Action').join(' · ') || '+ Actions' }}
-            </button>
-            <NButton size="tiny" title="Move up" :disabled="!i" @click="move(i,-1)">↑</NButton>
-            <NButton size="tiny" title="Move down" :disabled="i === form.steps.length-1" @click="move(i,1)">↓</NButton>
-            <NButton size="tiny" title="Remove step" :disabled="form.steps.length === 1" @click="form.steps.splice(i,1)">×</NButton>
-          </div>
-          <p v-if="problem(s.nodeId)" role="alert">{{ problem(s.nodeId) }}. Choose another destination.</p>
-          <p v-for="line in stepErrors(fields,i)" :key="line" role="alert">{{ line }}</p>
-          <div v-if="editing === s" class="expanded">
-            <StepActions v-model="s.actions" :path="'steps['+i+']'" :errors="fields" />
-            <label v-if="s.afterDropMissionId || s.actions.some(a => a.actionType === 'pick')">After drop · source mission ID (optional)
-              <NInput v-model:value="s.afterDropMissionId" size="small" placeholder="Let FMS match the load" />
+      <div v-else class="workspace" :class="{ enlarged: fullMap && published }">
+        <div v-show="!fullMap || !published" ref="panel" class="panel">
+          <div class="fields">
+            <label>Name<NInput v-model:value="form.name" placeholder="Mission name (optional)" size="small" />
+              <span role="alert" v-if="fields.name">{{ fields.name }}</span>
+            </label>
+            <label>Priority<NSelect v-model:value="form.priority" :options="priorities" size="small" />
+              <span role="alert" v-if="fields.priority">{{ fields.priority }}</span>
+            </label>
+            <label>Map<NSelect :value="form.mapId" :options="mapOptions" placeholder="Select map" size="small" @update:value="changeMap" />
+              <span role="alert" v-if="fields.mapId">{{ fields.mapId }}</span>
+            </label>
+            <label>Robot<NSelect v-model:value="form.requestedRobotId" :options="robotOptions" filterable clearable size="small" placeholder="Automatic · FMS selects" />
+              <span role="alert" v-if="fields.requestedRobotId">{{ fields.requestedRobotId }}</span>
             </label>
           </div>
+          <div class="heading">Steps · {{ form.steps.length }}
+            <NButton size="small" :disabled="!nodes.length" @click="addStep()">+ Add step</NButton>
+          </div>
+          <div v-for="(s,i) in form.steps" :key="i" class="step"
+               :class="{ invalid: stepErrors(fields,i).length || problem(s.nodeId), selected: selected === s }">
+            <div class="row">
+              <button class="number" :aria-label="'Highlight step ' + (i+1)" :aria-pressed="selected === s"
+                      @click="select(s)">{{ i + 1 }}</button>
+              <NSelect :value="s.nodeId" :loading="loading" :options="nodes" filterable size="small"
+                       placeholder="Search node or station" class="destination"
+                       @update:value="id => { s.nodeId = id; select(s) }"/>
+              <NButton size="tiny" title="Move up" :disabled="!i" @click="move(i,-1)">↑</NButton>
+              <NButton size="tiny" title="Move down" :disabled="i === form.steps.length-1" @click="move(i,1)">↓</NButton>
+              <NButton size="tiny" title="Remove step" :disabled="form.steps.length === 1" @click="remove(i)">×</NButton>
+            </div>
+            <div class="row links">
+              <button class="edit" :aria-expanded="editing === s" @click="select(s); editing = editing === s ? null : s">
+                {{ s.actions.map(actionLabel).join(' / ') || '+ Actions' }}
+              </button>
+              <button v-if="s.nodeId" :aria-pressed="replacing && selected === s"
+                      @click="replace(s)">
+                {{ replacing && selected === s ? 'Cancel replacement' : 'Replace on map' }}
+              </button>
+            </div>
+            <p v-if="problem(s.nodeId)" role="alert">{{ problem(s.nodeId) }}. Choose another destination.</p>
+            <p v-for="line in stepErrors(fields,i)" :key="line" role="alert">{{ line }}</p>
+            <div v-if="editing === s" class="expanded">
+              <StepActions v-model="s.actions" :path="'steps['+i+']'" :errors="fields" />
+              <label v-if="s.afterDropMissionId || s.actions.some(a => a.actionType === 'pick')">After drop · source mission ID (optional)
+                <NInput v-model:value="s.afterDropMissionId" size="small" placeholder="Let FMS match the load" />
+              </label>
+            </div>
+          </div>
+          <p v-if="fields.steps || fields.id" role="alert">{{ fields.steps || fields.id }}</p>
         </div>
-        <p v-if="fields.steps || fields.id" role="alert">{{ fields.steps || fields.id }}</p>
-        <details>
-          <summary>Advanced · Request JSON</summary>
-          <pre>{{ JSON.stringify(payload, null, 2) }}</pre>
-        </details>
-      </template>
+        <MissionMap v-if="published" :key="published.id + ':' + published.version" :map="published" :destinations="destinations"
+                    :steps="form.steps" :active="active" :target="target"
+                    v-model:expanded="fullMap" @choose="choose" @select="i => { fullMap = false; select(form.steps[i], true) }"
+                    @cancel="replacing = false" />
+        <div v-else class="empty">{{ loading ? 'Loading published map…' : 'Map unavailable' }}</div>
+      </div>
     </div>
     <template #footer>
       <div class="footer">
@@ -243,9 +305,14 @@ function showErrors() {
           <template #trigger><NButton size="small" :disabled="sending">Discard request</NButton></template>
           This does not cancel a mission already created by FMS. Discard the saved request?
         </NPopconfirm>
-        <NButton size="small" style="margin-left:auto" :disabled="sending" @click="emit('close')">Close</NButton>
-        <NButton size="small" type="primary" :loading="sending" :disabled="loading || (!retry && (mapError || !nodes.length || form.steps.some(s => problem(s.nodeId))))" @click="submit">
+        <NButton size="small" style="margin-left:auto" :disabled="sending" @click="reviewing ? reviewing = false : emit('close')">
+          {{ reviewing ? 'Edit mission' : 'Close' }}
+        </NButton>
+        <NButton v-if="reviewing || retry" size="small" type="primary" :loading="sending" :disabled="loading" @click="submit">
           {{ retry ? 'Retry request' : 'Queue mission' }}
+        </NButton>
+        <NButton v-else size="small" type="primary" :disabled="!!(loading || mapError || !nodes.length || form.steps.some(s => problem(s.nodeId)))" @click="review">
+          Review mission
         </NButton>
       </div>
     </template>
@@ -253,29 +320,38 @@ function showErrors() {
 </template>
 
 <style scoped>
-.builder { max-height: 65dvh; overflow-y: auto; overflow-wrap: anywhere; font-size: 13px; }
-.fields { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 13px 15px; }
-label { display: grid; gap: 5px; font-size: 12px; color: var(--ui-muted); }
-.heading, .row, .footer { display: flex; align-items: center; gap: 8px; }
-.heading { margin: 20px 0 8px; justify-content: space-between; }
+.builder { max-height: 72dvh; overflow-y: auto; overflow-wrap: anywhere; font-size: 13px; }
+.workspace { display: grid; grid-template-columns: minmax(365px, 36%) minmax(0, 1fr); gap: 16px; height: min(680px, 68dvh); }
+.panel { min-height: 0; overflow-y: auto; padding-right: 5px; }
+.empty { display: grid; place-items: center; color: var(--ui-muted); background: var(--ui-canvas); }
+.fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+label { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr); gap: 5px; font-size: 12px; color: var(--ui-muted); }
+.heading, .row, .footer { display: flex; align-items: center; gap: 7px; }
+.heading { margin: 18px 0 8px; justify-content: space-between; }
 .step { border: 1px solid var(--ui-border); border-radius: 4px; margin-bottom: 7px; }
-.row { padding: 9px 10px; }
-.row > span { width: 21px; text-align: center; font-variant-numeric: tabular-nums; color: var(--ui-muted); }
-.row .destination { flex: 2; min-width: 0; }
-.edit { flex: 1; text-align: left; padding-left: 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.edit, p button, summary { cursor: pointer; color: var(--ui-link); }
-.expanded { padding: 10px; border-top: 1px solid var(--ui-border); }
+.selected { border-color: var(--ui-link); background: color-mix(in srgb,var(--ui-primary) 5%,var(--ui-surface)); }
+.row { padding: 8px; }
+.number { width: 23px; height: 23px; border-radius: 50%; font-variant-numeric: tabular-nums; background: var(--ui-raised); cursor: pointer; }
+.selected .number { background: #3168ad; color: white; }
+.row .destination { flex: 1; min-width: 0; }
+.links { padding: 0 10px 8px 39px; font-size: 12px; }
+.edit { flex: 1; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.links button, p button { cursor: pointer; color: var(--ui-link); }
+.expanded { padding: 9px; border-top: 1px solid var(--ui-border); }
 .expanded label { margin-top: 10px; }
-details { margin-top: 18px; font-size: 12px; }
-pre { margin-top: 10px; background: var(--ui-canvas); padding: 12px; overflow: auto; max-height: 35dvh; }
 p { padding: 7px; }
 [role=alert], .builder :deep([role=alert]) { color: color-mix(in srgb, #f05147 72%, var(--ui-text)); font-size: 12px; }
 .invalid { border-color: #db5151; }
 .footer { flex-wrap: wrap; }
-@media (max-width: 570px) {
-  .fields { grid-template-columns: 1fr; }
-  .row { flex-wrap: wrap; }
-  .row .destination { flex: 1 1 calc(100% - 32px); }
-  .edit { flex-basis: 45%; }
+@media (max-width: 850px) {
+  .workspace { grid-template-columns: 1fr; grid-template-rows: minmax(180px,1fr) minmax(225px,1.1fr); gap: 8px; }
+  .panel { padding-right: 0; }
+  .footer small { width: 100%; }
 }
+@media (max-width: 450px) {
+  .workspace { grid-template-columns: minmax(0,1fr); }
+  .row { gap: 4px; padding-inline: 5px; }
+  .fields { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+}
+.workspace.enlarged { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
 </style>
