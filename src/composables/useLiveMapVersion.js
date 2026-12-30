@@ -1,19 +1,9 @@
 import { computed, onMounted, onScopeDispose, shallowReactive, shallowRef, watch } from 'vue'
 import { getMap, listMaps } from '../api/maps'
 import { useMapsStore } from '../stores/maps'
+import { differentInstance, sameMapFrame } from '../lib/liveMap'
 
 const CHECK_MS = 60_000
-
-export function sameMapFrame(a, b) {
-  return a.id === b.id && a.width === b.width && a.height === b.height &&
-    a.meta.resolution === b.meta.resolution &&
-    [0, 1, 2].every(i => (a.meta.origin[i] ?? 0) === (b.meta.origin[i] ?? 0))
-}
-
-function differentInstance(a, b) {
-  if (a.mapInstanceId && b.mapInstanceId) return a.mapInstanceId !== b.mapInstanceId
-  return !!(a.createdAt && b.createdAt && Date.parse(a.createdAt) !== Date.parse(b.createdAt))
-}
 
 function matchesPublication(map, expected) {
   if (!expected) return true

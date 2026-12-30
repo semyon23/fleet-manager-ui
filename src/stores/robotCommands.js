@@ -93,10 +93,10 @@ export const useRobotCommands = defineStore('robotCommands', () => {
           (current.assignedMapId && current.assignedMapId !== target.command.mapId)) return null
     } else if (current.paused !== (kind === 'resume')) return null
 
-    const { id, manufacturer, serialNumber, createdAt, assignedMapId, mapId } = current
+    const { id, registrationId, manufacturer, serialNumber, createdAt, assignedMapId, mapId } = current
     const label = kind === 'position' ? 'Position ' + target.command.mapId + ' / ' + target.command.nodeId : labels[kind]
     const entry = reactive({
-      id, manufacturer, serialNumber, createdAt, assignedMapId, mapId, kind, ...target,
+      id, registrationId, manufacturer, serialNumber, createdAt, assignedMapId, mapId, kind, ...target,
       label, phase: 'sending', inFlight: true, message: 'Sending ' + label + '…',
       previousState: robot.lastStateAt,
       sentAt, afterPoll: fleet.pollStarted,

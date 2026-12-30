@@ -4,7 +4,8 @@ import { createApp, ref } from 'vue'
 import { createPinia, disposePinia } from 'pinia'
 import * as api from '../../src/api/maps'
 import { useMapsStore } from '../../src/stores/maps'
-import { sameMapFrame, useLiveMapVersion } from '../../src/composables/useLiveMapVersion'
+import { useLiveMapVersion } from '../../src/composables/useLiveMapVersion'
+import { sameMapFrame } from '../../src/lib/liveMap'
 import { draftKey } from '../../src/lib/mapDrafts'
 
 const a = { id: 'A', name: 'Hall', version: 3, width: 120, height: 80, meta: { resolution: .1, origin: [1, 2] } }

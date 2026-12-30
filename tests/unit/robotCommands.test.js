@@ -132,6 +132,18 @@ describe('Operator commands', () => {
     expect(entry.phase).toBe('unknown')
   })
 
+  it('keeps a pending command only for the matching registration ID', async () => {
+    const original = robot({ registrationId: 'reg-1' })
+    await poll(original)
+    const entry = commands.send(original, 'pause')
+    await poll(original)
+    expect(commands.entries.get(original.id)).toBe(entry)
+    await poll(robot({ registrationId: 'reg-2' }))
+    expect(commands.entries.size).toBe(0)
+    expect(commands.send(original, 'pause')).toBeNull()
+    expect(pauseRobot).toHaveBeenCalledTimes(1)
+  })
+
   it('ignores a late response for a previous registration with the same id', async () => {
     let done
     pauseRobot.mockImplementationOnce(() => new Promise(resolve => { done = resolve }))

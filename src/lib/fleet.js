@@ -93,6 +93,7 @@ export function hasPosition(r) {
 
 export function sameRegistration(a, b) {
   return !!a && !!b && a.id === b.id && a.createdAt === b.createdAt &&
+    (a.registrationId ?? null) === (b.registrationId ?? null) &&
     a.serialNumber === b.serialNumber && a.manufacturer === b.manufacturer
 }
 

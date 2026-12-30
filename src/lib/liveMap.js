@@ -1,3 +1,17 @@
+export const ZOOM_MIN = 0.25
+export const ZOOM_MAX = 5
+
+export function sameMapFrame(a, b) {
+  return a.id === b.id && a.width === b.width && a.height === b.height &&
+    a.meta.resolution === b.meta.resolution &&
+    [0, 1, 2].every(i => (a.meta.origin[i] ?? 0) === (b.meta.origin[i] ?? 0))
+}
+
+export function differentInstance(a, b) {
+  if (a.mapInstanceId && b.mapInstanceId) return a.mapInstanceId !== b.mapInstanceId
+  return !!(a.createdAt && b.createdAt && Date.parse(a.createdAt) !== Date.parse(b.createdAt))
+}
+
 // Normalize pixel, line and page deltas. A typical 100 px wheel tick zooms by 12%.
 export function wheelFactor(deltaY, deltaMode) {
   const scale = deltaMode === 1 ? 32 : deltaMode === 2 ? 200 : 1

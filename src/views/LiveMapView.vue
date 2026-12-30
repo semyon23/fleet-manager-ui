@@ -7,17 +7,19 @@ import { NSelect, NButton, NPopover } from 'naive-ui'
 import { ref, shallowRef, computed, watch, watchEffect, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useTheme } from '../composables/useTheme'
-import { hasPosition, isLastReported as lastKnown, liveGroups, liveMapId, matchesLiveFilter, robotSearchText } from '../lib/fleet'
+import { hasPosition, isLastReported as lastKnown, liveGroups, liveMapId, matchesLiveFilter, robotSearchText, sameRegistration } from '../lib/fleet'
 import { footprintPx } from '../lib/robotLook'
 import { NO_DATA_MS } from '../lib/livePositions'
 import { createLiveRoutePoller } from '../lib/liveRoutePolling'
 import { routeGeometry, lastKnownProgress, toPolyline, routeColorFor } from '../lib/robotRoutes'
 import * as api from '../api'
-import { labelLayout, metricGrid, wheelFactor } from '../lib/liveMap'
+import { differentInstance, labelLayout, metricGrid, sameMapFrame, wheelFactor, ZOOM_MIN, ZOOM_MAX } from '../lib/liveMap'
+import { compatibleFrame, sameViewRobot } from '../lib/liveMapSession'
 import { diagnoseRobot } from '../lib/robotDiagnostics'
 import { worldToPixel } from '../lib/nav2meta'
 import { useLiveTraffic } from '../composables/useLiveTraffic'
-import { sameMapFrame, useLiveMapVersion } from '../composables/useLiveMapVersion'
+import { useLiveMapVersion } from '../composables/useLiveMapVersion'
+import { useLiveMapSession } from '../composables/useLiveMapSession'
 import { useMapInspection } from '../composables/useMapInspection'
 import { usePositionStatus } from '../composables/usePositionStatus'
 import { routeReferences } from '../lib/mapInspection'
@@ -51,6 +53,17 @@ const rosterToggle = ref(null)
 const listOpen = ref(false)
 const fleetFilter = ref('ALL')
 const activity = ref('all')
+const session = useLiveMapSession(currentView)
+const resume = shallowRef(session.initial)
+
+function currentView() {
+  if (resume.value || version.value.replaced) return null
+  return {
+    map: activeMap.value, zoom: zoom.value, center: cameraCenter.value,
+    robot: selected.value, following: following.value, listOpen: listOpen.value, detailsOpen: detailsOpen.value,
+    group: fleetFilter.value, activity: activity.value, query: query.value,
+  }
+}
 
 const { now, staleIds, staleStates } = usePositionStatus()
 const isLastReported = robot => staleStates.value.has(robot.id)
@@ -83,12 +96,17 @@ const rosterEmptyMessage = computed(() => {
   return fleetFilter.value === 'ALL' ? 'No robots on this map' : 'No robots in this group'
 })
 function selectFleetFilter(key) {
+  resume.value = null
   fleetFilter.value = key
   query.value = ''
   activity.value = 'all'
   listOpen.value = true
 }
-watch(listOpen, open => { if (!open) query.value = '' })
+function toggleList() {
+  resume.value = null
+  listOpen.value = !listOpen.value
+  if (!listOpen.value) query.value = ''
+}
 
 function focusRobot(id) {
   selectedId.value = id
@@ -101,6 +119,7 @@ function focusRobot(id) {
 }
 
 function selectRobot(id) {
+  resume.value = null
   mode(false)
   if (filtering.value && !matchingFleet.value.some(robot => robot.id === id)) {
     fleetFilter.value = 'ALL'
@@ -120,6 +139,7 @@ const linkedPoint = computed(() => {
   return null
 })
 watch(() => route.query.robotId, (id) => {
+  if (route.name !== 'live' || (id && resume.value?.robot?.id === id)) return
   // Ссылка из Events или из истории браузера должна открыть робота даже вне выбранной группы.
   if (id && filtering.value && !matchingFleet.value.some(robot => robot.id === id)) {
     fleetFilter.value = 'ALL'
@@ -128,17 +148,30 @@ watch(() => route.query.robotId, (id) => {
   }
   focusRobot(typeof id === 'string' && id ? id : null)
 }, { immediate: true })
+
+function clearSelection() {
+  if (route.name === 'live' && route.query.robotId) {
+    router.replace({ query: { ...route.query, robotId: undefined } })
+  }
+  focusRobot(null)
+  detailsOpen.value = false
+}
+
+watch(selected, (robot, previous) => {
+  if (!previous || previous.id !== selectedId.value || robots.lastPollError) return
+  if (!sameRegistration(previous, robot)) clearSelection()
+})
 watch(() => {
-  if (!filtering.value || !selectedId.value || !robots.lastPollAt) return false
+  if (!filtering.value || !selectedId.value || !robots.lastPollAt || robots.lastPollError) return false
   // A suspended or failed poll cannot confirm that a robot has left the queue.
   if (fleetFilter.value === 'WAITING' && !waiting.value) return false
+  if (fleetFilter.value === 'WITH_ALARMS' && !alarms.hasLoaded) return false
+  if (search.value && selected.value?.mission && (!waiting.value || ['idle', 'loading'].includes(routeData.value.status))) return false
   return !selected.value || !matchesStatus(selected.value)
 }, (outsideGroup) => {
   if (!outsideGroup) return
-  if (route.query.robotId === selectedId.value) router.replace({ query: { ...route.query, robotId: undefined } })
   if (following.value) zoomReset()
-  focusRobot(null)
-  detailsOpen.value = false
+  clearSelection()
 })
 watchEffect(() => {
   if (linkedPoint.value) {
@@ -150,18 +183,28 @@ watchEffect(() => {
     return
   }
   if (mapPicked.value && maps.saved(selectedMapId.value)) return
+  if (resume.value && maps.maps.length) {
+    if (maps.saved(resume.value.map.id)) {
+      selectedMapId.value = resume.value.map.id
+      mapPicked.value = true
+      return
+    }
+    resume.value = null
+    clearSelection()
+  }
   const withRobots = maps.maps.find((m) => robots.robots.some((r) => liveMapId(r) === m.id))
   selectedMapId.value = (withRobots || maps.maps[0])?.id || null
 })
 function pickMap(id) {
+  resume.value = null
+  selectedMapId.value = id
+  mapPicked.value = true
   focusRobot(null)
   query.value = ''
   detailsOpen.value = false
   if (route.query.robotId || linkedPoint.value) {
     router.replace({ query: { ...route.query, robotId: undefined, mapId: undefined, nodeId: undefined } })
   }
-  selectedMapId.value = id
-  mapPicked.value = true
 }
 
 const { activeMap, selection: version, needsReload, routesAllowed, positionsAllowed,
@@ -275,8 +318,6 @@ const routeNotice = computed(() => {
   return 'Route data is out of date · Last updated ' + new Date(routeData.value.updatedAt).toLocaleString('en-GB')
 })
 
-const ZOOM_MIN = 0.25
-const ZOOM_MAX = 5
 const ZOOM_STEP = 1.25
 const zoom = ref(1)
 const cameraCenter = ref(null)
@@ -351,11 +392,32 @@ function zoomReset() {
   zoom.value = 1
 }
 
-watch(selectedMapId, () => {
+function resetView() {
+  pickMap(selectedMapId.value)
+  mode(false)
+  zoomReset()
+  fleetFilter.value = 'ALL'
+  activity.value = 'all'
+  listOpen.value = false
+  session.forget(selectedMapId.value)
+}
+
+watch(() => version.value.replaced, replaced => {
+  if (!replaced) return
+  resume.value = null
+  session.forget(selectedMapId.value)
+  clearSelection()
+  zoomReset()
+})
+
+watch(activeMap, (map, previous) => {
+  if (previous && map?.id === previous.id) return
   stopWheel()
-  cameraCenter.value = null
-  zoom.value = 1
-}, { flush: 'sync' })
+  if (previous) session.rememberCamera(previous, zoom.value, following.value ? null : cameraCenter.value)
+  const camera = map && session.cameraFor(map)
+  cameraCenter.value = camera?.center ?? null
+  zoom.value = camera?.zoom ?? 1
+}, { immediate: true, flush: 'sync' })
 
 const previousPaths = new WeakSet()
 watch(activeMap, (map, previous) => {
@@ -364,7 +426,9 @@ watch(activeMap, (map, previous) => {
   for (const robot of mapFleet.value) {
     if (robot.path) previousPaths.add(robot.path)
   }
-  if (!sameMapFrame(map, previous)) zoomReset()
+  const replaced = differentInstance(map, previous)
+  if (replaced) clearSelection()
+  if (!sameMapFrame(map, previous) || replaced) zoomReset()
 })
 
 const PADDING = 60
@@ -488,6 +552,30 @@ const markers = computed(() => positionedRobots.value.map(robot => {
 }))
 const selectedMarker = computed(() => markers.value.find(m => m.id === selectedId.value))
 const selectedRoute = computed(() => routeFor(selected.value))
+
+// Wait for the map and the existing fleet poll. Never select by a stored robot ID alone.
+watchEffect(() => {
+  const saved = resume.value
+  const map = activeMap.value
+  if (!saved || !map) return
+  if (!compatibleFrame(saved.map, map)) {
+    resume.value = null
+    clearSelection()
+    return
+  }
+  if (saved.robot && (!robots.lastPollAt || robots.lastPollError)) return
+  resume.value = null
+  fleetFilter.value = saved.group
+  activity.value = saved.activity
+  query.value = saved.query
+  listOpen.value = saved.listOpen
+  detailsOpen.value = saved.detailsOpen
+  if (!saved.robot) return
+  const robot = robots.byId.get(saved.robot.id)
+  if (!sameViewRobot(saved.robot, robot)) return clearSelection()
+  selectedId.value = robot.id
+  following.value = saved.following && hasPosition(robot) && !stalePosition(robot)
+})
 const markersInDrawOrder = computed(() => selectedMarker.value
   ? [...markers.value.filter((m) => m.id !== selectedId.value), selectedMarker.value]
   : markers.value)
@@ -558,7 +646,7 @@ const routeLines = computed(() => {
   <div class="live">
     <div class="toolbar">
       <button ref="rosterToggle" type="button" class="tool" aria-controls="live-map-robot-list"
-              :aria-expanded="listOpen" @click="listOpen = !listOpen">
+              :aria-expanded="listOpen" @click="toggleList">
         <svg viewBox="0 0 18 18" width="16" height="16" stroke="currentColor" fill="none" aria-hidden="true">
           <rect x="1.5" y="2.5" width="15" height="13" rx="2"/><path d="M7 3v12M3 6h2m-2 3h2m-2 3h2" />
         </svg>
@@ -596,7 +684,7 @@ const routeLines = computed(() => {
     <div class="workspace">
       <LiveRobotList v-show="listOpen" :robots="matchingFleet" :selected-id="selectedId" :unknown="unknown"
                      v-model:filter="activity" v-model:query="query" :stale-states="staleStates" :stale-ids="staleIds"
-                     :empty-message="rosterEmptyMessage" @select="selectRobot" @close="listOpen = false; rosterToggle.focus()" />
+                     :empty-message="rosterEmptyMessage" @select="selectRobot" @close="toggleList(); rosterToggle.focus()" />
       <div class="canvas">
         <svg ref="svgRef" class="map" :class="{dragging: isDragging, inspecting}" :viewBox="viewBox"
              @keydown.esc="!inspecting && detailsOpen && closeDetails()" @wheel.prevent="wheelZoom"
@@ -723,13 +811,14 @@ const routeLines = computed(() => {
           <span v-if="alarms.error">{{ alarms.hasLoaded ? 'Showing the last known alarm count.' : 'Alarm count unavailable.' }}</span>
           <span v-if="following && selectedMarker">{{ selectedPositionStale ? 'Last known position' : 'Following' }} · {{ selectedId }}</span>
           <span v-if="activity !== 'all' && !listOpen">Activity filter applied</span>
+          <span v-if="search && !listOpen">Robot search applied</span>
           <span v-if="inspecting && !item">Select a point, station, road or zone</span>
         </div>
         <MapLookup v-if="index" :key="activeMap.id" :index="index" :inspecting="inspecting" @mode="mode" @pick="pick" />
         <MapTools v-if="activeMap" :grid="layers.grid ? grid : null"
                   :plane="mapPlane" :map="activeMap" :padding="PADDING" :viewport="viewport"
                   :following="following && !!selectedMarker && !selectedPositionStale" :can-follow="!!selectedMarker && !selectedPositionStale"
-                  @zoom="changeZoom" @fit="zoomReset" @center="centerMap" @follow="followRobot" />
+                  @zoom="changeZoom" @fit="zoomReset" @center="centerMap" @follow="followRobot" @reset="resetView" />
       </div>
       <MapInspector v-if="item" :item="item" :map="activeMap" :index="index" :hits="hits" :users="objectUsers"
                     :status="routesStale ? 'stale' : routeData.status" @close="mode(false)" @select="pick" @robot="selectRobot" />

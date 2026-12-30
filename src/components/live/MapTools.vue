@@ -7,7 +7,7 @@ const props = defineProps({
   following: Boolean, canFollow: Boolean, grid: Object,
   plane: Object, map: Object, padding: Number, viewport: Object,
 })
-defineEmits(['zoom', 'fit', 'center', 'follow'])
+defineEmits(['zoom', 'fit', 'center', 'follow', 'reset'])
 
 const svg = computed(() => props.plane?.ownerSVGElement)
 const coordinates = ref('')
@@ -64,6 +64,9 @@ onBeforeUnmount(clear)
     <button :disabled="!canFollow" :aria-pressed="following" :title="following ? 'Stop following' : 'Follow selected robot'"
             aria-label="Follow selected robot" @click="$emit('follow')">
       <svg viewBox="0 0 20 20"><path d="m3 9 14-6-6 14-2-6Z" :fill="following ? 'currentColor' : 'none'" /></svg>
+    </button>
+    <button title="Reset view" aria-label="Reset view" @click="$emit('reset')">
+      <svg viewBox="0 0 20 20"><path d="M3 9a7 7 0 1 1 1.5 5M3 3v6h6"/></svg>
     </button>
   </div>
 </template>

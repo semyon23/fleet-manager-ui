@@ -194,6 +194,7 @@ export const RobotStatusV2 = z.object({
 })
 export const RobotV2 = z.object({
   id: z.string(),
+  registrationId: z.string().nullish(),
   name: z.string(),
   manufacturer: z.string(),
   serialNumber: z.string(),
@@ -226,6 +227,7 @@ export function toViewRobot(r) {
   const power = s?.lastStateAt ? s.power : null
   return {
     id: r.id,
+    registrationId: r.registrationId,
     name: r.name,
     manufacturer: r.manufacturer,
     serialNumber: r.serialNumber,

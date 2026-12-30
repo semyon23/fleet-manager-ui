@@ -53,6 +53,18 @@ describe('robots store — pose from MQTT is not overwritten by the older REST p
     expect(store.robots[0].x).toBe(1)
   })
 
+  it('discards the MQTT pose and path when only the registration ID changes', () => {
+    const store = useRobotsStore()
+    const r = { ...fromRest(1), registrationId: 'reg-1' }
+    store.mergeRobots([r])
+    const pose = { x: 8, path: { planned: [1, 2] }, track: store.robots[0].track }
+    expect(store.applyTelemetry(r.id, pose)).toBe(true)
+    store.mergeRobots([{ ...r, registrationId: 'reg-2' }])
+    expect(store.applyTelemetry(r.id, pose)).toBe(false)
+    expect(store.robots[0].path).toBeUndefined()
+    expect(store.robots[0].x).toBe(1)
+  })
+
   it('requires a newer State after a robot connection break even with fresh visualization', () => {
     const store = useRobotsStore()
     const r = { ...fromRest(1), connection: 'ONLINE', lastStateAt: new Date().toISOString() }
