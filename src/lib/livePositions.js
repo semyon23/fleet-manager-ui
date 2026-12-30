@@ -2,9 +2,10 @@ import { hasPosition, isLastReported } from './fleet'
 
 export const MQTT_PRIORITY_MS = 3000
 export const NO_DATA_MS = 10_000
+export const CLOCK_SKEW_MS = 1000
 
 function ageOf(at, now) {
-  return Number.isFinite(at) && at <= now + 1000 ? Math.max(0, now - at) : null
+  return Number.isFinite(at) && at <= now + CLOCK_SKEW_MS ? Math.max(0, now - at) : null
 }
 
 export const freshnessLimit = seconds => Math.max(NO_DATA_MS, 2 * seconds * 1000)
@@ -37,7 +38,7 @@ export function positionCounts(robots, now, pollSeconds, connectedAt) {
     if (!info) { missing++; continue }
     if (info.stale) stale.add(robot.id)
     if (connectedAt != null && robot.mqttPoseAt >= connectedAt &&
-        robot.mqttPoseAt <= now + 1000 && now - robot.mqttPoseAt < NO_DATA_MS) live++
+        robot.mqttPoseAt <= now + CLOCK_SKEW_MS && now - robot.mqttPoseAt < NO_DATA_MS) live++
   }
   return { online, live, stale, missing }
 }

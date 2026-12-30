@@ -5,6 +5,7 @@ import { listRoutes } from '../api/routes'
 import { useMissionPolling, missionSeconds } from './useMissionPolling'
 import { usePositionStatus } from './usePositionStatus'
 import { freshnessLimit } from '../lib/livePositions'
+import { matchesRoute, trackSnapshot } from '../lib/liveRoutePolling'
 import { missionLimits } from './useMissionLimits'
 import { missionLinks, monitorMission, robotIssue } from '../lib/missionMonitor'
 
@@ -25,10 +26,10 @@ export function useMissionMonitor(active, checkedAt, error, history) {
   watch(needsRoutes, () => { snapshot.value = null })
   useMissionPolling(needsRoutes, async stopped => {
     try {
-      const before = robots.byId
+      const before = trackSnapshot(robots.robots)
       const at = Date.now()
       const routes = await listRoutes()
-      if (!stopped()) snapshot.value = { at, routes: routes.map(r => ({ ...r, track: before.get(r.robotId)?.track })) }
+      if (!stopped()) snapshot.value = { at, routes: routes.map(r => ({ ...r, track: before.get(r.robotId) })) }
     } catch { if (!stopped()) snapshot.value = null }
   })
   const expired = computed(() => !snapshot.value ||
@@ -37,8 +38,7 @@ export function useMissionMonitor(active, checkedAt, error, history) {
     if (expired.value || robots.lastPollError) return new Map()
     const current = snapshot.value.routes.filter(r => {
       const robot = robots.byId.get(r.robotId)
-      return robot && !staleStates.value.has(robot.id) && robot.track === r.track &&
-        robot.mission === r.missionId && robot.mapId === r.mapId
+      return matchesRoute(r, robot) && !staleStates.value.has(robot.id)
     })
     return missionLinks(active.value, current)
   })

@@ -44,6 +44,8 @@ export function buildLifLayout(map, levelIdx = 0) {
       startNodeId: e.from,
       endNodeId: e.to,
       ...attrs,
+      // Additional seconds are a COMPASS extension, distinct from geometric length.
+      ...(e.cost ? { compassCost: e.cost } : {}),
       maxSpeed: e.maxSpeed ?? 1.0,  // старое имя поля — бэк его уже читает
       actions: (e.actions || []).map((a) => toSpecAction(a)),
       vehicleTypeEdgeProperties: [
@@ -57,7 +59,7 @@ export function buildLifLayout(map, levelIdx = 0) {
           minHeight: attrs.minimumLoadHandlingDeviceHeight ?? 0,
           maxHeight: attrs.maximumMobileRobotHeight ?? 0,
           actions: [],
-          trajectory: null,
+          trajectory: e.trajectory ?? null,
           reentryAllowed: true,
         },
       ],

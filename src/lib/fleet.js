@@ -88,13 +88,24 @@ export function hasPosition(r) {
 }
 
 export function registrationOf({ id, registrationId, createdAt, manufacturer, serialNumber }) {
-  return { id, registrationId, createdAt, manufacturer, serialNumber }
+  return { id, registrationId: registrationId ?? null, createdAt, manufacturer, serialNumber }
+}
+
+export function registrationKey(robot) {
+  return JSON.stringify(registrationOf(robot))
 }
 
 export function sameRegistration(a, b) {
   return !!a && !!b && a.id === b.id && a.createdAt === b.createdAt &&
     (a.registrationId ?? null) === (b.registrationId ?? null) &&
     a.serialNumber === b.serialNumber && a.manufacturer === b.manufacturer
+}
+
+// Older journal records carry only the fleet ID and the time of the event.
+export function matchesEventRegistration(event, robot) {
+  if (!robot || event.robotId !== robot.id) return false
+  if (event.registrationId) return event.registrationId === robot.registrationId
+  return Date.parse(event.at) >= Date.parse(robot.createdAt)
 }
 
 export function isLastReported(robot, pollError) {

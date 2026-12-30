@@ -156,7 +156,7 @@ describe('Operator commands', () => {
     await nextTick()
     expect(commands.entries.get('R1')).toBe(current)
     expect(current.message).toContain('Resume sent')
-    fleet.removeRobot('R1')
+    fleet.removeRobot('R1', fleet.byId.get('R1'))
     await nextTick()
     expect(commands.entries.size).toBe(0)
   })

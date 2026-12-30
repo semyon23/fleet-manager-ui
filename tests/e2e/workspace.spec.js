@@ -54,7 +54,7 @@ test('Time filters and the new map dialog fit a narrow screen', async ({ page })
 })
 
 test('Maps distinguishes an unavailable server from an empty list and retries once', async ({ page }) => {
-  await page.addInitScript(() => sessionStorage.setItem('fm.demo.signedIn', '1'))
+  await page.addInitScript(() => sessionStorage.setItem('fm.gateway.intro', '1'))
   await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript',
     body: "window.__FLEET_CONFIG__ = { apiBaseUrl: '/api', useMocks: false, mqttUrl: '' }" }))
   let attempts = 0

@@ -1,14 +1,14 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { NButton, NInput, NSelect, NModal, NPopconfirm, useMessage } from 'naive-ui'
-import { registerRobot, updateRobot, deleteRobot } from '../../api/robots'
+import { registerRobot, updateRobot, deleteRobot, getRobot } from '../../api/robots'
 import { useMapsStore } from '../../stores/maps'
 import { useBackendHealth } from '../../composables/useBackendHealth'
 import { assignmentLocked, mapChoices } from '../../lib/robotMaps'
 import { useRobotsStore } from '../../stores/robots'
 import { useRobotMqtt } from '../../composables/useRobotMqtt'
 import { useRiskyAction } from '../../composables/useRiskyAction'
-import { connectionErrorText } from '../../lib/fleet'
+import { connectionErrorText, sameRegistration } from '../../lib/fleet'
 
 const props = defineProps({ robot: Object })
 const emit = defineEmits(['close', 'registered', 'deleted'])
@@ -20,6 +20,19 @@ const busy = ref(false)
 const error = ref('')
 // Опрос не должен перезаписать ввод оператора.
 const original = props.robot && { ...props.robot }
+let closed = false
+onUnmounted(() => { closed = true })
+
+function currentRegistration() {
+  return !closed && sameRegistration(original, props.robot) && sameRegistration(original, store.byId.get(original.id))
+}
+
+function registrationChanged() {
+  if (closed) return
+  msg.warning('Robot registration changed. Check the fleet before continuing.')
+  emit('close')
+}
+
 const maps = useMapsStore()
 const { robotMapAssignment } = useBackendHealth()
 const assignedMapId = ref(original?.assignedMapId || null)
@@ -47,8 +60,48 @@ function requestError(e, fallback) {
   return connectionErrorText(e) || fallback
 }
 
+function assignmentIssue(mapId, reports) {
+  if (!robotMapAssignment.value || mapError.value || (original && store.lastPollError)) {
+    return 'Map assignment is unavailable. Reopen configuration and try again.'
+  }
+  if (!maps.saved(mapId)) return 'Select an assigned map.'
+  if (reports.some(r => r.assignedMapId !== original.assignedMapId)) {
+    return 'Assignment changed. Reopen configuration before editing.'
+  }
+  if (reports.some(assignmentLocked)) return 'The robot is busy. Wait before changing its map.'
+  return ''
+}
+
+// Check the direct read and the fleet poll at the last possible point before each write.
+async function writeForRegistration(write, newMapId) {
+  if (!currentRegistration()) return registrationChanged()
+  let fresh
+  try {
+    fresh = await getRobot(original.id)
+  } catch (e) {
+    // A failed read must never trigger the confirmation flow for DELETE.
+    error.value = requestError(e, 'Could not verify the robot. No changes were sent.')
+    return
+  }
+  if (!currentRegistration() || !sameRegistration(original, fresh)) {
+    store.pollOnce()
+    return registrationChanged()
+  }
+  const reports = [fresh, store.byId.get(original.id)]
+  if (reports.some(r => r.lifecycle === 'PENDING_DELETE')) {
+    error.value = 'Deletion is already pending for this robot.'
+    return
+  }
+  if (newMapId) {
+    error.value = assignmentIssue(newMapId, reports)
+    if (error.value) return
+  }
+  return write()
+}
+
 async function save() {
   if (locked.value) return
+  if (original && !currentRegistration()) return registrationChanged()
   const robotId = id.value.trim()
   const identity = { manufacturer: manufacturer.value.trim(), serialNumber: serial.value.trim() }
   if (!original) {
@@ -62,17 +115,12 @@ async function save() {
     if (keys.has(label.key)) return error.value = 'Each label key must be unique.'
     keys.add(label.key)
   }
-  const changeMap = original ? assignedMapId.value !== original.assignedMapId : robotMapAssignment.value
+  const changeMap = original ? assignedMapId.value !== (original.assignedMapId ?? null) : robotMapAssignment.value
   if (!robotMapAssignment.value && !original && assignedMapId.value) return error.value = 'Map support changed. Reopen registration.'
   if (!original && robotMapAssignment.value === null) return error.value = 'Waiting for FMS Server capabilities.'
   if (changeMap) {
-    if (!robotMapAssignment.value || mapError.value || (original && mapLocked.value)) {
-      return error.value = 'Map assignment is unavailable. Reopen configuration and try again.'
-    }
-    if (!maps.saved(assignedMapId.value)) return error.value = 'Select an assigned map.'
-    if (original && original.assignedMapId !== props.robot.assignedMapId) {
-      return error.value = 'Assignment changed. Reopen configuration before editing.'
-    }
+    error.value = assignmentIssue(assignedMapId.value, original ? [props.robot] : [])
+    if (error.value) return
   }
   const assignment = changeMap ? { assignedMapId: assignedMapId.value } : {}
   const next = Object.fromEntries(labels.value.map(l => [l.key, l.value]))
@@ -84,16 +132,18 @@ async function save() {
       if (name.value.trim() !== original.name) patch.name = name.value.trim()
       if (JSON.stringify(next) !== JSON.stringify(original.labels)) patch.labels = next
       if (Object.keys(patch).length) {
-        const updated = await updateRobot(robotId, patch)
-        store.updateConfiguration(updated)
+        const updated = await writeForRegistration(() => updateRobot(original.id, patch), patch.assignedMapId)
+        if (!updated) return
+        if (!store.updateConfiguration(updated, original)) return registrationChanged()
+        if (closed) return
         if (changeMap && updated.assignedMapId !== assignment.assignedMapId) {
           msg.warning('FMS did not confirm the requested map. Check Robot details.')
         } else msg.success('Configuration saved for ' + robotId)
       }
     } else {
       const created = await registerRobot({ id: robotId, name: name.value.trim(), ...identity, labels: next, ...assignment })
-      store.addRobot(created)
-      mqtt.subscribeRobot(created)
+      if (!store.addRobot(created)) return registrationChanged()
+      if (closed) return
       if (changeMap && created.assignedMapId !== assignment.assignedMapId) {
         msg.warning('Registered ' + robotId + ' without confirmation of the requested map. Check Configuration.')
       } else msg.success('Registered ' + robotId)
@@ -107,19 +157,27 @@ async function save() {
   }
 }
 
+function requestDeletion(force) {
+  return writeForRegistration(() => deleteRobot(original.id, { force }))
+}
+
 async function remove() {
   if (locked.value) return
   busy.value = true
   error.value = ''
   try {
-    const result = await risky(force => deleteRobot(original.id, { force }), {
+    const result = await risky(requestDeletion, {
       title: 'Robot ' + original.id + ' is busy',
       positiveText: 'Delete and cancel mission',
       note: 'Deleting it cancels the mission and stops the robot.',
     })
     if (!result) return
-    store.removeRobot(original.id)
-    mqtt.unsubscribeRobot(original.id)
+    if (!sameRegistration(original, result)) {
+      store.pollOnce()
+      return registrationChanged()
+    }
+    if (!store.removeRobot(original.id, original)) return registrationChanged()
+    if (closed) return
     msg.success('Deletion requested for ' + original.id)
     emit('deleted')
     emit('close')

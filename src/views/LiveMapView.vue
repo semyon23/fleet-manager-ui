@@ -9,10 +9,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { useTheme } from '../composables/useTheme'
 import { hasPosition, isLastReported as lastKnown, liveGroups, liveMapId, matchesLiveFilter, robotSearchText, sameRegistration } from '../lib/fleet'
 import { footprintPx } from '../lib/robotLook'
-import { NO_DATA_MS } from '../lib/livePositions'
-import { createLiveRoutePoller } from '../lib/liveRoutePolling'
+import { useLiveRoutes } from '../composables/useLiveRoutes'
 import { routeGeometry, lastKnownProgress, toPolyline, routeColorFor } from '../lib/robotRoutes'
-import * as api from '../api'
 import { differentInstance, labelLayout, metricGrid, sameMapFrame, wheelFactor, ZOOM_MIN, ZOOM_MAX } from '../lib/liveMap'
 import { compatibleFrame, sameViewRobot } from '../lib/liveMapSession'
 import { sortByAlarmPriority } from '../lib/liveAlarms'
@@ -27,7 +25,7 @@ import { usePositionStatus } from '../composables/usePositionStatus'
 import { routeReferences } from '../lib/mapInspection'
 import MapLookup from '../components/live/MapLookup.vue'
 import MapInspector from '../components/live/MapInspector.vue'
-import { useMapLayers } from '../lib/mapLayers'
+import { useMapLayers } from '../composables/useMapLayers'
 import MapLayers from '../components/live/MapLayers.vue'
 import MapNetwork from '../components/live/MapNetwork.vue'
 import MapTools from '../components/live/MapTools.vue'
@@ -275,59 +273,9 @@ const positionedRobots = computed(() => positionsAllowed.value ? matchingFleet.v
 const layers = useMapLayers()
 const showRobotRoutes = computed(() => layers.value.routes || layers.value.planned || layers.value.goals)
 
-// === Маршруты роботов (контракт 7.4): опрос, пока страница открыта и вкладка видна (9.1) ===
-const ROUTES_POLL_MS = 1500
-const routeData = shallowRef()
+const { routeData, compatibleRoutes, routesStale, routeNotice, routeFor } =
+  useLiveRoutes(robots, activeMap, routesAllowed, now)
 const staleStarts = new Map()
-const routePoller = createLiveRoutePoller({
-  async listRoutes(id) {
-    const before = robots.byId
-    const routes = await api.routes.listRoutes(id)
-    return routes.filter(r => r.mapId === id).map(r => ({ ...r, track: before.get(r.robotId)?.track }))
-  },
-  isVisible: () => !document.hidden,
-  onChange(snapshot) {
-    staleStarts.clear()
-    if (snapshot.status === 'stale') {
-      // Зафиксировать начало видимой линии до того, как придёт следующая MQTT-поза.
-      for (const m of markers.value) {
-        if (m.route) staleStarts.set(m.id, { x: m.px, y: m.py })
-      }
-    }
-    routeData.value = snapshot
-  },
-})
-// A new graph needs a fresh route request even when its map ID is unchanged.
-watch(() => robots.lastPollAt && routesAllowed.value && activeMap.value,
-  map => routePoller.selectMap(map?.id), { immediate: true })
-let routesTimer = null
-onMounted(() => {
-  routesTimer = setInterval(routePoller.refresh, ROUTES_POLL_MS)
-  document.addEventListener('visibilitychange', routePoller.refresh)
-})
-onBeforeUnmount(() => {
-  clearInterval(routesTimer)
-  document.removeEventListener('visibilitychange', routePoller.refresh)
-  routePoller.dispose()
-})
-const compatibleRoutes = computed(() => {
-  const map = activeMap.value
-  if (!map || !routesAllowed.value) return []
-  return routeData.value.routes.filter(r =>
-    (r.mapVersion == null || r.mapVersion === map.version) &&
-    (!r.mapInstanceId || !map.mapInstanceId || r.mapInstanceId === map.mapInstanceId))
-})
-const routeByRobot = computed(() => new Map(compatibleRoutes.value.map(r => [r.robotId, r])))
-const routesStale = computed(() => routeData.value.status === 'stale' ||
-  (routeData.value.updatedAt != null && now.value.getTime() - routeData.value.updatedAt >= NO_DATA_MS))
-const routeNotice = computed(() => {
-  if (routeData.value.status === 'unavailable') return 'Routes unavailable'
-  if (routesAllowed.value && compatibleRoutes.value.length < routeData.value.routes.length) {
-    return 'Routes for a different map version hidden'
-  }
-  if (!routesStale.value) return ''
-  return 'Route data is out of date · Last updated ' + new Date(routeData.value.updatedAt).toLocaleString('en-GB')
-})
 
 const ZOOM_STEP = 1.25
 const zoom = ref(1)
@@ -546,12 +494,6 @@ function isWaiting(id) {
   return waiting.value?.has(id) || (id === selectedId.value && diagnosis.value.waitingForTraffic)
 }
 
-function routeFor(robot) {
-  const route = routeByRobot.value.get(robot?.id)
-  return route && route.track === robot.track && route.mapId === selectedMapId.value &&
-    route.mapId === robot.mapId && route.missionId === robot.mission ? route : null
-}
-
 const markers = computed(() => positionedRobots.value.map(robot => {
   const { u, v } = worldToPixel(activeMap.value.meta, robot.x, robot.y, activeMap.value.height)
   return {
@@ -563,6 +505,15 @@ const markers = computed(() => positionedRobots.value.map(robot => {
 }))
 const selectedMarker = computed(() => markers.value.find(m => m.id === selectedId.value))
 const selectedRoute = computed(() => routeFor(selected.value))
+
+// A stale line must stop following the next MQTT pose.
+watch(routesStale, stale => {
+  staleStarts.clear()
+  if (!stale) return
+  for (const marker of markers.value) {
+    if (marker.route) staleStarts.set(marker.id, { x: marker.px, y: marker.py })
+  }
+}, { flush: 'sync' })
 
 // Wait for the map and the existing fleet poll. Never select by a stored robot ID alone.
 watchEffect(() => {

@@ -176,7 +176,7 @@ test('a new coordinate frame discards the old camera and does not restore tracki
   await button(page, 'Zoom in').click()
   const changed = { ...map, version: 2, meta: { ...map.meta, origin: [-2, 0] } }
   await page.route('**/api/fms/maps', r => r.fulfill({ json: [changed] }))
-  await page.route('**/api/fms/maps/workshop', r => r.fulfill({ json: changed }))
+  await page.route('**/api/fms/maps/workshop', r => r.fulfill({ json: { ...changed, waypoints: [], edges: [] } }))
   await page.reload()
   await expect(button(page, 'Map version 2')).toBeVisible()
   await expect(button(page, 'Follow selected robot')).toBeDisabled()

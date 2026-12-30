@@ -98,6 +98,7 @@ describe('on-demand passport', () => {
     for (let i = 0; i < 200; i++) expect(cachedChargingLimits({ id: 'fleet-' + i })).toBeNull()
     expect(limits.value.minimumChargingTime).toBe(0)
     expect(cachedChargingLimits({ ...robot.value, createdAt: 'B' })).toBeNull()
+    expect(cachedChargingLimits({ ...robot.value, registrationId: 'replacement' })).toBeNull()
     expect(cachedChargingLimits({ ...robot.value, factsheetReceivedAt: '2' })).toBeNull()
     expect(getRobotFactsheet).toHaveBeenCalledTimes(1)
     getRobotFactsheet.mockRejectedValueOnce({ status: 503 })

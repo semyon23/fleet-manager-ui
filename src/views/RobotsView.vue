@@ -10,7 +10,7 @@ import { useAlarmsStore } from '../stores/alarms'
 import { useSelectedRobotMission } from '../composables/useSelectedRobotMission'
 import { usePositionStatus } from '../composables/usePositionStatus'
 import { AVAILABILITY_OPTIONS } from '../lib/availability'
-import { fleetRows, filterFleet, hasPosition, isLastReported } from '../lib/fleet'
+import { fleetRows, filterFleet, hasPosition, isLastReported, registrationKey } from '../lib/fleet'
 import { diagnoseRobot } from '../lib/robotDiagnostics'
 import FleetStatusCounters from '../components/FleetStatusCounters.vue'
 import FleetTable from '../components/robots/FleetTable.vue'
@@ -73,7 +73,11 @@ const snapshot = useSelectedRobotMission(() => selected.value?.lastStateAt && !s
 const diagnosis = computed(() => diagnoseRobot(selected.value, snapshot.value.mission, { pollError: !!store.lastPollError, stale: stale.value }))
 const configuring = ref(false)
 const registering = ref(false)
-watch(() => selected.value?.id, () => { configuring.value = false })
+const selectionKey = computed(() => selected.value && registrationKey(selected.value))
+watch([() => route.query.robotId, selectionKey], ([id], [previousId, previousKey]) => {
+  configuring.value = false
+  if (previousKey && id === previousId) select()
+})
 
 function registered(id) {
   resetFilters()
@@ -108,7 +112,7 @@ function registered(id) {
         <template v-else-if="!rows.length">No robots in the fleet yet</template>
         <template v-else>No robots match the current filters. <button class="reset" @click="resetFilters">Clear filters</button></template>
       </FleetTable>
-      <aside v-if="selected" aria-label="Robot details" @keydown.esc="select()">
+      <aside v-if="selected" :key="selectionKey" aria-label="Robot details" @keydown.esc="select()">
         <header><h2>{{ selected.id }}</h2><button aria-label="Hide robot details" @click="select()">×</button></header>
         <div class="identity">
           <div v-if="!filtered.some(row => row.id === selected.id)">Outside current filters</div>
@@ -116,7 +120,7 @@ function registered(id) {
           <div>{{ selected.connection }} · {{ selected.operatingMode || '—' }}</div>
           <RouterLink :to="{ name: 'live', query: { robotId: selected.id } }">Show on map</RouterLink>
         </div>
-        <RobotDetails :key="selected.id" :robot="selected" :snapshot="snapshot" :diagnosis="diagnosis"
+        <RobotDetails :robot="selected" :snapshot="snapshot" :diagnosis="diagnosis"
                       :positioned="hasPosition(selected)" :stale="stale">
           <template #actions>
             <NButton size="small" :disabled="commandBlocked" @click="commands.send(selected, action)">
@@ -132,7 +136,7 @@ function registered(id) {
       </aside>
     </div>
     <RobotConfiguration v-if="registering" @close="registering = false" @registered="registered" />
-    <RobotConfiguration v-if="configuring && selected" :key="selected.id" :robot="selected" @close="configuring = false" @deleted="select()" />
+    <RobotConfiguration v-if="configuring && selected" :key="selectionKey" :robot="selected" @close="configuring = false" @deleted="select()" />
   </div>
 </template>
 

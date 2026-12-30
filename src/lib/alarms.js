@@ -22,7 +22,8 @@ export function sortAlarms(alarms) {
   return [...alarms].sort((a, b) =>
     attention(b) - attention(a) ||
     severityOf(b).rank - severityOf(a).rank ||
-    b.createdAt.localeCompare(a.createdAt))
+    Date.parse(b.createdAt) - Date.parse(a.createdAt) ||
+    a.id.localeCompare(b.id))
 }
 
 // Значок в шапке: сколько неподтверждённых и самая серьёзная из них; нет — null

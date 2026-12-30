@@ -1,16 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { MQTT_PRIORITY_MS } from '../lib/livePositions'
+import { lastReliableState, mergeRobotState } from '../lib/robotState'
 import { availabilityStateOf } from '../lib/availability'
 import { isLastReported, sameRegistration } from '../lib/fleet'
-
-// An ONLINE poll can still contain the last State from before a disconnect.
-function waitForState(robot) {
-  const at = Date.parse(robot.lastStateAt)
-  if (Number.isFinite(at) && at <= Date.now() + 1000) {
-    robot.stateAfter = Math.max(robot.stateAfter ?? 0, at)
-  }
-}
 
 export const FLEET_INTERVALS = [1, 2, 5, 10, 30]
 const INTERVAL_KEY = 'fm.fleet.pollSeconds'
@@ -60,22 +52,18 @@ export const useRobotsStore = defineStore('robots', () => {
     const poll = ++pollStarted.value
     // Старый ответ GET не должен отменять регистрацию, изменение или удаление.
     const started = revision
-    // Ленивый импорт — иначе циклическая зависимость stores/api.
     try {
       const api = await import('../api')
       const fresh = await api.robots.listRobots()
       if (started !== revision) return
       mergeRobots(fresh)
-      // Подписки MQTT следуют за списком роботов: новые — подписать, удалённые — отписать.
-      const { syncRobots } = await import('../composables/useRobotMqtt')
-      if (started !== revision) return
-      syncRobots(fresh)
       lastPollAt.value = new Date()
       lastPollError.value = null
       pollApplied.value = poll
     } catch (e) {
       if (started !== revision) return
-      robots.value.forEach(waitForState)
+      const now = Date.now()
+      for (const robot of robots.value) robot.stateAfter = lastReliableState(robot, now)
       lastPollError.value = e.code ? `${e.code} — ${e.message}` : (e.message || 'poll failed')
     } finally {
       pending = false
@@ -115,23 +103,34 @@ export const useRobotsStore = defineStore('robots', () => {
     stopTimer()
   }
 
-  // Только что зарегистрированный робот (ответ api.robots.registerRobot) — сразу в список,
-  // не дожидаясь опроса. Статус и готовность догонит следующий опрос.
+  // Only reconcile a late response through a read. Never retry an operator command.
+  function refreshAfterConflict() {
+    void pollOnce()
+    return false
+  }
+
   function addRobot(robot) {
+    const current = byId.value.get(robot.id)
+    if (current) return sameRegistration(robot, current) ? true : refreshAfterConflict()
     revision++
-    if (!byId.value.has(robot.id)) robots.value.push({ ...robot, track: ++track })
+    robots.value.push({ ...robot, track: ++track, poseFrame: track })
+    return true
   }
 
-  function updateConfiguration({ id, name, labels, assignedMapId }) {
-    revision++
+  function updateConfiguration(response, original) {
+    const { id, name, labels, assignedMapId } = response
     const robot = byId.value.get(id)
-    if (robot) Object.assign(robot, { name, labels, assignedMapId })
+    if (!sameRegistration(original, robot) || !sameRegistration(original, response)) return refreshAfterConflict()
+    revision++
+    Object.assign(robot, { name, labels, assignedMapId })
+    return true
   }
 
-  // Локально убрать робота по id (после успешного api.robots.deleteRobot).
-  function removeRobot(id) {
+  function removeRobot(id, original) {
+    if (!sameRegistration(original, byId.value.get(id))) return refreshAfterConflict()
     revision++
     robots.value = robots.value.filter((r) => r.id !== id)
+    return true
   }
 
   // Патч от MQTT (useRobotMqtt): поза из visualization, потеря связи из connection.
@@ -142,7 +141,7 @@ export const useRobotsStore = defineStore('robots', () => {
     // A visualization is only valid in the reference frame reported by Control.
     if (patch.mapId !== undefined && patch.mapId !== cur.mapId) return false
     if (patch.connection && patch.connection !== 'ONLINE') {
-      waitForState(cur)
+      cur.stateAfter = lastReliableState(cur, Date.now())
       cur.track = ++track
       cur.path = null
     }
@@ -164,32 +163,10 @@ export const useRobotsStore = defineStore('robots', () => {
     return true
   }
 
-  // Protect live coordinates against an older REST snapshot, but keep the server's status.
   function mergeRobots(freshList) {
     const now = Date.now()
     const previous = byId.value
-    robots.value = freshList.map(data => {
-      const r = { ...data }
-      const cur = previous.get(r.id)
-      const sameRobot = sameRegistration(cur, r)
-      const sameMap = sameRobot && cur.mapId === r.mapId
-      const sameTrack = sameMap && cur.mission === r.mission && cur.connection === r.connection
-      r.track = sameTrack ? cur.track : ++track
-      if (sameRobot && cur.stateAfter != null) r.stateAfter = cur.stateAfter
-      if (sameRobot && isLastReported(r) && !r.lastStateAt) r.stateAfter = cur.stateAfter ?? Date.parse(cur.lastStateAt)
-      if (!Number.isFinite(r.stateAfter) || Date.parse(r.lastStateAt) > r.stateAfter) delete r.stateAfter
-      if (isLastReported(r)) waitForState(r)
-      if (!sameMap || cur.mqttPoseAt == null) return r
-      const { mqttPoseAt } = cur
-      // Re-reading an older state must not move the marker backwards after a broker outage.
-      const olderState = r.positionInitialized && cur.positionInitialized &&
-        Date.parse(r.lastStateAt) < mqttPoseAt
-      if (cur.poseSource === 'MQTT' && (now - mqttPoseAt < MQTT_PRIORITY_MS || olderState)) {
-        return { ...r, mqttPoseAt, poseSource: 'MQTT', x: cur.x, y: cur.y, theta: cur.theta,
-          positionInitialized: cur.positionInitialized, path: sameTrack ? cur.path : null }
-      }
-      return cur.positionInitialized ? { ...r, mqttPoseAt } : r
-    })
+    robots.value = freshList.map(data => mergeRobotState(previous.get(data.id), data, ++track, now))
   }
 
   return {

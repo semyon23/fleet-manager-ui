@@ -22,6 +22,8 @@ export function deployment() {
 
 export function connections() {
   const defaults = deployment()
+  // Credentials are accepted only by the API selected by the deployment.
+  if (managedConnections()) return defaults
   // Keep the existing demo preference until the first Connection save.
   let legacy
   try { legacy = localStorage.getItem('fm.api.useMocks') } catch { /* Storage disabled. */ }
@@ -82,9 +84,11 @@ export function endpoint({ protocol, host, port, path }, broker = false) {
   return base + (url.pathname.replace(/\/+$/, '') || '/')
 }
 
-export async function readHealth(base, signal) {
+export async function readHealth(base, signal, token) {
+  const authorized = token && requiresLogin() && base === deployment().apiBaseUrl
   const response = await fetch(base.replace(/\/$/, '') + '/health', {
     signal, cache: 'no-store', redirect: 'error',
+    headers: authorized ? { Authorization: 'Bearer ' + token } : {},
   })
   if (!response.ok) throw new Error('HTTP ' + response.status)
   const data = await response.json().catch(() => null)
@@ -94,4 +98,13 @@ export async function readHealth(base, signal) {
 
 export async function checkServer(base, signal) {
   return (await readHealth(base, signal)).status
+}
+
+// Older installations use an external gateway. Never accept a local demo flag for managed access.
+export function managedConnections() {
+  return (config().authMode ?? 'gateway') !== 'gateway'
+}
+
+export function requiresLogin() {
+  return managedConnections() && !deployment().useMocks
 }

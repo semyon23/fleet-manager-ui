@@ -18,6 +18,29 @@ describe('robots store — pose from MQTT is not overwritten by the older REST p
     expect(store.robots[0].availability.state).toBe('IDLE')
   })
 
+  it('retains a newer REST position until a new State arrives, respecting disconnects and replacements', () => {
+    const store = useRobotsStore()
+    const now = Date.now()
+    const state = x => ({ ...fromRest(x), lastStateAt: new Date(now + x).toISOString(), connection: 'ONLINE' })
+    store.mergeRobots([state(0)])
+    store.mergeRobots([state(-5000)])
+    expect(store.robots[0].x).toBe(0)
+    expect(stateIsFresh(store.robots[0], now, 5)).toBe(false)
+    store.mergeRobots([state(1)])
+    expect(stateIsFresh(store.robots[0], now, 5)).toBe(true)
+    store.mergeRobots([{ ...state(-1), connection: 'OFFLINE' }])
+    expect(store.robots[0]).toMatchObject({ x: 1, connection: 'OFFLINE' })
+    store.mergeRobots([{ ...state(-2), registrationId: 'replacement' }])
+    expect(store.robots[0].x).toBe(-2)
+  })
+
+  it('does not let a future REST timestamp block subsequent valid readings', () => {
+    const store = useRobotsStore()
+    store.mergeRobots([{ ...fromRest(1), lastStateAt: new Date(Date.now() + 3600000).toISOString() }])
+    store.mergeRobots([{ ...fromRest(2), lastStateAt: new Date().toISOString() }])
+    expect(store.robots[0].x).toBe(2)
+  })
+
   it('no MQTT for 3 s — the REST pose wins (broker down)', () => {
     const store = useRobotsStore()
     store.mergeRobots([fromRest(1)])
@@ -99,7 +122,6 @@ describe('robots store — pose from MQTT is not overwritten by the older REST p
 })
 
 vi.mock('../../src/api', () => ({ robots: { listRobots: vi.fn(async () => []) } }))
-vi.mock('../../src/composables/useRobotMqtt', () => ({ syncRobots: vi.fn() }))
 
 describe('Fleet polling interval', () => {
   beforeEach(() => {
@@ -153,6 +175,26 @@ describe('Fleet polling interval', () => {
     finish([])
     await vi.advanceTimersByTimeAsync(1000)
     expect(robots.listRobots).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects late create, edit and delete results for a reused robot ID and refreshes the fleet', async () => {
+    const { robots } = await import('../../src/api')
+    const store = useRobotsStore()
+    const original = { ...fromRest(1), registrationId: 'first', name: 'Old' }
+    const current = { ...fromRest(2), registrationId: 'second', name: 'New' }
+    store.mergeRobots([current])
+    robots.listRobots.mockResolvedValueOnce([current])
+    expect(store.updateConfiguration(original, original)).toBe(false)
+    expect(store.updateConfiguration(current, original)).toBe(false)
+    expect(store.addRobot(original)).toBe(false)
+    expect(store.removeRobot(original.id, original)).toBe(false)
+    expect(store.byId.get(current.id)).toMatchObject(current)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(robots.listRobots).toHaveBeenCalledTimes(1)
+    expect(store.updateConfiguration({ ...current, name: 'Changed' }, current)).toBe(true)
+    expect(store.byId.get(current.id).name).toBe('Changed')
+    expect(store.removeRobot(current.id, current)).toBe(true)
+    expect(store.robots).toEqual([])
   })
 
   it('does not use a successful poll of the same State as recovery after REST loss', async () => {

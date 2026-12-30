@@ -27,7 +27,9 @@ export const useAlarmsStore = defineStore('alarms', () => {
   const badge = computed(() => badgeOf(open.value))
 
   function hasCurrentRobot(alarm) {
-    return matchesAlarmRegistration(alarm, fleet.byId.get(alarm.robotId), owners.value.get(alarm.id))
+    const owner = owners.value.get(alarm.id)
+    if (!alarm.registrationId && !owner) return false
+    return matchesAlarmRegistration(alarm, fleet.byId.get(alarm.robotId), owner)
   }
 
   function staleAt(now) {
@@ -35,13 +37,13 @@ export const useAlarmsStore = defineStore('alarms', () => {
   }
 
   function publish(active, unacknowledged, atRequest) {
-    owners.value = alarmOwners(active, fleet.byId, owners.value, atRequest)
     snapshot.value = { active, unacknowledged }
+    owners.value = alarmOwners(open.value, fleet.byId, owners.value, atRequest)
   }
 
   // Reconcile legacy alarms when the independently polled fleet catches up.
   watch(() => fleet.byId, robots => {
-    if (snapshot.value?.active.length) owners.value = alarmOwners(snapshot.value.active, robots, owners.value)
+    if (open.value.length) owners.value = alarmOwners(open.value, robots, owners.value)
   }, { flush: 'sync' })
 
   async function loadPages(listAlarms, filter, request) {

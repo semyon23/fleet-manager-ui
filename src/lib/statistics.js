@@ -1,5 +1,6 @@
 import { FINISHED_STATES } from './missions'
 import { csvTable, formatEventTime } from './journal'
+import { matchesEventRegistration } from './fleet'
 
 const HOUR = 3600000
 const pad = n => String(n).padStart(2, '0')
@@ -44,7 +45,8 @@ export function summarize(events, period, robotId = null) {
     if (e.state === 'RUNNING' && !starts.has(id)) starts.set(id, e)
     if (!FINISHED_STATES.includes(e.state)) continue
     const start = starts.get(id)
-    const duration = start && start.robotId === e.robotId ? Date.parse(e.at) - Date.parse(start.at) : null
+    const sameRobot = start && start.robotId === e.robotId && (start.registrationId ?? null) === (e.registrationId ?? null)
+    const duration = sameRobot ? Date.parse(e.at) - Date.parse(start.at) : null
     outcomes.set(id, { ...e, duration: duration < 0 ? null : duration,
       explanation: [e.error?.code, e.error?.message || e.reason].filter(Boolean).join(' · ') })
   }
@@ -52,21 +54,28 @@ export function summarize(events, period, robotId = null) {
   const missions = [...outcomes.values()].sort(latest)
   const alarms = [...raised.values()].sort(latest)
   const byRobot = new Map()
-  function robot(id) {
-    if (!byRobot.has(id)) byRobot.set(id, { id, COMPLETED: 0, FAILED: 0, CANCELED: 0, alarms: 0, elapsed: 0, timed: 0 })
-    return byRobot.get(id)
+  function robot(event) {
+    const id = event.robotId
+    if (!byRobot.has(id)) byRobot.set(id, {
+      id, COMPLETED: 0, FAILED: 0, CANCELED: 0, alarms: 0, elapsed: 0, timed: 0,
+      registrations: new Set(), oldestLegacy: null,
+    })
+    const row = byRobot.get(id)
+    if (event.registrationId) row.registrations.add(event.registrationId)
+    else if (!row.oldestLegacy || Date.parse(event.at) < Date.parse(row.oldestLegacy.at)) row.oldestLegacy = event
+    return row
   }
   const counts = { COMPLETED: 0, FAILED: 0, CANCELED: 0 }
   for (const m of missions) {
     counts[m.state]++
-    const row = robot(m.robotId)
+    const row = robot(m)
     row[m.state]++
     if (m.state === 'COMPLETED' && m.duration != null) {
       row.elapsed += m.duration
       row.timed++
     }
   }
-  for (const a of alarms) robot(a.robotId).alarms++
+  for (const a of alarms) robot(a).alarms++
   const resolved = counts.COMPLETED + counts.FAILED
   const hours = (period.to - period.from) / HOUR
   return { period, robotId, missions, alarms, counts, byRobot,
@@ -137,7 +146,12 @@ export function robotPerformance(report, robots) {
 
   function rowFor(id) {
     const row = report.byRobot.get(id)
-    const robot = fleet.get(id)
+    // Keep totals by fleet ID. Only attach present-day data if the whole row belongs to this registration.
+    const current = fleet.get(id)
+    const mixed = row && (row.registrations.size > 1 ||
+      (row.registrations.size === 1 && !row.registrations.has(current?.registrationId)) ||
+      (row.oldestLegacy && !matchesEventRegistration(row.oldestLegacy, current)))
+    const robot = mixed ? null : current
     return { id, name: robot?.name || '', current: !!robot, battery: batteryOf(robot),
       completed: row?.COMPLETED || 0, failed: row?.FAILED || 0, canceled: row?.CANCELED || 0,
       alarms: row?.alarms || 0, average: row?.timed ? row.elapsed / row.timed : null, timed: row?.timed || 0 }

@@ -6,6 +6,7 @@ import { liveMapId } from '../lib/fleet'
 import { diagnoseRobot } from '../lib/robotDiagnostics'
 import { nextMission } from '../lib/missionExecution'
 import { freshnessLimit } from '../lib/livePositions'
+import { trackSnapshot } from '../lib/liveRoutePolling'
 import { useMissionPolling, missionSeconds } from './useMissionPolling'
 import { usePositionStatus } from './usePositionStatus'
 import { useSelectedRobotMission } from './useSelectedRobotMission'
@@ -26,12 +27,12 @@ export function useLiveTraffic(fleet, mapFleet, selected) {
   })
   useMissionPolling(enabled, async stopped => {
     try {
-      const before = fleet.byId
+      const before = trackSnapshot(fleet.robots)
       const at = Date.now()
       const current = await activeMissions(query =>
         listMissions({ ...query, state: 'RUNNING,PAUSED,ASSIGNED,CANCELING' }), stopped)
       if (stopped()) return
-      list.value = { at, byId: new Map(current.map(m => [m.id, { ...m, track: before.get(m.robotId)?.track }])) }
+      list.value = { at, byId: new Map(current.map(m => [m.id, { ...m, track: before.get(m.robotId) }])) }
       failed.value = false
     } catch {
       if (stopped()) return

@@ -26,14 +26,14 @@ export default defineConfig({
         manualChunks: {
           'naive-ui': ['naive-ui'],
           'v-network-graph': ['v-network-graph'],
-          konva: ['konva', 'vue-konva'],
           mqtt: ['mqtt'],
-          roslib: ['roslib'],
         },
       },
     },
   },
   server: {
+    host: '127.0.0.1',
     port: 5175,
   },
+  preview: { host: '127.0.0.1' },
 })

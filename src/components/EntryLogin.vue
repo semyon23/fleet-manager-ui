@@ -1,36 +1,53 @@
 <script setup>
 import { ref } from 'vue'
+import { login } from '../api/auth'
 
+const props = defineProps({ demo: Boolean })
 const emit = defineEmits(['signed-in'])
-const username = ref('admin')
-const password = ref('admin')
+const username = ref(props.demo ? 'admin' : '')
+const password = ref(props.demo ? 'admin' : '')
 const passwordInput = ref(null)
 const revealed = ref(false)
-const invalid = ref(false)
+const invalid = ref('')
+const pending = ref(false)
 
-function signIn() {
-  if (username.value.trim() !== 'admin' || password.value !== 'admin') {
-    invalid.value = true
-    passwordInput.value.focus()
-    passwordInput.value.select()
-    return
+async function signIn() {
+  if (pending.value) return
+  pending.value = true
+  invalid.value = ''
+  try {
+    if (!props.demo) await login(username.value.trim(), password.value)
+    else if (username.value.trim() !== 'admin' || password.value !== 'admin') {
+      invalid.value = 'Incorrect username or password.'
+      return
+    }
+    password.value = ''
+    emit('signed-in')
+  } catch (error) {
+    if (error.code === 'SECURE_LOGIN_REQUIRED') invalid.value = error.message
+    else if (error.status === 401) invalid.value = 'Incorrect email or password.'
+    else invalid.value = 'Cannot sign in to FMS Control. Check the server connection.'
+  } finally {
+    pending.value = false
+    if (invalid.value) {
+      passwordInput.value.focus()
+      passwordInput.value.select()
+    }
   }
-  password.value = ''
-  emit('signed-in')
 }
 </script>
 
 <template>
-  <form aria-labelledby="sign-in" @submit.prevent="signIn" @input="invalid = false">
+  <form aria-labelledby="sign-in" @submit.prevent="signIn" @input="invalid = ''">
     <h1 id="sign-in">Sign in</h1>
-    <label for="entry-user">Username</label>
-    <input id="entry-user" v-model="username" autocomplete="username" autocapitalize="none"
-           spellcheck="false" required :aria-invalid="invalid" :aria-describedby="invalid ? 'entry-error' : null" />
+    <label for="entry-user">{{ demo ? 'Username' : 'Email' }}</label>
+    <input id="entry-user" v-model="username" :type="demo ? 'text' : 'email'" autocomplete="username" autocapitalize="none"
+           spellcheck="false" required :aria-invalid="!!invalid" :aria-describedby="invalid ? 'entry-error' : null" />
     <label for="entry-pass">Password</label>
     <div class="password">
       <input id="entry-pass" ref="passwordInput" v-model="password" :type="revealed ? 'text' : 'password'"
              autocomplete="current-password" spellcheck="false" autocapitalize="none"
-             required :aria-invalid="invalid" :aria-describedby="invalid ? 'entry-error' : null" />
+             required :aria-invalid="!!invalid" :aria-describedby="invalid ? 'entry-error' : null" />
       <button type="button" class="reveal" :aria-label="revealed ? 'Hide password' : 'Show password'"
               :title="revealed ? 'Hide password' : 'Show password'" @click="revealed = !revealed">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
@@ -41,8 +58,8 @@ function signIn() {
         </svg>
       </button>
     </div>
-    <p v-if="invalid" id="entry-error" role="alert">Incorrect username or password.</p>
-    <button type="submit">Sign in</button>
+    <p v-if="invalid" id="entry-error" role="alert">{{ invalid }}</p>
+    <button type="submit" :disabled="pending">{{ pending ? 'Signing in…' : 'Sign in' }}</button>
   </form>
 </template>
 

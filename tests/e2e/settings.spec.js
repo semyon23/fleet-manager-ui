@@ -5,7 +5,7 @@ async function open(page, tab = 'general') {
   const calls = []
   const alarms = []
   await page.addInitScript(() => {
-    sessionStorage.setItem('fm.demo.signedIn', '1')
+    sessionStorage.setItem('fm.gateway.intro', '1')
     localStorage.setItem('fm.events.pollSeconds', '1')
   })
   await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript',
@@ -68,6 +68,8 @@ test('checks a draft independently, cancels and applies a different server on re
   await expect(field('path')).toHaveValue('/api')
   await page.getByRole('switch', { name: 'Demo mode' }).click()
   await button(page, 'Apply').click()
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await button(page, 'Sign in').click()
   await expect(page.getByRole('contentinfo')).toContainText('FMS Server · Mock')
 })
 

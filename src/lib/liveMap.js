@@ -1,15 +1,31 @@
 export const ZOOM_MIN = 0.25
 export const ZOOM_MAX = 5
 
+// Keep only the reference frame. The graph and the floor image belong to the published map.
+export function mapFrame({ id, version, mapInstanceId, createdAt, width, height, meta }) {
+  return { id, version, mapInstanceId, createdAt, width, height,
+    meta: { resolution: meta.resolution, origin: [...meta.origin] } }
+}
+
 export function sameMapFrame(a, b) {
   return a.id === b.id && a.width === b.width && a.height === b.height &&
     a.meta.resolution === b.meta.resolution &&
     [0, 1, 2].every(i => (a.meta.origin[i] ?? 0) === (b.meta.origin[i] ?? 0))
 }
 
+// Legacy maps may have no immutable ID. Missing evidence is not a confirmed match.
+export function compareMapInstance(a, b) {
+  if (!a || !b) return 'unknown'
+  if (a.id !== b.id) return 'different'
+  if (a.mapInstanceId && b.mapInstanceId) return a.mapInstanceId === b.mapInstanceId ? 'same' : 'different'
+  const first = Date.parse(a.createdAt)
+  const second = Date.parse(b.createdAt)
+  if (!Number.isFinite(first) || !Number.isFinite(second)) return 'unknown'
+  return first === second ? 'same' : 'different'
+}
+
 export function differentInstance(a, b) {
-  if (a.mapInstanceId && b.mapInstanceId) return a.mapInstanceId !== b.mapInstanceId
-  return !!(a.createdAt && b.createdAt && Date.parse(a.createdAt) !== Date.parse(b.createdAt))
+  return compareMapInstance(a, b) === 'different'
 }
 
 // Normalize pixel, line and page deltas. A typical 100 px wheel tick zooms by 12%.

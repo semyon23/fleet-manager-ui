@@ -145,7 +145,7 @@ function download() {
           <h2>Failed missions</h2>
           <button @click="open('Missions', 'FAILED')">View all →</button>
         </div>
-        <ReportTable tab="Missions" :rows="failed" preview />
+        <ReportTable tab="Missions" :rows="failed" :fleet="robots.byId" preview />
       </template>
       <template v-else>
         <div v-if="tab === 'Missions'" class="stats-grid three">
@@ -161,7 +161,7 @@ function download() {
         <div class="table-heading">
           <template v-if="tab === 'Robots'">
             <h2>Performance by robot</h2>
-            <span>Average for completed missions with a recorded start in this period. Battery is the latest reading.</span>
+            <span>Totals by robot ID. Name and last battery are shown only for the current registration.</span>
           </template>
           <template v-else-if="tab === 'Missions'">
             <h2>Mission outcomes</h2>
@@ -176,7 +176,7 @@ function download() {
             </button>
           </template>
         </div>
-        <ReportTable :tab="tab" :rows="rows" @sort="sort">
+        <ReportTable :tab="tab" :rows="rows" :fleet="robots.byId" @sort="sort">
           <template #sort="{ field }"><span v-if="sortKey === field">{{ direction === 1 ? '↑' : '↓' }}</span></template>
         </ReportTable>
       </template>

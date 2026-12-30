@@ -8,6 +8,8 @@
  *
  *   - apiBaseUrl:    шлюз fms, один адрес для всего API. Пример: "http://192.168.0.105:8080/api".
  *                    Пустая строка = значение из сборки.
+ *   - authMode:      gateway = доступ к рабочему API проверяет внешний шлюз.
+ *                    server = вход через /auth/login, /auth/refresh, /auth/logout.
  *   - useMocks:      true  = mock-данные, браузер не ходит на сервер;
  *                    false = боевой режим, запросы на apiBaseUrl;
  *                    null  = как в сборке / в переключателе Settings.
@@ -19,7 +21,8 @@
  *                    (amr/v3/<manufacturer>/<serialNumber>/visualization).
  */
 window.__FLEET_CONFIG__ = {
-  apiBaseUrl: 'http://192.168.0.105:5000/api',
+  apiBaseUrl: '',
+  authMode: 'gateway',
   useMocks: null,
   mqttUrl: '',
   mqttUser: '',

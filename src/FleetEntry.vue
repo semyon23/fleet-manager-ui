@@ -4,32 +4,51 @@ import App from './App.vue'
 import EntryLogin from './components/EntryLogin.vue'
 import EntrySplash from './components/EntrySplash.vue'
 import logo from './assets/header/logo.svg?raw'
+import { getMockMode } from './api/client'
+import { requiresLogin } from './lib/connections'
 
 const splashDurationMs = 3500
-const sessionKey = 'fm.demo.signedIn'
+const demo = getMockMode()
+const sessionKey = demo ? 'fm.demo.signedIn' : 'fm.gateway.intro'
 
 function initialPhase() {
+  if (requiresLogin()) return 'login'
   try {
     if (sessionStorage.getItem(sessionKey) === '1') return 'workspace'
-  } catch { /* The demo also works when browser storage is unavailable. */ }
-  return 'login'
+  } catch { /* The intro is optional. */ }
+  return demo ? 'login' : 'splash'
 }
 
 const phase = ref(initialPhase())
 let splashTimer
 
 function signIn() {
-  if (phase.value !== 'login') return
   phase.value = 'splash'
   splashTimer = window.setTimeout(() => {
-    try {
-      sessionStorage.setItem(sessionKey, '1')
-    } catch { /* Keep this document signed in without persisting the demo flag. */ }
+    if (!requiresLogin()) {
+      try { sessionStorage.setItem(sessionKey, '1') } catch { /* This page only. */ }
+    }
     phase.value = 'workspace'
   }, splashDurationMs)
 }
 
-onBeforeUnmount(() => window.clearTimeout(splashTimer))
+function restart() {
+  window.location.reload()
+}
+
+function sessionEnded() {
+  window.clearTimeout(splashTimer)
+  // Start with empty stores. If an unsaved draft blocks reload, keep the old workspace closed.
+  phase.value = 'ended'
+  restart()
+}
+
+if (phase.value === 'splash') signIn()
+window.addEventListener('fm-session-ended', sessionEnded)
+onBeforeUnmount(() => {
+  window.clearTimeout(splashTimer)
+  window.removeEventListener('fm-session-ended', sessionEnded)
+})
 </script>
 
 <template>
@@ -50,7 +69,8 @@ onBeforeUnmount(() => window.clearTimeout(splashTimer))
         <div class="logo" v-html="logo"></div>
       </div>
       <Transition name="form">
-        <EntryLogin v-if="phase === 'login'" @signed-in="signIn" />
+        <EntryLogin v-if="phase === 'login'" :demo="demo" @signed-in="signIn" />
+        <button v-else-if="phase === 'ended'" type="button" @click="restart">Sign in again</button>
       </Transition>
     </div>
   </main>

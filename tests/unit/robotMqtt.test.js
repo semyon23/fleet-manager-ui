@@ -130,6 +130,51 @@ describe('useRobotMqtt — VDA 5050 v3 topics by serialNumber', () => {
     expect(fake.client.subscribed.size).toBe(0)
   })
 
+  it('resets a route on a new mission but not the order of poses on the same map', () => {
+    const store = useRobotsStore()
+    const current = { ...robot, mapId: 'w', mission: 'first' }
+    store.mergeRobots([current])
+    mqttModule.syncRobots([current])
+    const now = Date.now()
+    const send = (sec, x) => publish('amr/v3/ktc/amr1/visualization', {
+      timestamp: new Date(now - sec * 1000).toISOString(),
+      mobileRobotPosition: { x, y: 1, theta: 0, mapId: 'w' },
+      intermediatePath: { polyline: [{ x, y: 1 }, { x: 2, y: 0 }] },
+    })
+    let flush
+    globalThis.requestAnimationFrame = cb => { flush = cb; return 3 }
+    send(1, 3)
+    flush()
+    store.mergeRobots([{ ...current, mission: 'next' }])
+    send(8, 8)
+    flush()
+    send(1, 3)
+    flush()
+    expect(store.robots[0].x).toBe(3)
+    expect(store.robots[0].path?.intermediate || []).toEqual([])
+    send(0, 5)
+    flush()
+    expect(store.robots[0].x).toBe(5)
+    expect(store.robots[0].path.intermediate).toHaveLength(2)
+  })
+
+  it('orders velocity and pose separately and recovers from malformed or future frames', () => {
+    const store = useRobotsStore()
+    store.mergeRobots([{ ...robot, mapId: 'w' }])
+    mqttModule.subscribeRobot(robot)
+    const at = seconds => new Date(Date.now() + seconds * 1000).toISOString()
+    const pose = { x: 1, y: 2, theta: 0, mapId: 'w' }
+    const send = message => publish('amr/v3/ktc/amr1/visualization', message)
+    send({ timestamp: at(3600), velocity: { vx: 9 }, mobileRobotPosition: { ...pose, x: 9 } })
+    expect(mqttModule.latestVisualization(robot.id)).toBeNull()
+    send({ timestamp: 'invalid', velocity: { vx: 8 } })
+    expect(mqttModule.latestVisualization(robot.id)).toBeNull()
+    send({ timestamp: at(0), velocity: { vx: 2 } })
+    send({ timestamp: at(-1), mobileRobotPosition: pose, intermediatePath: { polyline: [null] } })
+    expect(store.robots[0]).toMatchObject({ x: 1, poseSource: 'MQTT', path: { intermediate: [] } })
+    expect(mqttModule.latestVisualization(robot.id).speed).toBe(2)
+  })
+
   it('topic prefix comes from config', () => {
     window.__FLEET_CONFIG__.mqttInterface = 'uagv'
     window.__FLEET_CONFIG__.mqttVersion = 'v2'

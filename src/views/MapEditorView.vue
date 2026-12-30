@@ -17,7 +17,7 @@ import SlamOverlay from '../components/editor/SlamOverlay.vue'
 import SlamPanel from '../components/editor/SlamPanel.vue'
 import { useSlamEditor } from '../composables/useSlamEditor'
 import MapCopyDialog from '../components/maps/MapCopyDialog.vue'
-import { downloadMap } from '../lib/mapFiles'
+import { downloadMap, downloadJson } from '../storage/mapDownload'
 import PropertyInput from '../components/editor/PropertyInput.vue'
 import ToolRail from '../components/editor/ToolRail.vue'
 import NetworkCheck from '../components/editor/NetworkCheck.vue'
@@ -26,18 +26,19 @@ import { sectionIds, changeDirection, splitRoad, mergeRoad, renameNode } from '.
 import { copyPoints, pastePoints, transformPoints, pointArray } from '../lib/editor/selection'
 import { sampledTurn, resizeTurn, reshapeTurn } from '../lib/editor/turn'
 import { issueCounts } from '../lib/editor/changes'
+import { editorShortcut, SHORTCUTS } from '../lib/editor/shortcuts'
 import { inspectMap } from '../lib/editor/checks'
 import { computed, ref, watch, onMounted, onBeforeUnmount, reactive, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useMapsStore } from '../stores/maps'
 import { pixelToWorld, worldToPixel } from '../lib/nav2meta'
-import { exportNav2GeoJson, downloadJson } from '../lib/exportGeoJson'
+import { exportNav2GeoJson } from '../lib/exportGeoJson'
 import { exportLif } from '../lib/exportLif'
 import { exportLifMulti } from '../lib/exportLifMulti'
+import { lifLimitations } from '../lib/editor/lifLimitations'
 import { parseLif } from '../lib/importLif'
 import { validateMap } from '../lib/validateMap'
 import { graphConfigs } from '../lib/graphConfig'
-import * as api from '../api'
 import StationSymbol from '../components/StationSymbol.vue'
 import StationGeometry from '../components/StationGeometry.vue'
 import StationPanel from '../components/editor/StationPanel.vue'
@@ -68,7 +69,7 @@ import {
   snapDirection, snapToRay,
 } from '../lib/geometry'
 import { useTheme } from '../composables/useTheme'
-import { useRiskyAction } from '../composables/useRiskyAction'
+import { useMapPublication } from '../composables/useMapPublication'
 import {
   NButton,
   NInput,
@@ -86,7 +87,6 @@ const route = useRoute()
 const router = useRouter()
 const store = useMapsStore()
 const msg = useMessage()
-const risky = useRiskyAction()
 const { isDark } = useTheme()
 
 // Только полная карта (store.open): строка из списка карт без графа редактору не годится
@@ -208,41 +208,12 @@ const PASTE_OFFSET_PX = 20  // ~1м при resolution=0.05
 // Preview JSON модалка
 const showPreview = ref(false)
 // Конфликт версий при сохранении: карту сохранил кто-то другой
-const showReview = ref(false)
+const { saving, showReview, showConflict, conflictVersion, reviewedBase, reviewSave, saveToBackend } =
+  useMapPublication({ store, map, unfinishedSlam: () => slam.preview || slam.points.length })
 const showCopy = ref(false)
 const draftStatus = computed(() => store.drafts.get(map.value?.id))
-const showConflict = ref(false)
-const conflictVersion = ref(null)
 const previewTab = ref('geojson')
 const showHelp = ref(false)  // ? cheatsheet
-const SHORTCUTS = [
-  { keys: 'P', desc: 'Route Check · pick A and B, then add intermediate stops as needed' },
-  { keys: 'J', desc: 'Intersection · pick a center and confirm with Enter' },
-  { keys: 'C', desc: 'Smooth road · drag or click two ends, then Enter to apply' },
-  { keys: 'I / D', desc: 'Array of points / measure distance' },
-  { keys: 'V', desc: 'Roam / Select — pan by drag, click node to select' },
-  { keys: 'N', desc: 'Node — single point' },
-  { keys: 'B', desc: 'Batch Points — chain of standalone points' },
-  { keys: 'L', desc: 'Batch Lines — polyline (point + edge to previous)' },
-  { keys: 'W', desc: 'Road — click points; near-right angles snap to 90° and round to R. Shift — 15° steps. Connect crossings joins intersecting roads.' },
-  { keys: 'A', desc: 'Arc / turn up to 90° — Radius set: turn of that radius, angle in 15° steps (Shift — any); Radius empty: the click sets the turn' },
-  { keys: 'Esc / Enter', desc: 'Finish the road' },
-  { keys: 'E', desc: 'Edge — connect two existing nodes' },
-  { keys: 'S', desc: 'Station' },
-  { keys: 'Z', desc: 'Zone — click corners; click the first corner, double-click or Enter to finish' },
-  { keys: 'R', desc: 'Rectangle zone — two opposite corners' },
-  { keys: 'Backspace', desc: 'While drawing a zone — remove the last corner' },
-  { keys: 'M', desc: 'Box select — rectangle-select nodes' },
-  { keys: 'O', desc: 'Set Origin — click sets world (0, 0)' },
-  { keys: 'K', desc: 'SLAM Map · paint, clean, resize and calibrate' },
-  { keys: 'Del', desc: 'Delete selection' },
-  { keys: 'Esc', desc: 'Clear selection / cancel draft edge or zone' },
-  { keys: 'Ctrl+Z', desc: 'Undo' },
-  { keys: 'Ctrl+Y or Ctrl+Shift+Z', desc: 'Redo' },
-  { keys: 'Ctrl+C', desc: 'Copy selected nodes' },
-  { keys: 'Ctrl+V', desc: 'Paste with offset' },
-  { keys: '?', desc: 'This help' },
-]
 const previewGeoJson = computed(() => {
   if (!map.value) return ''
   try { return JSON.stringify(exportNav2GeoJson(map.value), null, 2) }
@@ -861,10 +832,9 @@ function doExportGeoJson() {
   msg.success(`Exported ${g.features.length} features`)
 }
 function confirmLif(layouts) {
-  const affected = layouts.filter(m => m.waypoints?.some(w => Object.hasOwn(w, 'compassNode')) || m.stations?.some(stationSpec))
-  if (!affected.length) return true
-  if (confirm('LIF omits traffic rules, station geometry and the Waiting/Parking distinction. Continue with LIF? Cancel to back up COMPASS JSON instead.')) return true
-  for (const layout of affected) downloadMap(layout)
+  const notes = lifLimitations(layouts).join('\n')
+  if (confirm(notes + '\n\nContinue with LIF? Cancel to back up COMPASS JSON instead.')) return true
+  for (const layout of layouts) downloadMap(layout)
   return false
 }
 function doExportLif() {
@@ -890,16 +860,7 @@ async function doExportLifMulti() {
   downloadJson(`fleet-manager-multi.lif.json`, l)
   msg.success(`Exported multi-layout LIF: ${l.layouts.length} layouts`)
 }
-// PATCH /fms/maps/:id с версией, которую загрузили (store.save); в mock-режиме — в localStorage
-// Последствия (тупик, отрезанная часть, робот теряет узел) — 409 CONFIRMATION_REQUIRED: спросить оператора (6.3)
-function reviewSave() {
-  if (slam.preview || slam.points.length) return msg.warning('Finish or cancel the SLAM operation before saving.')
-  const base = store.saved(map.value.id)
-  if (base?.version !== map.value.version || conflictVersion.value) {
-    conflictVersion.value ||= base?.version
-    showConflict.value = true
-  } else showReview.value = true
-}
+
 function startCopy() {
   showConflict.value = false
   showCopy.value = true
@@ -909,35 +870,6 @@ function copyCreated(created, source) {
   if (!slamCopy.value && map.value === source && source.dirty) store.discard(source.id)
   if (conflictVersion.value) store.invalidate(source.id)
   switchMap(created.id)
-}
-async function saveToBackend() {
-  showReview.value = false
-  if (saving.value || !map.value) return
-  const id = map.value.id
-  saving.value = true
-  try {
-    const snapshot = map.value
-    const saved = await risky((force) => store.save(id, { force, snapshot }), {
-      title: 'Saving this map has consequences',
-      positiveText: 'Save anyway',
-    })
-    if (!saved) return msg.info('Not saved')
-    msg.success(`Saved v${saved.version}${api.getMockMode() ? ' (mock)' : ''}`)
-  } catch (e) {
-    if (route.params.id !== id) return
-    if (e instanceof api.ApiError && e.code === 'VERSION_CONFLICT') {
-      conflictVersion.value = e.details?.currentVersion ?? null
-      showConflict.value = true
-    } else if (e instanceof api.ApiError && e.code === 'INVALID_MAP') {
-      msg.error(`Not saved: ${(e.details?.errors || [e.message]).join('; ')}`, { duration: 10000 })
-    } else if (e instanceof api.ApiError) {
-      msg.error(`Save failed: ${e.code} — ${e.message}`)
-    } else {
-      msg.error('Save failed: ' + (e.message || String(e)))
-    }
-  } finally {
-    saving.value = false
-  }
 }
 
 async function reloadFromServer() {
@@ -1304,91 +1236,47 @@ function removeConnectionTo(otherId) {
   syncFromStore()
 }
 
-// === Клавиатура ===
-function onKey(e) {
-  if (!map.value) return
-  const tag = e.target?.tagName
-  if (showPreview.value || showHelp.value || showConflict.value || showCopy.value || showReview.value || saving.value) return
-  if (slam.key(e) || slam.preview?.patch) return
-  if (context.value && e.key==='Escape') { context.value = null; return }
-  if (e.key==='Escape' && (zones.dragging() || roadDraft.value || zoneOps.value?.mode)) {
-    e.preventDefault()
-    zoneOps.value?.cancel()
-    zones.cancel()
-    return
-  }
-  if (roadDraft.value && e.key==='Enter' && !['BUTTON','SELECT'].includes(tag)) {
-    e.preventDefault()
-    applyRoadZone()
-    return
-  }
-  if (station.mode) {
-    if (e.key==='Escape') { station.cancel(); return }
-    if (e.key==='Enter' && !['BUTTON','SELECT'].includes(tag)) { e.preventDefault(); station.apply(); return }
-    if (!['INPUT','SELECT'].includes(tag)) return
-  }
-  if (edit.mode && (e.key==='Delete' || e.key==='Backspace') && tag!=='INPUT') { e.preventDefault(); return }
-  if (edit.mode && e.key==='Escape') { edit.cancel(); return }
-  if (edit.mode && e.key==='Enter' && !['BUTTON','SELECT'].includes(tag)) {
-    e.preventDefault()
-    edit.apply()
-    return
-  }
-  if (exact.value && e.key==='Escape') { exact.value = false; return }
-  if (exact.value && e.key==='Enter' && !['BUTTON','SELECT'].includes(tag)) {
-    e.preventDefault()
-    placeExact()
-    return
-  }
-  if (['route','smooth','junction'].includes(tool.value) && e.key === 'Escape') { choose('select'); return }
-  if (['junction','smooth'].includes(tool.value) && e.key === 'Enter' && tag !== 'BUTTON') {
-    e.preventDefault()
-    tryEdit(roads.apply)
-    return
-  }
-  if (e.key === 'Escape' && pickingStation.value) { pickingStation.value = null; return }
-  if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
-    e.preventDefault(); undo(); return
-  }
-  if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') ||
-      ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')) {
-    e.preventDefault(); redo(); return
-  }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-    e.preventDefault(); copySelected(); return
-  }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
-    e.preventDefault(); pasteClipboard(); return
-  }
-  if (zoneDraft.value && e.key === 'Backspace') {
-    e.preventDefault()
-    zoneDraft.value = { ...zoneDraft.value, points: zoneDraft.value.points.slice(0, -1) }
-    if (!zoneDraft.value.points.length) zoneDraft.value = null
-    return
-  }
-  if (zoneDraft.value && e.key === 'Enter') {
-    e.preventDefault(); zones.finish(); return
-  }
-  if (pathDraft.value && (e.key === 'Enter' || e.key === 'Escape')) {
-    e.preventDefault(); pathDraft.value = null; return
-  }
-  if (e.key === 'Delete' || e.key === 'Backspace') {
-    e.preventDefault(); deleteSelected()
-  } else if (e.key === 'Escape') {
-    pendingEdgeStart.value = null
-    pendingCalibrationStart.value = null
+const keyActions = {
+  closeMenu: () => { context.value = null },
+  cancelZone: () => { zoneOps.value?.cancel(); zones.cancel() },
+  cancelStation: () => station.cancel(),
+  cancelEdit: () => edit.cancel(),
+  cancelExact: () => { exact.value = false },
+  cancelApproach: () => { pickingStation.value = null },
+  selectTool: () => choose('select'),
+  applyRoadZone, placeExact, undo, redo,
+  applyStation: () => station.apply(),
+  applyEdit: () => edit.apply(),
+  applyRoad: () => tryEdit(roads.apply),
+  copy: copySelected, paste: pasteClipboard, delete: deleteSelected, box: startBoxSelect,
+  finishZone: () => zones.finish(),
+  finishPath: () => { pathDraft.value = null },
+  help: () => { showHelp.value = true },
+  removeVertex() {
+    const points = zoneDraft.value.points.slice(0, -1)
+    zoneDraft.value = points.length ? { ...zoneDraft.value, points } : null
+  },
+  reset() {
+    pendingEdgeStart.value = pendingCalibrationStart.value = null
     if (zoneDraft.value) { zoneDraft.value = null; return }
     choose('select')
     clearSelection()
-  } else if (e.key === 'm') startBoxSelect()
-  else if (e.key === '?') showHelp.value = true
-  else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
-    const key = { p: 'route', j: 'junction', c: 'smooth', v: 'select', z: 'zone', r: 'zone-rect', n: 'node', b: 'batch-points',
-      l: 'batch-lines', e: 'edge', w: 'road', a: 'arc', s: 'station', o: 'set-origin',
-      k: 'background', i: 'array', d: 'measure' }[e.key]
-    if (key) choose(key)
-  }
+  },
+}
+
+function onKey(e) {
+  if (!map.value || showPreview.value || showHelp.value || showConflict.value ||
+      showCopy.value || showReview.value || saving.value) return
+  if (slam.key(e) || slam.preview?.patch) return
+  const action = editorShortcut(e, {
+    tool: tool.value, context: context.value, station: station.mode, edit: edit.mode, exact: exact.value,
+    zoneOperation: zones.dragging() || roadDraft.value || zoneOps.value?.mode,
+    roadZone: roadDraft.value, zone: zoneDraft.value, path: pathDraft.value, approach: pickingStation.value,
+  })
+  if (!action) return
+  e.preventDefault()
+  if (action.tool) choose(action.tool)
+  else keyActions[action]?.()
 }
 
 onMounted(async () => {
@@ -1957,7 +1845,6 @@ const browserOpen = ref(false)
 const compactRail = ref(false)
 const inspectorHidden = ref(false)
 const checking = ref(false)
-const saving = ref(false)
 const roadSpeed = ref(1)
 const autoRound = ref(true)
 const roadSpacing = computed({
@@ -3072,14 +2959,14 @@ const hint = computed(() => {
         @commit="gridInterval=Math.max(0.01,Math.min(1000,+$event || 1))"/> m</label>
       <button @click="inspect" :class="{ dirty: errorCount }">{{ issueCounts(errorCount, issues.length) }}</button>
     </footer>
-    <SaveReview v-if="showReview" :map="map" :base="store.saved(map.id)" :issues="issues"
+    <SaveReview v-if="showReview" :map="map" :base="reviewedBase" :issues="issues"
       @cancel="showReview=false" @inspect="showReview=false; inspect()" @confirm="saveToBackend" />
     <MapCopyDialog v-if="showCopy" :source="slamCopy || map" title="Save As" @close="showCopy=false" @created="copyCreated" />
     <NModal v-model:show="showConflict" preset="card" title="Map version conflict"
       style="width:min(500px,calc(100vw - 24px))" :closable="!saving" :mask-closable="!saving" :close-on-esc="!saving">
       <div class="grid gap-3 text-sm">
-        <p>Your draft is based on v{{ map.version }}. FMS Server has a different version{{ conflictVersion ? ' · v' + conflictVersion : '' }}.</p>
-        <p v-if="draftStatus?.legacy" class="text-amber-600">This earlier draft uses the current server background. Check its alignment before creating a copy.</p>
+        <p>Cannot match this v{{ map.version }} draft to the published map{{ conflictVersion ? ' · v' + conflictVersion : '' }}.</p>
+        <p v-if="draftStatus?.legacy" class="text-amber-600">This earlier draft has no verified server. It uses the current background. Check alignment and save a separate copy.</p>
         <p>Save a separate copy to keep your changes. Reloading discards this draft.</p>
         <button class="text-left text-(--ui-link)" @click="downloadMap(map)">Export COMPASS JSON</button>
         <div class="flex flex-wrap justify-end gap-2">

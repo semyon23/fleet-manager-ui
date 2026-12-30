@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref, reactive, shallowRef, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, reactive, shallowRef, watch } from 'vue'
 import { NButton, NInput, NSelect, NModal, NPopconfirm, useMessage } from 'naive-ui'
 import { getBaseUrl, getMockMode } from '../../api/client'
 import { getRobot } from '../../api/robots'
@@ -7,6 +7,8 @@ import { getMap } from '../../api/maps'
 import { createMission } from '../../api/missions'
 import { useBackendHealth } from '../../composables/useBackendHealth'
 import { canRequestRobot } from '../../lib/robotMaps'
+import { registrationOf, sameRegistration } from '../../lib/fleet'
+import { destinationsUnchanged, reviewDestinations } from '../../lib/reviewedDestinations'
 import { useMapsStore } from '../../stores/maps'
 import { useRobotsStore } from '../../stores/robots'
 import { PRIORITIES, missionDraft, toCreateRequest, stepErrors } from '../../lib/missions'
@@ -43,20 +45,26 @@ const retry = shallowRef(null)
 const attemptKey = 'fm.mission.pending.' + (getMockMode() ? 'mock' : getBaseUrl())
 const createdAt = new Date()
 const payload = computed(() => toCreateRequest(form, createdAt))
+let approval = null
+let closed = false
+onUnmounted(() => { closed = true })
 
 // Keep the exact accepted-or-unknown request across a lost response and a reload.
 function remember(body) {
   if (!body) retry.value = null
   try {
-    if (body) sessionStorage.setItem(attemptKey, JSON.stringify(body))
+    if (body) sessionStorage.setItem(attemptKey, JSON.stringify({ body, approval }))
     else sessionStorage.removeItem(attemptKey)
   } catch { /* The open dialog can still retry without browser storage. */ }
 }
 try {
   const saved = JSON.parse(sessionStorage.getItem(attemptKey))
-  if (saved?.id && Array.isArray(saved.steps)) {
-    retry.value = saved
-    Object.assign(form, missionDraft(saved))
+  const body = saved?.body || saved
+  if (body?.id && Array.isArray(body.steps)) {
+    retry.value = body
+    approval = saved.approval
+    Object.assign(form, missionDraft(body))
+    if (!approval) error.value = 'This older request has no verification data. Check the queue before discarding it.'
   }
 } catch { /* No pending request. */ }
 
@@ -174,35 +182,47 @@ function review() {
   fields.value = validate()
   if (Object.keys(fields.value).length) return showErrors()
   error.value = ''
+  const robot = robots.byId.get(form.requestedRobotId)
+  approval = {
+    robot: robot && registrationOf(robot),
+    targets: reviewDestinations(published.value, destinations.value.nodes, form.steps.map(s => s.nodeId)),
+    payload: JSON.stringify(payload.value),
+  }
   reviewing.value = true
 }
 
+function robotUnchanged(body, fresh) {
+  if (!body.requestedRobotId) return !approval.robot
+  const current = robots.byId.get(body.requestedRobotId)
+  return [fresh, current].every(robot => sameRegistration(approval.robot, robot) &&
+    canRequestRobot(robot, body.mapId, robotMapAssignment.value))
+}
+
 async function submit() {
-  if (sending.value || (!retry.value && !reviewing.value)) return
+  if (closed || !approval || sending.value || (!retry.value && !reviewing.value)) return
   fields.value = retry.value ? {} : validate()
   if (Object.keys(fields.value).length) return showErrors()
-  const snapshot = JSON.stringify(payload.value)
-  const body = retry.value || JSON.parse(JSON.stringify({ ...payload.value, id: newId() }))
+  const body = retry.value || { ...JSON.parse(approval.payload), id: newId() }
   sending.value = true
   error.value = ''
   let submitted = false
   try {
     const [current, freshRobot] = await Promise.all([
       getMap(body.mapId),
-      body.requestedRobotId && robotMapAssignment.value ? getRobot(body.requestedRobotId) : null,
+      body.requestedRobotId ? getRobot(body.requestedRobotId) : null,
     ])
-    if (form.mapId !== body.mapId) return
-    const previous = published.value?.version
+    if (closed || form.mapId !== body.mapId) return
     readPublished(current)
     const issue = mapError.value || body.steps.map(s => problem(s.nodeId)).find(Boolean)
     if (issue) { error.value = issue; return }
-    if (previous !== current.version || (!retry.value && JSON.stringify(payload.value) !== snapshot)) {
+    const ids = body.steps.map(step => step.nodeId)
+    if (!destinationsUnchanged(approval.targets, current, destinations.value.nodes, ids) ||
+        (!retry.value && JSON.stringify(payload.value) !== approval.payload)) {
       error.value = 'Map or steps changed. Review the destinations before sending.'
       return
     }
-    const changed = freshRobot && (freshRobot.id !== body.requestedRobotId || !canRequestRobot(freshRobot, body.mapId, true))
-    if (changed || (body.requestedRobotId && !robotOptions.value.some(r => r.value === body.requestedRobotId))) {
-      error.value = 'Robot map changed. Check the assignment and current map before sending.'
+    if (!robotUnchanged(body, freshRobot)) {
+      error.value = 'Robot map changed or registration replaced. Review the robot and its assignment before sending.'
       return
     }
     remember(body)
@@ -321,7 +341,7 @@ function showErrors() {
         <NButton size="small" style="margin-left:auto" :disabled="sending" @click="reviewing ? reviewing = false : emit('close')">
           {{ reviewing ? 'Edit mission' : 'Close' }}
         </NButton>
-        <NButton v-if="reviewing || retry" size="small" type="primary" :loading="sending" :disabled="loading" @click="submit">
+        <NButton v-if="reviewing || retry" size="small" type="primary" :loading="sending" :disabled="loading || !approval" @click="submit">
           {{ retry ? 'Retry request' : 'Queue mission' }}
         </NButton>
         <NButton v-else size="small" type="primary" :disabled="!!(loading || mapError || !nodes.length || form.steps.some(s => problem(s.nodeId)))" @click="review">

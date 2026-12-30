@@ -1,15 +1,9 @@
 import { AVAILABILITY } from './availability'
 import { liveMapId, registrationOf, sameRegistration } from './fleet'
-import { differentInstance, sameMapFrame, ZOOM_MIN, ZOOM_MAX } from './liveMap'
+import { differentInstance, mapFrame, sameMapFrame, ZOOM_MIN, ZOOM_MAX } from './liveMap'
 
 const groups = new Set(['ALL', 'MOVING', 'WAITING', 'WITH_ALARMS', 'UNKNOWN', ...Object.keys(AVAILABILITY)])
 const activities = new Set(['all', 'loaded', 'unreported', 'mission', 'idle', 'charging', 'manual'])
-
-// Store only the reference frame. The graph and the floor image belong to the published map.
-function frame({ id, version, mapInstanceId, createdAt, width, height, meta }) {
-  return { id, version, mapInstanceId, createdAt, width, height,
-    meta: { resolution: meta.resolution, origin: [...meta.origin] } }
-}
 
 export function compatibleFrame(saved, map) {
   const origin = saved?.meta?.origin
@@ -19,7 +13,7 @@ export function compatibleFrame(saved, map) {
 }
 
 export function cameraSnapshot(map, zoom, center) {
-  return { map: frame(map), zoom, center: center && { x: center.x, y: center.y } }
+  return { map: mapFrame(map), zoom, center: center && { x: center.x, y: center.y } }
 }
 
 export function restoreCamera(saved, map) {
@@ -41,7 +35,7 @@ export function sameViewRobot(saved, robot) {
 
 export function viewSnapshot(map, view, entry) {
   return {
-    entry, map: frame(map), robot: registration(view.robot), following: view.following,
+    entry, map: mapFrame(map), robot: registration(view.robot), following: view.following,
     listOpen: view.listOpen, detailsOpen: view.detailsOpen,
     group: view.group, activity: view.activity, query: view.query,
   }

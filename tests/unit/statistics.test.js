@@ -94,6 +94,30 @@ describe('journal reports', () => {
     expect(report.missions.map(m => m.duration)).toEqual([null, null, null])
   })
 
+  it('keeps ID totals without a replacement name or battery in the table and CSV', () => {
+    const robot = { id: 'R1', registrationId: 'new', name: 'Replacement', battery: 95,
+      createdAt: iso(period.from + 120000), lastStateAt: iso(period.to) }
+    const old = state(1, 'A', 'COMPLETED')
+    const current = state(3, 'B', 'COMPLETED')
+    for (const events of [[old], [old, current], [current, { ...alarm, at: current.at, registrationId: 'old' }]]) {
+      const report = summarize(events, period)
+      const rows = robotPerformance(report, [robot])
+      expect(rows).toMatchObject([{ id: 'R1', name: '', current: false, battery: null, completed: report.counts.COMPLETED }])
+      const csv = statisticsCsv('Robots', report, rows)
+      expect(csv).not.toContain('Replacement')
+      expect(csv).not.toContain('"95"')
+    }
+    expect(robotPerformance(summarize([current], period), [robot])).toMatchObject([{ current: true, battery: 95 }])
+  })
+
+  it('does not time a run across a change of registration', () => {
+    const report = summarize([
+      { ...state(1, 'A', 'RUNNING'), registrationId: 'old' },
+      { ...state(2, 'A', 'COMPLETED'), registrationId: 'new' },
+    ], period)
+    expect(report.missions[0].duration).toBeNull()
+  })
+
   it('preserves partial hours and empty buckets, switches to days and months', () => {
     const items = [{ at: iso(local(2, 1)) }, { at: iso(local(1, 23, 45)) }]
     const { buckets } = timeSeries(items, { from: local(1, 23, 30), to: local(2, 1, 30) })

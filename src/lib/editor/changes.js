@@ -41,3 +41,34 @@ export function checkReturnedRules(source, result) {
       ' on ' + result.id + ' v' + result.version + '. Export the original JSON and review the server copy.')
   }
 }
+
+// Control may populate optional defaults. Every value sent by the editor must survive.
+function retained(expected, actual) {
+  if (expected === undefined || expected === actual) return true
+  if (!expected || !actual || typeof expected !== 'object' || typeof actual !== 'object') return false
+  if (Array.isArray(expected)) {
+    return Array.isArray(actual) && expected.length === actual.length && expected.every((value, i) => retained(value, actual[i]))
+  }
+  return !Array.isArray(actual) && Object.keys(expected).every(key => retained(expected[key], actual[key]))
+}
+
+const graphFields = ['waypoints', 'edges', 'stations', 'zones']
+const generatedFields = new Set(['dirty', 'full', 'id', 'version', 'mapInstanceId', 'createdAt', 'updatedAt', 'zoneSet'])
+
+export function checkPublishedDocument(source, result) {
+  if (!result?.id || (source.id && result.id !== source.id)) throw new Error('Unexpected published map ID')
+  checkReturnedRules(source, result)
+  for (const key of Object.keys(source)) {
+    if (graphFields.includes(key) || generatedFields.has(key)) continue
+    if (key === 'pgmDataUrl' && source[key] == null && result[key] == null) continue
+    if (!retained(source[key], result[key])) throw new Error('Control returned different map data · ' + key)
+  }
+  for (const key of graphFields) {
+    const expected = source[key] ?? []
+    const received = result[key] ?? []
+    const byId = new Map(received.map(item => [item.id, item]))
+    if (expected.length !== received.length || expected.some(item => !retained(item, byId.get(item.id)))) {
+      throw new Error('Control returned a different graph · ' + key + '. Review the server copy.')
+    }
+  }
+}

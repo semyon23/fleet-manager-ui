@@ -7,7 +7,7 @@ const ago = minutes => new Date(+now - minutes * 60000).toISOString()
 const at = ago(1)
 const robot = {
   id: 'AMR-02', name: 'Lift', manufacturer: 'KTC', serialNumber: '02', labels: {},
-  lifecycle: 'ACTIVE', availability: { state: 'BUSY' }, createdAt: at, updatedAt: at, graphPosition: null, info: null,
+  lifecycle: 'ACTIVE', availability: { state: 'BUSY' }, createdAt: ago(120), updatedAt: at, graphPosition: null, info: null,
   status: {
     connection: 'ONLINE', operatingMode: 'AUTOMATIC', localized: true, pose: { mapId: 'm1', x: 2, y: 1, theta: 0 },
     driving: false, paused: false, missionId: null, lastNodeId: 'p1', lastStateAt: at, factsheetReceivedAt: null,
@@ -35,7 +35,7 @@ const events = [
 async function open(page, data = events) {
   const calls = []
   await page.clock.setFixedTime(now)
-  await page.addInitScript(() => sessionStorage.setItem('fm.demo.signedIn', '1'))
+  await page.addInitScript(() => sessionStorage.setItem('fm.gateway.intro', '1'))
   await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript',
     body: "window.__FLEET_CONFIG__ = { apiBaseUrl: '/api', useMocks: false, mqttUrl: '' }" }))
   await page.route('**/api/**', route => {

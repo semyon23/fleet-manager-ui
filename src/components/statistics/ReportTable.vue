@@ -3,9 +3,10 @@ import { computed, ref, watch } from 'vue'
 import { formatEventTime } from '../../lib/journal'
 import { formatDuration, stateOf } from '../../lib/missions'
 import { severityOf } from '../../lib/alarms'
+import { matchesEventRegistration } from '../../lib/fleet'
 import FleetStatusTag from '../FleetStatusTag.vue'
 
-const props = defineProps({ tab: String, rows: Array, preview: Boolean })
+const props = defineProps({ tab: String, rows: Array, fleet: Map, preview: Boolean })
 defineEmits(['sort'])
 const columns = {
   Robots: { id: 'Robot', name: 'Name', completed: 'Completed', failed: 'Failed', canceled: 'Canceled', average: 'Avg run time', alarms: 'Alarms', battery: 'Last battery' },
@@ -41,14 +42,14 @@ const shown = computed(() => props.rows.slice(0, props.preview ? 5 : limit.value
             <td><time :datetime="r.at">{{ formatEventTime(r.at) }}</time></td>
             <template v-if="tab === 'Missions'">
               <td><RouterLink :to="{ name: 'missions', query: { tab: 'history', missionId: r.missionId } }">{{ r.missionId }}</RouterLink></td>
-              <td><RouterLink v-if="r.robotId" :to="{ name: 'live', query: { robotId: r.robotId } }">{{ r.robotId }}</RouterLink><template v-else>—</template></td>
+              <td><RouterLink v-if="matchesEventRegistration(r, fleet.get(r.robotId))" :to="{ name: 'live', query: { robotId: r.robotId } }">{{ r.robotId }}</RouterLink><template v-else>{{ r.robotId || '—' }}</template></td>
               <td><FleetStatusTag :color="stateOf(r).color" size="small">{{ stateOf(r).label }}</FleetStatusTag></td>
               <td>{{ formatDuration(r.duration) }}</td><td>{{ r.explanation || '—' }}</td>
             </template>
             <template v-else>
               <td><RouterLink :to="{ name: 'events', query: { alarmId: r.alarmId } }">{{ r.title || r.alarmId }}</RouterLink></td>
               <td><FleetStatusTag :color="severityOf(r).color" size="small">{{ severityOf(r).label }}</FleetStatusTag></td>
-              <td><RouterLink v-if="r.robotId" :to="{ name: 'robots', query: { robotId: r.robotId } }">{{ r.robotId }}</RouterLink><template v-else>—</template></td>
+              <td><RouterLink v-if="matchesEventRegistration(r, fleet.get(r.robotId))" :to="{ name: 'robots', query: { robotId: r.robotId } }">{{ r.robotId }}</RouterLink><template v-else>{{ r.robotId || '—' }}</template></td>
               <td><RouterLink v-if="r.missionId" :to="{ name: 'missions', query: { missionId: r.missionId } }">{{ r.missionId }}</RouterLink><template v-else>—</template></td>
               <td>{{ r.code || '—' }}</td>
             </template>

@@ -1,5 +1,5 @@
 import { mergeById, severityOf } from './alarms'
-import { registrationOf, sameRegistration } from './fleet'
+import { matchesEventRegistration, registrationOf, sameRegistration } from './fleet'
 
 // Events prioritises acknowledgement. On the map the most severe active condition wins.
 function priority(a, b) {
@@ -17,11 +17,19 @@ function legacyOwner(alarm, original, current) {
   return original
 }
 
-export function alarmOwners(active, robots, previous, atRequest = robots) {
+export function alarmOwners(open, robots, previous, atRequest = robots) {
   const owners = new Map()
-  for (const alarm of active) {
-    if (!alarm.robotId || alarm.registrationId) continue
+  for (const alarm of open) {
+    if (!alarm.robotId) continue
     const known = previous.get(alarm.id)
+    if (alarm.registrationId) {
+      owners.set(alarm.id, { id: alarm.robotId, explicit: alarm.registrationId })
+      continue
+    }
+    if (known?.explicit) {
+      owners.set(alarm.id, known)
+      continue
+    }
     const owner = legacyOwner(alarm, known ?? atRequest.get(alarm.robotId), robots.get(alarm.robotId))
     if (owner) owners.set(alarm.id, owner === known ? known : registrationOf(owner))
   }
@@ -29,10 +37,11 @@ export function alarmOwners(active, robots, previous, atRequest = robots) {
 }
 
 export function matchesAlarmRegistration(alarm, robot, owner) {
-  if (!robot || robot.id !== alarm.robotId) return false
-  if (alarm.registrationId) return alarm.registrationId === robot.registrationId
-  if (owner && !sameRegistration(owner, robot)) return false
-  return Date.parse(alarm.createdAt) >= Date.parse(robot.createdAt)
+  const { robotId, createdAt: at } = alarm
+  if (owner && owner.id !== robotId) return false
+  const registrationId = alarm.registrationId || owner?.explicit
+  if (!registrationId && owner && !sameRegistration(owner, robot)) return false
+  return matchesEventRegistration({ robotId, registrationId, at }, robot)
 }
 
 export function summarizeActiveAlarms(active, robots, owners = new Map()) {

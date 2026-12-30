@@ -1,5 +1,5 @@
 import { request, getMockMode, withMockDelay } from './client'
-import { MapEntity, MapSummaryList } from './schemas'
+import { MapDocument, MapSummaryList } from '../schemas/maps'
 import * as mocks from './mocks/maps.mock'
 
 /**
@@ -18,8 +18,10 @@ export async function listMaps() {
 }
 
 export async function getMap(id) {
-  if (getMockMode()) return withMockDelay(mocks.getMap(id))
-  return request('GET', `/fms/maps/${encodeURIComponent(id)}`, { schema: MapEntity, cache: 'no-store' })
+  const map = getMockMode() ? await withMockDelay(mocks.getMap(id))
+    : await request('GET', `/fms/maps/${encodeURIComponent(id)}`, { schema: MapDocument, cache: 'no-store' })
+  if (map?.id !== id) throw new Error('Unexpected map ID')
+  return map
 }
 
 // force: сохранить, несмотря на последствия (409 CONFIRMATION_REQUIRED, контракт 6.3)
@@ -27,12 +29,12 @@ const forceQuery = (force) => (force ? { force: 'true' } : undefined)
 
 export async function createMap(payload, { force = false } = {}) {
   if (getMockMode()) return withMockDelay(mocks.createMap(payload))
-  return request('POST', '/fms/maps', { body: payload, query: forceQuery(force), schema: MapEntity })
+  return request('POST', '/fms/maps', { body: payload, query: forceQuery(force), schema: MapDocument })
 }
 
 export async function updateMap(id, patch, { force = false } = {}) {
   if (getMockMode()) return withMockDelay(mocks.updateMap(id, patch))
-  return request('PATCH', `/fms/maps/${encodeURIComponent(id)}`, { body: patch, query: forceQuery(force), schema: MapEntity })
+  return request('PATCH', `/fms/maps/${encodeURIComponent(id)}`, { body: patch, query: forceQuery(force), schema: MapDocument })
 }
 
 export async function deleteMap(id) {

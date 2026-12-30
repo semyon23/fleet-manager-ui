@@ -57,8 +57,8 @@ async function openEvents(page, target = offline, robotAlarm = alarm) {
     '/api/fms/robots': [idle, target],
     ['/api/fms/robots/' + target.id]: target,
     '/api/fms/maps': [assembly, packing],
-    '/api/fms/maps/assembly': assembly,
-    '/api/fms/maps/packing': packing,
+    '/api/fms/maps/assembly': { ...assembly, waypoints: [], edges: [] },
+    '/api/fms/maps/packing': { ...packing, waypoints: [], edges: [] },
     '/api/fms/routes': { items: [] },
     '/api/fms/events': { items: [], nextCursor: null },
     '/api/fms/missions/m-current': currentMission,
@@ -80,7 +80,6 @@ async function openEvents(page, target = offline, robotAlarm = alarm) {
     return Object.hasOwn(responses, pathname) ? route.fulfill({ json: responses[pathname] }) : route.fulfill({ status: 404 })
   })
   await page.goto('events')
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
 }
 
 test('an alarm opens the correct robot map and then its reported mission', async ({ page }) => {

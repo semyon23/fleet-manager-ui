@@ -26,7 +26,7 @@ async function open(page, url = 'events') {
   }))]
   const state = { alarms, events, ack: [], queries: [], fail: false }
   await page.addInitScript(() => {
-    sessionStorage.setItem('fm.demo.signedIn', '1')
+    sessionStorage.setItem('fm.gateway.intro', '1')
     if (!localStorage.getItem('fm.events.pollSeconds')) localStorage.setItem('fm.events.pollSeconds', '1')
   })
   await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript',

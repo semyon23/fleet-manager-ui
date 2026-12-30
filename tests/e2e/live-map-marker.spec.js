@@ -224,6 +224,7 @@ test('Live Map diagnoses the selected robot from its current mission and hides s
   const waiting = robot('AMR-07', 'BUSY', 4, 0)
   waiting.status.missionId = 'M-184'
   const stateAt = waiting.status.lastStateAt
+  await page.clock.setFixedTime(new Date(stateAt))
   const missionAt = new Date(Date.parse(stateAt) + 3000).toISOString()
   const mission = {
     id: 'M-184', name: 'Deliver to dock', mapId: map.id, priority: 'NORMAL', state: 'RUNNING',
@@ -236,6 +237,7 @@ test('Live Map diagnoses the selected robot from its current mission and hides s
     updatedAt: missionAt, finishedAt: null,
   }
   const faulted = robot('AMR-12', 'ERROR', 16, 0)
+  faulted.status.lastStateAt = stateAt
   const error = { errorType: 'LIFT_ENCODER', level: 'CRITICAL', description: 'Lift encoder signal lost',
     hint: 'Inspect the encoder connector.' }
   faulted.status.errors = [error]
@@ -627,7 +629,7 @@ test('Map version check distinguishes an outage, deletion and a new coordinate f
   await expect(markers).toHaveCount(0)
   const replacement = { ...map, width: 420, meta: { resolution: .2, origin: [-1, 0] } }
   await page.route('**/api/fms/maps', route => route.fulfill({ json: [replacement] }))
-  await page.route('**/api/fms/maps/workshop', route => route.fulfill({ json: replacement }))
+  await page.route('**/api/fms/maps/workshop', route => route.fulfill({ json: { ...replacement, waypoints: [], edges: [] } }))
   await notice.getByRole('button', { name: 'Check again' }).click()
   await expect(notice).toContainText('Map replaced')
   await notice.getByRole('button', { name: 'Reload map' }).click()
@@ -1142,7 +1144,7 @@ test('Map version check waits for a new MQTT path after reloading the same map I
   const initial = await path.getAttribute('points')
   const updated = { ...map, version: 2 }
   await page.route('**/api/fms/maps', route => route.fulfill({ json: [updated] }))
-  await page.route('**/api/fms/maps/workshop', route => route.fulfill({ json: updated }))
+  await page.route('**/api/fms/maps/workshop', route => route.fulfill({ json: { ...updated, waypoints: [], edges: [] } }))
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await expect(page.getByRole('button', { name: 'Reload map' })).toBeVisible()
   await expect(path).toHaveCount(0)

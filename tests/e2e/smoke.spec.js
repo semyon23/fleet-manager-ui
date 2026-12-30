@@ -13,6 +13,7 @@ test.describe('Smoke: все роуты рендерятся без ошибок
       page.on('console', (m) => {
         if (m.type() === 'error' && !m.text().includes('404')) errors.push(m.text())
       })
+      await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript', body: 'window.__FLEET_CONFIG__ = { useMocks: true }' }))
       await page.goto(route)
       await page.getByRole('button', { name: 'Sign in', exact: true }).click()
       await expect(page.getByRole('heading', { level: 1, name: title, exact: true })).toBeVisible()

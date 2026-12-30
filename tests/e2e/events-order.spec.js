@@ -58,7 +58,6 @@ test('Events shows the local date and time before each alarm and journal entry',
   })
 
   await page.goto('events')
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   const today = '23/11/2026 00:42:05'
   await expectTimestampFirst(page, alarm.title, alarm.createdAt, today)
   await expect(page.getByText('Critical', { exact: true })).toBeVisible()

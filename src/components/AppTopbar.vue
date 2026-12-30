@@ -3,6 +3,13 @@ import { useRoute } from 'vue-router'
 import { useAlarmsStore } from '../stores/alarms'
 import AppClock from './AppClock.vue'
 import FleetStatusTag from './FleetStatusTag.vue'
+import { requiresLogin } from '../lib/connections'
+import { logout } from '../api/auth'
+
+async function signOut() {
+  try { await logout() }
+  catch { /* The local session has still ended. */ }
+}
 
 const route = useRoute()
 const alarms = useAlarmsStore()
@@ -30,6 +37,7 @@ const sections = [
       </RouterLink>
     </nav>
     <AppClock />
+    <button v-if="requiresLogin()" class="sign-out" @click="signOut">Sign out</button>
     <RouterLink class="settings" to="/settings" title="Settings" aria-label="Settings">
       <img src="../assets/header/settings.svg" width="18" height="18" alt="" />
     </RouterLink>
@@ -69,6 +77,7 @@ a:hover, a:focus-visible, .router-link-active { background: #354253; }
 a:focus-visible { outline: 1px solid #afd1fb; outline-offset: -2px; }
 .router-link-active { box-shadow: inset 0 -2px #f3a043; }
 .settings { width: 44px; padding: 0; }
+.sign-out { padding: 0 8px; cursor: pointer; font-size: 13px; white-space: nowrap; }
 
 @media (max-width: 899px) {
   .topbar { flex-wrap: wrap; }

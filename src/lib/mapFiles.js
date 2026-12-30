@@ -1,5 +1,4 @@
-import { MapEntity } from '../api/schemas'
-import { downloadJson } from './exportGeoJson'
+import { MapDocument } from '../schemas/maps'
 
 const FORMAT = 'compass-fms-map'
 export const MAP_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
@@ -8,10 +7,6 @@ export const MAP_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
 export function backup(map) {
   const { dirty, full, ...document } = map
   return { format: FORMAT, formatVersion: 1, map: document }
-}
-
-export function downloadMap(map) {
-  downloadJson(`${map.id}-v${map.version}${map.dirty ? '-draft' : ''}.compass.json`, backup(map))
 }
 
 export function readMapFile(text) {
@@ -24,7 +19,7 @@ export function readMapFile(text) {
   if (!Array.isArray(source?.waypoints) || !Array.isArray(source?.edges)) {
     throw new Error('Missing points or roads. Select a full COMPASS map.')
   }
-  const parsed = MapEntity.safeParse(source)
+  const parsed = MapDocument.safeParse(source)
   if (!parsed.success) throw new Error('Invalid map field · ' + parsed.error.issues[0].path.join('.'))
   const map = parsed.data
   if (map.pgmDataUrl != null && !/^data:image\/(png|jpeg|webp);base64,[a-z0-9+/]+=*$/i.test(map.pgmDataUrl)) {
@@ -56,7 +51,7 @@ export function copyPayload(map, name, id) {
   id = id.trim()
   if (!name) throw new Error('Enter a map name')
   if (!MAP_ID_RE.test(id)) throw new Error('Map ID must contain 1–64 letters, digits, - or _')
-  const { version, createdAt, updatedAt, zoneSet, ...body } = backup(map).map
+  const { mapInstanceId, version, createdAt, updatedAt, zoneSet, ...body } = backup(map).map
   if (body.pgmDataUrl == null) delete body.pgmDataUrl
   const waypoints = body.waypoints.map(w => w.mapId === map.id ? { ...w, mapId: id } : w)
   return { ...body, id, name, waypoints, assignedRobots: [] }

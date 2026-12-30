@@ -12,9 +12,9 @@ const original = {
   pgmDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
 }
 const button = (page, name) => page.getByRole('button', { name, exact: true })
-async function setup(page, path = 'maps') {
-  const state = { maps: [structuredClone(original)], posts: [], patches: [], offline: false }
-  await page.addInitScript(() => sessionStorage.setItem('fm.demo.signedIn', '1'))
+async function setup(page, path = 'maps', initial = original) {
+  const state = { maps: [structuredClone(initial)], posts: [], patches: [], offline: false }
+  await page.addInitScript(() => sessionStorage.setItem('fm.gateway.intro', '1'))
   await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript',
     body: "window.__FLEET_CONFIG__ = { apiBaseUrl: '/api', useMocks: false, mqttUrl: '' }" }))
   await page.route('**/api/**', r => {
@@ -118,7 +118,7 @@ test('review does not save until confirmed, server conflict survives reload and 
   expect(state.maps[1].waypoints).toHaveLength(3)
   expect(state.maps[1].waypoints[0]).toEqual(original.waypoints[0])
   expect(state.maps[0]).toEqual({ ...original, version: 8 })
-  expect(state.patches).toHaveLength(1)
+  expect(state.patches).toHaveLength(0)
   await page.getByLabel('Map', { exact: true }).selectOption('floor')
   await expect(page.locator('.studio-version')).toHaveText('v8')
   await expect(page.locator('.v-ng-layer-nodes .v-ng-node')).toHaveCount(3)
@@ -161,4 +161,27 @@ test('Save As keeps the source draft on cancellation and retries only with opera
   expect(state.maps[0]).toEqual(original)
   expect(state.maps[1].waypoints).toHaveLength(3)
   expect(state.patches).toHaveLength(0)
+})
+
+test('a replaced map blocks the reviewed save and the old draft stays exportable in another tab', async ({ page }) => {
+  const state = await setup(page, 'maps/floor', { ...original, mapInstanceId: 'original' })
+  await edit(page)
+  await button(page, 'Save').click()
+  state.maps[0].mapInstanceId = 'replacement'
+  await button(page, 'Confirm save').click()
+  await expect(page.getByText('Map version conflict')).toBeVisible()
+  expect(state.patches).toHaveLength(0)
+
+  const second = await page.context().newPage()
+  const other = await setup(second, 'maps/floor', state.maps[0])
+  await expect(second.getByText('Map version conflict')).toBeVisible()
+  await second.reload()
+  await expect(second.getByText('Map version conflict')).toBeVisible()
+  const download = second.waitForEvent('download')
+  await button(second.locator('.n-modal'), 'Export COMPASS JSON').click()
+  const path = await (await download).path()
+  const { map } = JSON.parse(await readFile(path, 'utf8'))
+  expect(map.mapInstanceId).toBe('original')
+  expect(map.waypoints).toHaveLength(3)
+  expect(other.patches).toHaveLength(0)
 })

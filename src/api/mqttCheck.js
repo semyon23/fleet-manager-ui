@@ -1,5 +1,5 @@
 import mqtt from 'mqtt'
-import { brokerOptions } from './connections'
+import { brokerOptions } from '../lib/connections'
 
 // An independent, read-only handshake. Do not disturb live subscriptions.
 export function checkBroker(url, signal) {

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { limits, TRANSPARENT } from '../../lib/slam/image'
-import { downloadMap } from '../../lib/mapFiles'
+import { downloadMap } from '../../storage/mapDownload'
 import SlamFrame from './SlamFrame.vue'
 
 const props=defineProps({ editor:Object,map:Object,tool:String })

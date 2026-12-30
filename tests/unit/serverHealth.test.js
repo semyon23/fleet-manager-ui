@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { checkFailure, serverHealth } from '../../src/lib/serverHealth'
 import { useBackendHealth } from '../../src/composables/useBackendHealth'
 
-vi.mock('../../src/api/client', () => ({ getMockMode: () => false, getBaseUrl: () => '/api' }))
+vi.mock('../../src/api/client', () => ({ getMockMode: () => false, getBaseUrl: () => '/api', getToken: () => null }))
 const ok = { status:'OK', services:{control:'OK',database:'OK',dispatch:'OK'} }
 
 describe('server health', () => {

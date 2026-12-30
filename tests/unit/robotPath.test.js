@@ -48,4 +48,16 @@ describe('robotPath — robot planned path from VDA visualization', () => {
     })
     expect(robotPathOf({ mobileRobotPosition: {} })).toEqual({ planned: [], intermediate: [] })
   })
+
+  it('does not bridge gaps in a malformed path or discard the other valid path', () => {
+    const good = [cp(0, 0), cp(1, 1)]
+    const broken = [good[0], null, good[1]]
+    for (const invalid of [broken, 'not a list', [cp('0', 2)]]) {
+      expect(robotPathOf({ intermediatePath: { polyline: invalid }, plannedPath: { trajectory: { controlPoints: good } } }))
+        .toEqual({ planned: good, intermediate: [] })
+      expect(robotPathOf({ intermediatePath: { polyline: good }, plannedPath: { trajectory: { controlPoints: invalid } } }))
+        .toEqual({ planned: [], intermediate: good })
+    }
+    expect(sampleNurbs({ controlPoints: [...good, cp(2, 1)], degree: 1.5 })).toEqual([])
+  })
 })

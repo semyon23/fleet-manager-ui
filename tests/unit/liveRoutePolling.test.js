@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createLiveRoutePoller } from '../../src/lib/liveRoutePolling'
+import { createLiveRoutePoller, matchesRoute, routesForMap, routesStaleAt, trackSnapshot } from '../../src/lib/liveRoutePolling'
 
 const routesA = [{ robotId: 'robot-a', mapId: 'A' }]
 const routesB = [{ robotId: 'robot-b', mapId: 'B' }]
@@ -22,6 +22,35 @@ function setup() {
 }
 
 describe('Live Map route polling', () => {
+  it('pins the robot track at request time and matches only its original mission and map', () => {
+    const robot = { id: 'R', track: 1, mission: 'M', mapId: 'A' }
+    const snapshot = trackSnapshot([robot])
+    const route = { robotId: 'R', missionId: 'M', mapId: 'A', track: snapshot.get('R') }
+    expect(matchesRoute(route, robot)).toBe(true)
+    expect(matchesRoute(route, { ...robot, mapId: 'B' })).toBe(false)
+    expect(matchesRoute(route, { ...robot, mission: 'N' })).toBe(false)
+    robot.track++
+    expect(snapshot.get('R')).toBe(1)
+    expect(matchesRoute(route, robot)).toBe(false)
+  })
+
+  it('filters incompatible published routes without discarding legacy references', () => {
+    const map = { id: 'A', mapInstanceId: 'current', version: 7 }
+    const legacy = { mapId: 'A' }
+    const current = { ...legacy, mapInstanceId: 'current', mapVersion: 7 }
+    const routes = [legacy, current, { ...current, mapVersion: 6 },
+      { ...current, mapInstanceId: 'prior' }, { ...current, mapId: 'B' }]
+    expect(routesForMap(routes, map)).toEqual([legacy, current])
+    expect(routesForMap(routes, null)).toEqual([])
+  })
+
+  it('expires idle route updates at ten seconds or immediately upon failure', () => {
+    const saved = { status: 'ready', updatedAt: 0 }
+    expect(routesStaleAt(saved, 9999)).toBe(false)
+    expect(routesStaleAt(saved, 10000)).toBe(true)
+    expect(routesStaleAt({ ...saved, status: 'stale' }, 1000)).toBe(true)
+  })
+
   it('reports a failed first request, then accepts a successful empty result', async () => {
     const { poller, listRoutes, onChange } = setup()
     listRoutes.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([])

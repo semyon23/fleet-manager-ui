@@ -2,46 +2,46 @@ name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [feature/compass-ui-redesign]
   pull_request:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
-  unit:
-    name: Unit tests (Vitest)
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'npm'
+          node-version: '24'
+          cache: npm
       - run: npm ci
       - run: npm test
-
-  e2e:
-    name: E2E tests (Playwright)
-    runs-on: ubuntu-latest
-    needs: unit
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-      - run: npm ci
-      - name: Install Playwright browsers
+      - run: npm run build
+      - name: Install Chromium
         run: npx playwright install --with-deps chromium
-      - name: Build
-        run: npm run build
-      - name: Run Playwright
+      - name: Run browser tests against the local build
         run: npm run test:e2e
-      - name: Upload Playwright report
+      - name: Upload the tested build
+        if: success() && inputs.publish
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist
+      - name: Upload test failures
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
-          path: playwright-report/
+          name: playwright-results
+          path: test-results/
+          if-no-files-found: ignore
           retention-days: 7

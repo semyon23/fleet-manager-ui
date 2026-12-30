@@ -28,6 +28,16 @@ describe('alarms — open list, order, badge', () => {
     expect(sortAlarms(list).map((x) => x.id)).toEqual(['critical', 'newer', 'warning', 'acked', 'cleared'])
   })
 
+  it('sorts equal priorities by instant, including offsets and fractions, then by ID', () => {
+    const rows = [
+      alarm('z', { createdAt: '2026-11-15T12:00:00Z' }),
+      alarm('a', { createdAt: '2026-11-15T13:00:00+01:00' }),
+      alarm('fraction', { createdAt: '2026-11-15T12:00:00.500Z' }),
+      alarm('latest', { createdAt: '2026-11-15T11:00:01-01:00' }),
+    ]
+    expect(sortAlarms(rows).map(row => row.id)).toEqual(['latest', 'fraction', 'a', 'z'])
+  })
+
   it('badge — not acknowledged, colour of the worst; none — null', () => {
     expect(badgeOf([alarm('a', { severity: 'WARNING' }), alarm('b', { severity: 'CRITICAL', active: false }),
                     alarm('c', { severity: 'CRITICAL', acknowledgedAt: 'x' })]))

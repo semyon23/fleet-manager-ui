@@ -3,7 +3,7 @@ import mqtt from 'mqtt'
 import { brokerOptions, connections } from '../lib/connections'
 import { getMockMode } from '../api/client'
 import { useRobotsStore } from '../stores/robots'
-import { robotPathOf } from '../lib/robotPath'
+import { readVisualization } from '../lib/robotVisualization'
 import { MQTT_PRIORITY_MS } from '../lib/livePositions'
 
 /**
@@ -49,6 +49,7 @@ const subscriptions = new Map()
 // visualization может идти с высокой частотой — копим последнее значение
 // и применяем к стору раз в кадр.
 const pendingPose = new Map()
+const poseTimes = new Map()
 // Диагностика читает только последний кадр выбранного робота по своему таймеру.
 const samples = new Map()
 export function latestVisualization(id, now = Date.now()) {
@@ -89,33 +90,18 @@ function handleMessage(topic, payload, packet) {
 
   if (parts[4] === 'visualization') {
     if (packet?.retain) return
-    const p = msg?.mobileRobotPosition
-    const v = msg?.velocity
-    if (robot.connection !== 'ONLINE' || (p && p.mapId !== robot.mapId)) return
-    const track = robot.track
-    const previous = samples.get(robotId)
-    const timestamp = Date.parse(msg?.timestamp)
-    const last = previous?.track === track ? previous?.timestamp : undefined
-    if (timestamp < last || timestamp < Date.parse(robot.createdAt)) return
-    const linear = Number.isFinite(v?.vx) || Number.isFinite(v?.vy)
-    const valid = [v?.vx, v?.vy].every(n => n === undefined || Number.isFinite(n))
-    if (p || v) samples.set(robotId, {
-      at: Date.now(), mapId: p?.mapId, track, timestamp: Number.isFinite(timestamp) ? timestamp : last,
-      speed: linear && valid ? Math.hypot(v.vx ?? 0, v.vy ?? 0) : null,
-      omega: Number.isFinite(v?.omega) ? v.omega : null,
-    })
-    if (!p || ![p.x, p.y, p.theta].every(Number.isFinite)) return
-    if (typeof p.mapId !== 'string' || !p.mapId) return
-    schedulePose(robotId, {
-      track,
-      receivedAt: Date.now(),
-      x: p.x,
-      y: p.y,
-      theta: p.theta,
-      mapId: p.mapId,
-      positionInitialized: typeof p.localized === 'boolean' ? p.localized : undefined,
-      path: robotPathOf(msg),   // путь, который робот рассчитал сам (VDA 6.7: plannedPath, intermediatePath)
-    })
+    const pose = poseTimes.get(robotId)
+    const motion = samples.get(robotId)
+    const frame = readVisualization(robot, msg, {
+      poseTime: pose?.frame === robot.poseFrame ? pose?.timestamp : null,
+      motionTime: motion?.track === robot.track ? motion?.timestamp : null,
+    }, Date.now())
+    if (!frame) return
+    if (frame.sample) samples.set(robotId, frame.sample)
+    if (frame.pose) {
+      poseTimes.set(robotId, { frame: robot.poseFrame, timestamp: frame.timestamp })
+      schedulePose(robotId, frame.pose)
+    }
   } else if (parts[4] === 'connection') {
     // Не ONLINE → сразу offline, не дожидаясь опроса. Обратно в online — только по данным fms (опрос).
     const connection = msg?.connectionState
@@ -188,6 +174,8 @@ function clearFrames() {
 export function disconnect() {
   state.value = 'idle'
   clearFrames()
+  poseTimes.clear()
+  subscriptions.clear()
   lastPoseAt.value = null
   if (client) { client.end(true); client = null }
 }
@@ -209,6 +197,7 @@ export function unsubscribeRobot(robotId) {
     subscriptions.delete(key)
   }
   pendingPose.delete(robotId)
+  poseTimes.delete(robotId)
   samples.delete(robotId)
 }
 

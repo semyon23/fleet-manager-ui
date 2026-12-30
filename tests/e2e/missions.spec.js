@@ -44,7 +44,7 @@ async function open(page, { count = 0, loseResponse = false, extraMap = false, c
   const past = { ...mission, id: 'M-9', name: 'Previous', state: 'CANCELED', currentStep: null, finishedAt: at }
   const responses = {
     '/api/health': { status: 'OK' }, '/api/fms/maps': [map], '/api/fms/maps/m1': { ...map,
-      waypoints: [{ id: 'p1', name: 'Pickup', u: 1, v: 2 }],
+      waypoints: [{ id: 'p1', name: 'Pickup', u: 1, v: 2 }], edges: [],
       stations: [{ id: 'p2', name: 'Dock', kind: 'loading', u: 50, v: 60, interactionNodeIds: ['p1'] }] },
     '/api/fms/routes': { items: [] }, '/api/fms/robots': [],
     '/api/fms/alarms': { items: [], nextCursor: null }, '/api/fms/missions/M-2': current, '/api/fms/missions/M-9': past,
@@ -57,13 +57,13 @@ async function open(page, { count = 0, loseResponse = false, extraMap = false, c
     ] },
   }
   if (extraMap) {
-    const other = { ...map, id:'other', name:'Annex', waypoints:[{id:'P3',u:25,v:35}] }
+    const other = { ...map, id:'other', name:'Annex', waypoints:[{id:'P3',u:25,v:35}], edges:[] }
     responses['/api/fms/maps'] = [map,other]
     responses['/api/fms/maps/other'] = other
   }
   configure?.({ queued, current, responses })
   for (const item of queued) responses['/api/fms/missions/' + item.id] = item
-  await page.addInitScript(() => sessionStorage.setItem('fm.demo.signedIn', '1'))
+  await page.addInitScript(() => sessionStorage.setItem('fm.gateway.intro', '1'))
   await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript',
     body: "window.__FLEET_CONFIG__ = { apiBaseUrl: '/api', useMocks: false, mqttUrl: '' }" }))
   await page.route('**/api/**', route => {

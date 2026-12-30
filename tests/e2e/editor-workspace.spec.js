@@ -13,7 +13,7 @@ const original = {
 
 async function editor(page, initial = original) {
   const maps = [structuredClone(initial), { ...original, name: 'Second', id: 'second', waypoints: [], edges: [], stations: [], zones: [] }]
-  await page.addInitScript(() => sessionStorage.setItem('fm.demo.signedIn', '1'))
+  await page.addInitScript(() => sessionStorage.setItem('fm.gateway.intro', '1'))
   await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript',
     body: "window.__FLEET_CONFIG__ = { apiBaseUrl: '/api', useMocks: false, mqttUrl: '' }" }))
   await page.route('**/api/**', route => {
@@ -39,6 +39,16 @@ async function editor(page, initial = original) {
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 const point = (page, x, y) => page.locator('.v-network-graph').click({ position: { x, y } })
+async function interceptPatch(page, id, respond) {
+  const pattern = '**/api/fms/maps/' + id
+  async function handle(route) {
+    if (route.request().method() !== 'PATCH') return route.fallback()
+    await page.unroute(pattern, handle)
+    await respond(route)
+  }
+  await page.route(pattern, handle)
+}
+
 async function save(page) {
   const saved = page.waitForResponse(r => r.request().method() === 'PATCH')
   await page.locator('.studio-save').click()
@@ -814,9 +824,9 @@ test('a rejected SLAM save restores the raster and graph from a draft, then retr
   await dragPixels(page, [170,150],[235,150])
   await expect.poll(()=>pixel(page,200,150)).toBe(0)
   await expect(page.locator('.studio-bottom')).toContainText('Local draft')
-  await page.route('**/api/fms/maps/existing', route => route.fulfill({
+  await interceptPatch(page, 'existing', route => route.fulfill({
     status:413, json:{code:'IMAGE_TOO_LARGE',message:'Image too large'},
-  }), {times:1})
+  }))
   await page.locator('.studio-save').click()
   await button(page, 'Confirm save').click()
   await expect(page.getByText(/Save failed/)).toBeVisible()
@@ -989,7 +999,7 @@ test('Traffic on a narrow panel survives a lost save response and a reload', asy
   await page.setViewportSize({width:1440,height:900})
   await page.getByLabel('Point usage',{exact:true}).selectOption('transit')
   await expect(page.locator('.studio-bottom')).toContainText('Local draft')
-  await page.route('**/api/fms/maps/'+map.id, r=>r.abort('failed'), {times:1})
+  await interceptPatch(page, map.id, r => r.abort('failed'))
   await page.locator('.studio-save').click()
   await button(page,'Confirm save').click()
   await expect(page.getByText(/Save failed/)).toBeVisible()
@@ -1015,7 +1025,7 @@ test('Traffic draft is retained when a successful server response drops the rule
   const [map] = await editor(page,reference('01-legacy'))
   await page.locator('.v-ng-layer-nodes .v-ng-node').nth(1).click()
   await page.getByLabel('Point usage',{exact:true}).selectOption('transit')
-  await page.route('**/api/fms/maps/'+map.id, r=>r.fulfill({json:{...map,version:2}}), {times:1})
+  await interceptPatch(page, map.id, r => r.fulfill({ json: { ...map, version: 2 } }))
   await page.locator('.studio-save').click()
   await button(page,'Confirm save').click()
   await expect(page.getByText(/Control returned different compassNode settings for M/)).toBeVisible()

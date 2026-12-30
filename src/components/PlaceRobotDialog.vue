@@ -10,6 +10,8 @@ import { usePositionStatus } from '../composables/usePositionStatus'
 import { stateIsFresh } from '../lib/livePositions'
 import { useBackendHealth } from '../composables/useBackendHealth'
 import { assignmentLocked, mapChoices } from '../lib/robotMaps'
+import { registrationOf, sameRegistration } from '../lib/fleet'
+import { destinationsUnchanged, reviewDestinations } from '../lib/reviewedDestinations'
 import { atTarget, headingFromPoint, placementTarget } from '../lib/robotPlacement'
 import { selectableNodes } from '../lib/mapInspection'
 import { radToDeg } from '../lib/geometry'
@@ -23,8 +25,7 @@ const robots = useRobotsStore()
 const commands = useRobotCommands()
 const { now } = usePositionStatus()
 const { robotMapAssignment } = useBackendHealth()
-const { id, createdAt, manufacturer, serialNumber, assignedMapId } = props.robot
-const initial = { id, createdAt, manufacturer, serialNumber, assignedMapId }
+const initial = { ...registrationOf(props.robot), assignedMapId: props.robot.assignedMapId }
 const panel = ref(null)
 const mapId = ref(initial.assignedMapId || (maps.saved(props.robot.mapId) ? props.robot.mapId : null))
 const map = shallowRef(null)
@@ -48,7 +49,7 @@ let closed = false
 onUnmounted(() => { closed = true })
 
 function changed(robot) {
-  return Object.keys(initial).some(key => robot[key] !== initial[key])
+  return !sameRegistration(initial, robot) || initial.assignedMapId !== robot.assignedMapId
 }
 
 function blocked(robot, time = Date.now()) {
@@ -104,11 +105,13 @@ async function submit() {
   submitting.value = true
   error.value = ''
   const target = placementTarget(map.value, node.value, heading.value)
+  const ids = [target.command.nodeId]
+  const reviewed = reviewDestinations(map.value, nodes.value.nodes, ids)
   const track = props.robot.track
   try {
     const [current, fresh] = await Promise.all([getMap(mapId.value), getRobot(initial.id)])
     if (closed) return
-    if (current.id !== mapId.value || current.version !== map.value.version) {
+    if (current.id !== mapId.value || !destinationsUnchanged(reviewed, current, selectableNodes(current).nodes, ids)) {
       choose(null)
       map.value = current.id === mapId.value ? current : null
       error.value = 'Map changed. Check the published map and select the node again.'

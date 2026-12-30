@@ -6,12 +6,12 @@ import * as api from '../../src/api/maps'
 import { useMapsStore } from '../../src/stores/maps'
 import { useLiveMapVersion } from '../../src/composables/useLiveMapVersion'
 import { sameMapFrame } from '../../src/lib/liveMap'
-import { draftKey } from '../../src/lib/mapDrafts'
+import { draftKey } from '../../src/storage/mapDrafts'
 
 const a = { id: 'A', name: 'Hall', version: 3, width: 120, height: 80, meta: { resolution: .1, origin: [1, 2] } }
 const b = { ...a, id: 'B' }
 const next = { ...a, version: 4 }
-const full = map => ({ ...map, waypoints: [{ id: 'N1', u: 10, v: 20 }], pgmDataUrl: 'data:image/png;base64,AAAA' })
+const full = map => ({ ...map, waypoints: [{ id: 'N1', u: 10, v: 20 }], edges: [], pgmDataUrl: 'data:image/png;base64,AAAA' })
 
 function deferred() {
   let resolve

@@ -1,6 +1,6 @@
 <script setup>
 import { NConfigProvider, NMessageProvider, NDialogProvider, darkTheme } from 'naive-ui'
-import { onMounted, onBeforeUnmount, computed } from 'vue'
+import { onMounted, onBeforeUnmount, computed, watch } from 'vue'
 import AppStatusbar from './components/AppStatusbar.vue'
 import AppTopbar from './components/AppTopbar.vue'
 import { useRobotsStore } from './stores/robots'
@@ -61,6 +61,9 @@ const naiveTheme = computed(() => {
 })
 const health = useBackendHealth()
 const robotMqtt = useRobotMqtt()
+
+// Track roster changes, never high-frequency pose updates.
+watch(() => robots.byId, roster => robotMqtt.syncRobots([...roster.values()]), { immediate: true })
 
 onMounted(() => {
   // Глобальный опрос GET /fms/robots: всё, что считает fms (статус, готовность, миссия).

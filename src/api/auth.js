@@ -1,37 +1,37 @@
-import { request, getMockMode, withMockDelay, setToken, setRefreshToken, getToken } from './client'
+import { request, getMockMode, withMockDelay, getToken, ApiError } from './client'
+import { clearSession, session } from './session'
 import { LoginResponse } from './schemas'
 import * as mocks from './mocks/auth.mock'
 
-/**
- * Auth API — JWT flow. Пути под префиксом /fms/ (Семён, 2026-08-29). Уточнить —
- * может auth стоит держать отдельно от /fms/, но пока для консистентности здесь.
- * - POST /fms/auth/login    { email, password } → { token, refreshToken, expiresAt, user }
- * - POST /fms/auth/refresh  { refreshToken }     → тот же shape
- * - POST /fms/auth/logout                        → 204
- * - GET  /fms/auth/me                            → user
- */
-
 export async function login(email, password) {
-  const res = getMockMode()
+  const current = session()
+  if (!current.demo && window.location) {
+    const url = new URL(current.base, window.location.href)
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+    if (!window.isSecureContext || (url.protocol !== 'https:' && !loopback)) {
+      throw new ApiError(0, 'SECURE_LOGIN_REQUIRED', 'Use HTTPS for the UI and FMS Server.')
+    }
+  }
+  const result = getMockMode()
     ? await withMockDelay(mocks.login(email, password))
-    : await request('POST', '/fms/auth/login', { body: { email, password }, schema: LoginResponse })
-  setToken(res.token)
-  setRefreshToken(res.refreshToken)
-  return res
+    : await request('POST', '/auth/login', { body: { email, password }, schema: LoginResponse, cache: 'no-store' })
+  if (current !== session()) throw new ApiError(401, 'SESSION_CHANGED', 'Sign in again.')
+  current.token = result.token
+  current.refreshToken = result.refreshToken
+  return result
 }
 
 export async function logout() {
+  const current = session()
   try {
-    if (!getMockMode()) await request('POST', '/fms/auth/logout')
+    if (!getMockMode()) await request('POST', '/auth/logout')
   } finally {
-    setToken(null)
-    setRefreshToken(null)
+    if (current === session()) clearSession()
   }
 }
 
-export async function me() {
-  if (getMockMode()) return withMockDelay(mocks.me())
-  return request('GET', '/fms/auth/me')
+export function me() {
+  return getMockMode() ? withMockDelay(mocks.me()) : request('GET', '/auth/me')
 }
 
 export function isLoggedIn() { return !!getToken() }

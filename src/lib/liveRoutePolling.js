@@ -1,3 +1,27 @@
+import { NO_DATA_MS } from './livePositions'
+
+// Capture scalar IDs. A disconnect can change the live robot while a GET is pending.
+export function trackSnapshot(robots) {
+  return new Map(robots.map(robot => [robot.id, robot.track]))
+}
+
+export function matchesRoute(route, robot) {
+  return !!route && !!robot && route.robotId === robot.id && route.track === robot.track &&
+    route.mapId === robot.mapId && route.missionId === robot.mission
+}
+
+export function routesForMap(routes, map) {
+  if (!map) return []
+  return routes.filter(r => r.mapId === map.id &&
+    (r.mapVersion == null || r.mapVersion === map.version) &&
+    (!r.mapInstanceId || !map.mapInstanceId || r.mapInstanceId === map.mapInstanceId))
+}
+
+export function routesStaleAt(snapshot, now) {
+  return snapshot.status === 'stale' ||
+    (snapshot.updatedAt != null && now - snapshot.updatedAt >= NO_DATA_MS)
+}
+
 // Каждый выбор карты получает свой объект, в том числе при возврате A → B → A.
 export function createLiveRoutePoller({ listRoutes, onChange, isVisible = () => true, now = Date.now }) {
   let selected = null

@@ -6,7 +6,7 @@
  * - включена (по умолчанию) — показать последствия и спросить;
  * - выключена — сразу повторить с force и показать последствия уведомлением.
  */
-import { h } from 'vue'
+import { h, onScopeDispose } from 'vue'
 import { useDialog, useMessage } from 'naive-ui'
 
 const LS_KEY = 'fm.askBeforeRisky'
@@ -48,10 +48,20 @@ export async function runRisky(run, { ask, confirm, notify }) {
 export function useRiskyAction() {
   const dialog = useDialog()
   const msg = useMessage()
-  return (run, { title, positiveText, note }) => runRisky(run, {
+  // The dialog provider outlives the form that initiated the operation.
+  const prompts = new Set()
+  let disposed = false
+  onScopeDispose(() => {
+    disposed = true
+    for (const dismiss of prompts) dismiss()
+    prompts.clear()
+  })
+
+  return (run, { title, positiveText, note }) => runRisky(force => disposed ? null : run(force), {
     ask: askBeforeRisky(),
     confirm: (consequences) => new Promise((resolve) => {
-      dialog.warning({
+      if (disposed) return resolve(false)
+      const prompt = dialog.warning({
         title,
         content: () => h('div', { class: 'flex flex-col gap-2 text-sm' }, [
           h('ul', { class: 'list-disc pl-5' }, consequences.map((text) => h('li', text))),
@@ -63,8 +73,17 @@ export function useRiskyAction() {
         onNegativeClick: () => resolve(false),
         onClose: () => resolve(false),
         onMaskClick: () => resolve(false),
+        onAfterLeave: () => {
+          prompts.delete(dismiss)
+          resolve(false)
+        },
       })
+      function dismiss() {
+        resolve(false)
+        prompt.destroy()
+      }
+      prompts.add(dismiss)
     }),
-    notify: (consequences) => msg.warning(`${title}: ${consequences.join('; ')}`, { duration: 10000 }),
+    notify: (consequences) => !disposed && msg.warning(`${title}: ${consequences.join('; ')}`, { duration: 10000 }),
   })
 }

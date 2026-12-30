@@ -1,9 +1,19 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { setActivePinia, createPinia } from 'pinia'
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest'
+import { setActivePinia, createPinia, disposePinia } from 'pinia'
 import { useMapsStore } from '../../src/stores/maps'
-import { draftKey } from '../../src/lib/mapDrafts'
+import { draftKey } from '../../src/storage/mapDrafts'
 import * as api from '../../src/api'
+
+const sessions = []
+function session() {
+  const pinia = createPinia()
+  sessions.push(pinia)
+  return pinia
+}
+afterEach(() => {
+  sessions.splice(0).forEach(disposePinia)
+})
 
 // Store карт в mock-режиме: «сервер» — api/mocks/maps.mock.js в localStorage, правила как у fms
 const MAP = {
@@ -17,7 +27,7 @@ describe('maps store — карты в fms, версия, черновики', (
   beforeEach(() => {
     localStorage.clear()
     localStorage.setItem('fm.api.useMocks', '1')
-    setActivePinia(createPinia())
+    setActivePinia(session())
   })
 
   it('create с id робота и без него', async () => {
@@ -32,7 +42,7 @@ describe('maps store — карты в fms, версия, черновики', (
 
   it('список — без графа и картинки; open грузит карту целиком', async () => {
     await useMapsStore().create({ ...MAP, id: 'm', waypoints: [waypoint('n1')] })
-    setActivePinia(createPinia())   // как после перезагрузки страницы
+    setActivePinia(session())   // как после перезагрузки страницы
     const store = useMapsStore()
 
     await store.load()
@@ -88,7 +98,7 @@ describe('maps store — карты в fms, версия, черновики', (
     store.update('m', { waypoints: [waypoint('draft')] })
     window.dispatchEvent(new Event('beforeunload'))            // черновик записан
 
-    setActivePinia(createPinia())
+    setActivePinia(session())
     store = useMapsStore()
     expect(await store.open('m')).toBe('restored')
     expect(store.get('m').waypoints).toEqual([waypoint('draft')])
@@ -103,7 +113,7 @@ describe('maps store — карты в fms, версия, черновики', (
     window.dispatchEvent(new Event('beforeunload'))
     await api.maps.updateMap('m', { version: 1, name: 'saved elsewhere' })
 
-    setActivePinia(createPinia())
+    setActivePinia(session())
     store = useMapsStore()
     expect(await store.open('m')).toBe('conflict')
     expect(store.get('m')).toMatchObject({ version: 1, dirty: true, waypoints: [waypoint('draft')] })
@@ -150,18 +160,27 @@ describe('maps store — карты в fms, версия, черновики', (
     expect(store.get('m').name).toBe('mine')
   })
 
-  it('recovers earlier drafts, retaining the background and other maps', async () => {
+  it('recovers unscoped drafts for export only, retaining the background and other maps', async () => {
     const store = useMapsStore()
     await store.create({ ...MAP, id: 'm' })
     localStorage.setItem('fm.maps.drafts.v1', JSON.stringify({
       m: { baseVersion: 1, waypoints: [waypoint('draft')] }, other: { baseVersion: 3 },
     }))
-    expect(await store.open('m')).toBe('restored')
+    expect(await store.open('m')).toBe('conflict')
+    expect(store.get('m').waypoints).toEqual([waypoint('draft')])
+    expect(store.get('m')).not.toHaveProperty('createdAt')
+    await expect(store.save('m')).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
     expect(store.get('m').pgmDataUrl).toBe(MAP.pgmDataUrl)
     store.update('m', { name: 'recovered' })
     store.flushDrafts()
     expect(JSON.parse(localStorage.getItem('fm.maps.drafts.v1'))).toEqual({ other: { baseVersion: 3 } })
-    expect(JSON.parse(localStorage.getItem(draftKey('m'))).map.name).toBe('recovered')
+    const record = JSON.parse(localStorage.getItem(draftKey('m')))
+    expect(record.map.name).toBe('recovered')
+    expect(record.legacy).toBe(true)
+    const another = useMapsStore(session())
+    expect(await another.open('m')).toBe('conflict')
+    await expect(another.save('m', { force: true })).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
+    expect(another.get('m').name).toBe('recovered')
   })
 
   it('keeps new edits made while a save is in flight on top of the new version', async () => {
@@ -192,8 +211,8 @@ describe('maps store — карты в fms, версия, черновики', (
 it('protects another tab’s draft when the first tab saves to the server', async () => {
   localStorage.clear()
   localStorage.setItem('fm.api.useMocks', '1')
-  const first = useMapsStore(createPinia())
-  const second = useMapsStore(createPinia())
+  const first = useMapsStore(session())
+  const second = useMapsStore(session())
   await first.create({ ...MAP, id: 'm' })
   await second.open('m')
   first.update('m', { name: 'first' })
@@ -203,5 +222,5 @@ it('protects another tab’s draft when the first tab saves to the server', asyn
   expect(second.drafts.get('m').error).toContain('Another tab')
   await second.save('m')
   expect(JSON.parse(localStorage.getItem(draftKey('m'))).map.name).toBe('first')
-  expect(await useMapsStore(createPinia()).open('m')).toBe('conflict')
+  expect(await useMapsStore(session()).open('m')).toBe('conflict')
 })

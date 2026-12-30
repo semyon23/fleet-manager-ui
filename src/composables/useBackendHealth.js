@@ -1,7 +1,7 @@
 import { ref, computed, readonly, shallowRef } from 'vue'
 import { readHealth } from '../lib/connections'
 import { checkFailure, serverHealth } from '../lib/serverHealth'
-import { getMockMode, getBaseUrl } from '../api/client'
+import { getMockMode, getBaseUrl, getToken } from '../api/client'
 
 const PING_MS = 3000
 const TIMEOUT_MS = 2800
@@ -32,7 +32,7 @@ async function pingOnce() {
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS)
   const start = performance.now()
   try {
-    const data = await readHealth(getBaseUrl(), controller.signal)
+    const data = await readHealth(getBaseUrl(), controller.signal, getToken())
     if (pending !== controller) return
     robotMapAssignment.value = data.capabilities?.robotMapAssignment === true
     const elapsed = performance.now() - start

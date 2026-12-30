@@ -79,3 +79,20 @@ describe('Alarm notifications', () => {
     expect(newAlarms([warning, error], [critical], 'CRITICAL')).toEqual([])
   })
 })
+
+it('keeps authenticated deployments on their configured API and broker despite browser overrides', async () => {
+  localStorage.setItem('fm.connection', JSON.stringify({ apiBaseUrl:'/other', useMocks:true, mqttUrl:'ws://other:9001' }))
+  localStorage.setItem('fm.api.useMocks', '1')
+  window.__FLEET_CONFIG__.authMode = 'server'
+  vi.resetModules()
+  const { connections, requiresLogin, readHealth } = await import('../../src/lib/connections')
+  expect(connections()).toEqual({ apiBaseUrl:'/api', useMocks:false, mqttUrl:'ws://broker:9001/mqtt' })
+  expect(requiresLogin()).toBe(true)
+  const fetch = vi.spyOn(window, 'fetch').mockImplementation(async () => Response.json({status:'OK'}))
+  try {
+    await readHealth('/api', undefined, 'mock')
+    await readHealth('/other', undefined, 'mock')
+    expect(fetch.mock.calls[0][1].headers.Authorization).toBe('Bearer mock')
+    expect(fetch.mock.calls[1][1].headers.Authorization).toBeUndefined()
+  } finally { fetch.mockRestore() }
+})

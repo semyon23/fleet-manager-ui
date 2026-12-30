@@ -1,60 +1,30 @@
-import { getMockMode, getBaseUrl } from '../api/client'
-import { MapEntity } from '../api/schemas'
-import { backup } from './mapFiles'
+import { MapDocument, MapEntity } from '../schemas/maps'
+import { compareMapInstance } from './liveMap'
 
-const legacyKey = 'fm.maps.drafts.v1'
-
-// One record per server and map. Never rewrite another map while saving a draft.
-export function draftKey(id) {
-  return 'fm.maps.drafts.v2.' + JSON.stringify([getMockMode() ? 'mock' : getBaseUrl(), id])
+// v1 had no server scope. Borrow only a display frame, never the current map's identity or graph.
+export function parseLegacyDraft(server, record) {
+  const { baseVersion, ...fields } = record
+  const { id, name, width, height, meta, pgmDataUrl } = server
+  const map = MapEntity.parse({ name, width, height, meta, pgmDataUrl, ...fields, id, version: baseVersion })
+  return { map, legacy: true, legacySource: JSON.stringify(record) }
 }
 
-function legacyDrafts() {
-  return JSON.parse(localStorage.getItem(legacyKey) || '{}')
+export function parseDraft(server, record) {
+  if (record.map?.id !== server.id) throw new Error('Wrong draft ID')
+  return { map: MapDocument.parse(record.map), savedAt: record.savedAt, legacy: record.legacy === true }
 }
 
-export function hasLocalDraft(id) {
-  try { return localStorage.getItem(draftKey(id)) !== null || Object.hasOwn(legacyDrafts(), id) }
-  catch { return false }
-}
-
-function removeLegacy(id) {
-  const all = legacyDrafts()
-  if (!Object.hasOwn(all, id)) return
-  delete all[id]
-  localStorage.setItem(legacyKey, JSON.stringify(all))
-}
-
-export function readDraft(server) {
-  const raw = localStorage.getItem(draftKey(server.id))
-  if (raw) {
-    const { map, savedAt } = JSON.parse(raw)
-    if (map.id !== server.id) throw new Error('Wrong draft ID')
-    return { map: MapEntity.parse(map), savedAt }
+// A weaker identifier cannot replace a known instance ID during a write or an explicit discard.
+export function matchesInstance(expected, published) {
+  if (!expected || !published) return false
+  if (expected.mapInstanceId || published.mapInstanceId) {
+    return expected.id === published.id && expected.mapInstanceId === published.mapInstanceId
   }
-  // Old drafts contain only editable fields. Keep the original until a successful write.
-  const legacy = legacyDrafts()
-  if (!Object.hasOwn(legacy, server.id)) return null
-  const { baseVersion, ...fields } = legacy[server.id]
-  return { map: MapEntity.parse({ ...server, ...fields, id: server.id, version: baseVersion }), legacy: true }
+  const identity = compareMapInstance(expected, published)
+  if (identity === 'unknown') return !expected.createdAt && !published.createdAt
+  return identity === 'same'
 }
 
-// Do not overwrite or delete a newer draft saved by another tab.
-function unchanged(id, lastWrite) {
-  const raw = localStorage.getItem(draftKey(id))
-  return !raw || JSON.parse(raw).savedAt === lastWrite
-}
-
-export function writeDraft(map, lastWrite) {
-  if (!unchanged(map.id, lastWrite)) return null
-  const savedAt = Math.max(Date.now(), (lastWrite || 0) + 1)
-  localStorage.setItem(draftKey(map.id), JSON.stringify({ savedAt, ...backup(map) }))
-  removeLegacy(map.id)
-  return savedAt
-}
-
-export function removeDraft(id, lastWrite, deleted) {
-  if (!deleted && !unchanged(id, lastWrite)) return
-  localStorage.removeItem(draftKey(id))
-  removeLegacy(id)
+export function matchesPublication(draft, published, status) {
+  return !status?.legacy && matchesInstance(draft, published) && draft.version === published.version
 }

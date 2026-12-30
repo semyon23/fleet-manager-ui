@@ -28,14 +28,14 @@ async function open(page, configure) {
   fleet[0].status.lastStateAt = new Date().toISOString()
   const commands = []
   const responses = {
-    '/api/health': { status: 'OK' }, '/api/fms/maps': [map], '/api/fms/maps/m1': map,
+    '/api/health': { status: 'OK' }, '/api/fms/maps': [map], '/api/fms/maps/m1': { ...map, waypoints: [], edges: [] },
     '/api/fms/routes': { items: [] }, '/api/fms/robots': fleet, '/api/fms/robots/AMR-02': fleet[0],
     '/api/fms/alarms': { items: [alarm, { ...alarm, id: 'a2' }, { ...alarm, id: 'a3', robotId: null, title: 'System alarm' }], nextCursor: null },
     '/api/fms/events': { items: [], nextCursor: null }, '/api/fms/missions': { items: [mission], nextCursor: null },
     '/api/fms/missions/M-2': mission, '/api/fms/missions/M-2/events': { items: [] },
   }
   configure?.(responses, fleet)
-  await page.addInitScript(() => sessionStorage.setItem('fm.demo.signedIn', '1'))
+  await page.addInitScript(() => sessionStorage.setItem('fm.gateway.intro', '1'))
   await page.route('**/config.js', r => r.fulfill({ contentType: 'application/javascript',
     body: "window.__FLEET_CONFIG__ = { apiBaseUrl: '/api', useMocks: false, mqttUrl: '' }" }))
   await page.route('**/api/**', route => {
@@ -158,16 +158,27 @@ test('Registration validates MQTT identity and duplicate label keys before posti
 })
 
 test('Fleet combines selectors and follows changes in confirmed robot status', async ({ page }) => {
-  const { fleet, commands } = await open(page)
+  const now = new Date()
+  await page.clock.setFixedTime(now)
+  const { fleet, commands } = await open(page, (_, robots) => {
+    robots[0].status.lastStateAt = now.toISOString()
+  })
   for (const [field, option] of [['All maps', 'Workshop'], ['All modes', 'AUTOMATIC'], ['All states', 'Busy']]) {
-    await page.locator('.filters .n-select').filter({ hasText: field }).click()
-    await page.locator('.n-base-select-option').filter({ hasText: option }).click()
-    await page.keyboard.press('Escape')
+    const filter = page.locator('.filters .n-select').filter({ hasText: field })
+    await filter.locator('[tabindex="0"]').press('ArrowDown')
+    const choice = page.locator('.n-base-select-option:visible').getByText(option, { exact: true })
+    await expect(choice).toBeVisible()
+    await choice.click()
+    if (field === 'All states') await page.keyboard.press('Escape')
+    await expect(choice).toBeHidden()
   }
   await expect(page.locator('tbody tr')).toHaveCount(1)
   await page.locator('tbody tr').click()
   fleet[0].status.paused = true
   fleet[0].availability.state = 'PAUSED'
+  now.setSeconds(now.getSeconds() + 1)
+  fleet[0].status.lastStateAt = now.toISOString()
+  await page.clock.setFixedTime(now)
   await expect(page.locator('tbody tr')).toHaveCount(0)
   await expect(page.locator('aside')).toContainText('Outside current filters')
   await page.getByRole('button', { name: 'Resume', exact: true }).click()
@@ -365,7 +376,7 @@ function enableMaps(data, fleet) {
   }
   const other = { ...map, id: 'm2', name: 'Annex' }
   data['/api/fms/maps'] = [map, other]
-  data['/api/fms/maps/m2'] = other
+  data['/api/fms/maps/m2'] = { ...other, waypoints: [], edges: [] }
   Object.assign(fleet[0], { assignedMapId: 'm1', availability: { state: 'IDLE' } })
   fleet[0].status.missionId = null
 }
@@ -666,4 +677,48 @@ test('Work map is checked again after reviewing a mission', async ({ page }) => 
   await page.getByRole('button', { name: 'Queue mission' }).click()
   await expect(page.getByText(/Robot map changed/)).toBeVisible()
   expect(commands).toHaveLength(0)
+})
+
+for (const action of ['Configuration', 'Place on node']) {
+  test(action + ' closes on a new registration with the same robot ID', async ({ page }) => {
+    const now = new Date()
+    await page.clock.setFixedTime(now)
+    await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))
+    const { fleet, commands } = await open(page, (data, robots) => {
+      enableMaps(data, robots)
+      robots[0].registrationId = 'original'
+      robots[0].status.lastStateAt = now.toISOString()
+    })
+    await page.locator('tbody').getByText('AMR-02').click()
+    await page.getByRole('button', { name: action, exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    if (action === 'Configuration') {
+      const field = dialog.locator('.fields input').nth(1)
+      await field.fill('Unsaved edit')
+      await page.waitForResponse('**/api/fms/robots')
+      await expect(field).toHaveValue('Unsaved edit')
+    } else await dialog.locator('[data-node="p1"]').click()
+
+    fleet[0].registrationId = 'replacement'
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByRole('complementary', { name: 'Robot details' })).toHaveCount(0)
+    await expect(page).not.toHaveURL(/robotId=/)
+    expect(commands).toHaveLength(0)
+  })
+}
+
+test('Replacement closes the outstanding forced delete confirmation', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))
+  const { fleet, commands } = await open(page, (_data, robots) => { robots[0].registrationId = 'initial' })
+  const button = name => page.getByRole('button', { name, exact: true })
+  await page.locator('tbody').getByText('AMR-02').click()
+  await button('Configuration').click()
+  await button('Delete robot').click()
+  await button('Delete').click()
+  const confirm = button('Delete and cancel mission')
+  await expect(confirm).toBeVisible()
+  fleet[0].registrationId = 'replacement'
+  await expect(page.locator('aside')).toHaveCount(0)
+  await expect(confirm).toHaveCount(0)
+  expect(commands.map(c => c[0])).toEqual(['DELETE'])
 })

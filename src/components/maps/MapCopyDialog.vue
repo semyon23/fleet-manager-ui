@@ -4,7 +4,8 @@ import { NButton, NInput, NModal, useMessage } from 'naive-ui'
 import { useMapsStore } from '../../stores/maps'
 import { useRiskyAction } from '../../composables/useRiskyAction'
 import { trafficIssues } from '../../lib/nodeTraffic'
-import { downloadMap, copyPayload, suggestId } from '../../lib/mapFiles'
+import { downloadMap } from '../../storage/mapDownload'
+import { copyPayload, suggestId } from '../../lib/mapFiles'
 
 const props = defineProps({ source: { type: Object, required: true }, title: String, importing: Boolean })
 const emit = defineEmits(['close', 'created'])

@@ -12,9 +12,12 @@ export function exportNav2GeoJson(map) {
   const h = map.height
   const meta = map.meta
 
-  const nodeIdToIndex = {}
-  const nodeFeatures = map.waypoints.map((wp, i) => {
-    nodeIdToIndex[wp.id] = i
+  // Keep the original waypoint indices. Only connected stations are route nodes.
+  const ends = new Set(map.edges.flatMap(edge => [edge.from, edge.to]))
+  const stations = (map.stations || []).filter(station => ends.has(station.id))
+  const nodeIdToIndex = new Map()
+  const nodeFeatures = [...map.waypoints, ...stations].map((wp, i) => {
+    nodeIdToIndex.set(wp.id, i)
     const { x, y } = pixelToWorld(meta, wp.u, wp.v, h)
     return {
       type: 'Feature',
@@ -32,14 +35,14 @@ export function exportNav2GeoJson(map) {
 
   let edgeIdCounter = nodeFeatures.length
   const edgeFeatures = map.edges
-    .filter((e) => nodeIdToIndex[e.from] !== undefined && nodeIdToIndex[e.to] !== undefined)
+    .filter((e) => nodeIdToIndex.has(e.from) && nodeIdToIndex.has(e.to))
     .map((e) => ({
       type: 'Feature',
       geometry: { type: 'MultiLineString' },
       properties: {
         id: edgeIdCounter++,
-        startid: nodeIdToIndex[e.from],
-        endid: nodeIdToIndex[e.to],
+        startid: nodeIdToIndex.get(e.from),
+        endid: nodeIdToIndex.get(e.to),
         cost: typeof e.cost === 'number' ? e.cost : 0.0,
         overridable: e.overridable !== false,
       },
@@ -54,16 +57,4 @@ export function exportNav2GeoJson(map) {
     name: map.name,
     features: [...nodeFeatures, ...edgeFeatures],
   }
-}
-
-export function downloadJson(filename, obj) {
-  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
 }

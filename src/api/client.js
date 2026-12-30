@@ -1,38 +1,10 @@
-/**
- * HTTP-клиент Fleet Manager.
- *
- * Единая точка входа для всех запросов к бэку. Управляет:
- * - Base URL из Settings, config.js или env
- * - JWT-заголовком (auth interceptor)
- * - Автоматическим refresh токена при 401
- * - Единой обработкой ошибок
- * - Runtime-валидацией через Zod-схемы (опционально)
- *
- * Мок-режим включается через `getMockMode()` — если true, каждый вызов
- * функций из api/* проверяет флаг и вместо `client(...)` возвращает мок.
- */
+import { connections, requiresLogin } from '../lib/connections'
+import { clearSession, session } from './session'
 
-import { connections } from '../lib/connections'
-
+export { getToken, setToken, getRefreshToken, setRefreshToken } from './session'
 export const getBaseUrl = () => connections().apiBaseUrl
 export const getMockMode = () => connections().useMocks
 
-// Never forward the current session to a different FMS server.
-const tokenKey = kind => 'fm.auth.' + kind + '.' + (getMockMode() ? 'mock' : getBaseUrl())
-
-// === Token storage ===
-export function getToken() { return localStorage.getItem(tokenKey('token')) }
-export function setToken(t) {
-  if (t) localStorage.setItem(tokenKey('token'), t)
-  else localStorage.removeItem(tokenKey('token'))
-}
-export function getRefreshToken() { return localStorage.getItem(tokenKey('refreshToken')) }
-export function setRefreshToken(t) {
-  if (t) localStorage.setItem(tokenKey('refreshToken'), t)
-  else localStorage.removeItem(tokenKey('refreshToken'))
-}
-
-// === API error ===
 export class ApiError extends Error {
   constructor(status, code, message, details) {
     super(message)
@@ -43,120 +15,106 @@ export class ApiError extends Error {
   }
 }
 
-/**
- * Основная функция запроса. Все api/*.js должны идти через неё.
- *
- * @param {string} method — GET, POST, PATCH, DELETE
- * @param {string} path — /maps, /maps/:id и т.п.
- * @param {object} [options]
- * @param {any} [options.body] — сериализуется в JSON
- * @param {object} [options.query] — { key: value } → ?key=value
- * @param {object} [options.headers] — доп. заголовки
- * @param {import('zod').ZodSchema} [options.schema] — Zod-схема для парсинга ответа
- * @param {number} [options.timeoutMs=15000]
- * @param {RequestCache} [options.cache]
- * @param {boolean} [options.singleAttempt] Do not replay a robot command on redirect or token refresh.
- * @returns {Promise<any>}
- */
-export async function request(method, path, options = {}) {
-  const url = buildUrl(path, options.query)
-  const headers = {
-    'Accept': 'application/json',
-    ...(options.body != null ? { 'Content-Type': 'application/json' } : {}),
-    ...options.headers,
+function buildUrl(base, path, query) {
+  const params = new URLSearchParams()
+  for (const [key, value] of Object.entries(query || {})) {
+    if (value != null) params.set(key, value)
   }
-  const token = getToken()
-  if (token) headers.Authorization = `Bearer ${token}`
+  return base.replace(/\/$/, '') + '/' + path.replace(/^\//, '') + (params.size ? '?' + params : '')
+}
 
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs || 15000)
+async function send(url, method, options, token, signal) {
+  const headers = { Accept: 'application/json', ...options.headers }
+  if (token) headers.Authorization = 'Bearer ' + token
+  if (options.body != null) headers['Content-Type'] = 'application/json'
+  const response = await fetch(url, {
+    method, headers, signal, cache: options.cache ?? 'no-store',
+    redirect: method === 'GET' && !token && !options.singleAttempt ? 'follow' : 'error',
+    body: options.body != null ? JSON.stringify(options.body) : undefined,
+  })
+  if (!response.ok) {
+    let error
+    try { error = await response.json() }
+    catch (cause) { if (signal.aborted || cause.name === 'AbortError') throw cause }
+    throw new ApiError(response.status, error?.code || 'HTTP_' + response.status,
+      error?.message || response.statusText, error?.details)
+  }
+  // An accepted robot command is confirmed by a later State, not the response body.
+  if (response.status === 204 || (options.singleAttempt && response.status === 202)) return null
+  const data = await response.json()
+  if (!options.schema) return data
+  const result = options.schema.safeParse(data)
+  if (result.success) return result.data
+  throw new ApiError(500, 'SCHEMA_MISMATCH', 'Backend response does not match schema', result.error.issues)
+}
 
-  let res
+async function refresh(current, signal) {
+  const { refreshToken } = current
+  const data = await send(buildUrl(current.base, '/auth/refresh'), 'POST', {
+    body: { refreshToken }, cache: 'no-store',
+  }, null, signal)
+  if (current !== session() || refreshToken !== current.refreshToken || signal.aborted) return false
+  if (typeof data?.token !== 'string' || !data.token.trim()) return false
+  current.token = data.token
+  if (typeof data.refreshToken === 'string' && data.refreshToken) current.refreshToken = data.refreshToken
+  return true
+}
+
+function refreshOnce(current, signal) {
+  if (!current.refreshing) {
+    current.refreshing = refresh(current, signal).finally(() => { current.refreshing = null })
+  }
+  return current.refreshing
+}
+
+async function readOrSend(current, method, path, options, signal) {
+  const url = buildUrl(current.base, path, options.query)
+  const { token } = current
+  const signingIn = path === '/auth/login'
+  if (requiresLogin() && !token && !signingIn) {
+    throw new ApiError(401, 'LOGIN_REQUIRED', 'Sign in to FMS Control.')
+  }
   try {
-    res = await fetch(url, {
-      method,
-      headers,
-      cache: options.cache,
-      redirect: options.singleAttempt ? 'error' : 'follow',
-      body: options.body != null ? JSON.stringify(options.body) : undefined,
-      signal: controller.signal,
-    })
-  } catch (e) {
-    clearTimeout(timer)
-    if (e.name === 'AbortError') throw new ApiError(0, 'TIMEOUT', 'Request timed out')
-    throw new ApiError(0, 'NETWORK', e.message)
+    return await send(url, method, options, signingIn ? null : token, signal)
+  } catch (error) {
+    if (error.status !== 401 || method !== 'GET' || options.singleAttempt || path === '/auth/refresh'
+      || current !== session() || !current.refreshToken) throw error
+    // A concurrent read may already have rotated the credential for this session.
+    if (token === current.token && !await refreshOnce(current, signal)) throw error
+    if (current !== session() || signal.aborted) throw error
+    return send(url, method, options, current.token, signal)
   }
-  clearTimeout(timer)
+}
 
-  // 401 → пробуем refresh + повторить один раз
-  if (!options.singleAttempt && res.status === 401 && path !== '/auth/refresh' && getRefreshToken()) {
-    const refreshed = await tryRefresh()
-    if (refreshed) return request(method, path, options)
-  }
-
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}))
-    throw new ApiError(
-      res.status,
-      body.code || `HTTP_${res.status}`,
-      body.message || res.statusText,
-      body.details,
-    )
-  }
-
-  // Control may return an empty 202. The result is observed in a later State.
-  if (res.status === 204 || (options.singleAttempt && res.status === 202)) return null
-
-  const data = await res.json()
-  if (options.schema) {
-    const parsed = options.schema.safeParse(data)
-    if (!parsed.success) {
-      console.warn('[api] response schema mismatch:', parsed.error.issues)
-      throw new ApiError(500, 'SCHEMA_MISMATCH', 'Backend response does not match schema', parsed.error.issues)
+// One deadline covers headers, JSON, any shared refresh and the single permitted GET retry.
+export async function request(method, path, options = {}) {
+  const current = session()
+  const controller = new AbortController()
+  let timer
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(new ApiError(0, 'TIMEOUT', 'Request timed out'))
+    }, options.timeoutMs ?? 15000)
+  })
+  try {
+    const result = await Promise.race([readOrSend(current, method, path, options, controller.signal), deadline])
+    if (current !== session()) throw new ApiError(401, 'SESSION_CHANGED', 'The session has ended.')
+    return result
+  } catch (error) {
+    if (controller.signal.aborted || error.name === 'AbortError') throw new ApiError(0, 'TIMEOUT', 'Request timed out')
+    if (error.status === 401 && current === session() && current.token && requiresLogin()) {
+      clearSession()
     }
-    return parsed.data
+    if (error instanceof ApiError) throw error
+    if (error instanceof SyntaxError) throw new ApiError(502, 'INVALID_JSON', 'Invalid JSON response')
+    throw new ApiError(0, 'NETWORK', error.message)
+  } finally {
+    clearTimeout(timer)
   }
-  return data
 }
 
-function buildUrl(path, query) {
-  const base = getBaseUrl().replace(/\/$/, '')
-  const clean = path.startsWith('/') ? path : '/' + path
-  const qs = query
-    ? '?' + Object.entries(query)
-      .filter(([, v]) => v != null)
-      .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v))
-      .join('&')
-    : ''
-  return base + clean + qs
-}
-
-let refreshInFlight = null
-async function tryRefresh() {
-  if (refreshInFlight) return refreshInFlight
-  const rt = getRefreshToken()
-  if (!rt) return false
-  refreshInFlight = (async () => {
-    try {
-      const url = buildUrl('/auth/refresh')
-      const r = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken: rt }),
-      })
-      if (!r.ok) return false
-      const body = await r.json()
-      if (body.token) setToken(body.token)
-      if (body.refreshToken) setRefreshToken(body.refreshToken)
-      return !!body.token
-    } catch { return false }
-    finally { refreshInFlight = null }
-  })()
-  return refreshInFlight
-}
-
-// === Хелперы для мок-режима ===
 export function withMockDelay(value, minMs = 80, maxMs = 250) {
   const ms = minMs + Math.floor(Math.random() * (maxMs - minMs))
-  return new Promise((r) => setTimeout(() => r(value), ms))
+  return new Promise(resolve => setTimeout(() => resolve(value), ms))
 }

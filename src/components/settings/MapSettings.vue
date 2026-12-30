@@ -1,7 +1,8 @@
 <script setup>
 import ZoneFilters from '../ZoneFilters.vue'
 import { NButton, NCheckbox } from 'naive-ui'
-import { defaultLayers, layerGroups, useMapLayers } from '../../lib/mapLayers'
+import { defaultLayers, layerGroups } from '../../lib/mapLayers'
+import { useMapLayers } from '../../composables/useMapLayers'
 const layers = useMapLayers()
 </script>
 

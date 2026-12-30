@@ -50,8 +50,10 @@ export async function openLiveMap(page, fleet = [robot('AMR-07', 'IDLE', 4, Math
       ? route.fulfill({ json: responses[path] })
       : route.fulfill({ status: 404 })
   })
+  await page.addInitScript(() => {
+    try { sessionStorage.setItem('fm.gateway.intro', '1') } catch { /* Let the intro run. */ }
+  })
   await page.goto('live')
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   return responses['/api/fms/robots']
 }
 
