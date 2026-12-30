@@ -14,12 +14,12 @@ import * as mocks from './mocks/maps.mock'
 
 export async function listMaps() {
   if (getMockMode()) return withMockDelay(mocks.listMaps())
-  return request('GET', '/fms/maps', { schema: MapSummaryList })
+  return request('GET', '/fms/maps', { schema: MapSummaryList, cache: 'no-store' })
 }
 
 export async function getMap(id) {
   if (getMockMode()) return withMockDelay(mocks.getMap(id))
-  return request('GET', `/fms/maps/${encodeURIComponent(id)}`, { schema: MapEntity })
+  return request('GET', `/fms/maps/${encodeURIComponent(id)}`, { schema: MapEntity, cache: 'no-store' })
 }
 
 // force: сохранить, несмотря на последствия (409 CONFIRMATION_REQUIRED, контракт 6.3)

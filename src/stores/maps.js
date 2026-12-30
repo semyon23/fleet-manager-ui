@@ -95,12 +95,18 @@ export const useMapsStore = defineStore('maps', () => {
   }
 
   const requests = new Map()
+  // Live Map can replace the published snapshot without discarding editor work.
+  function cachePublished(id, map) {
+    if (map.id !== id) throw new Error('Unexpected map')
+    return put(map)
+  }
+
   async function loadFull(id) {
     if (saved(id)?.full) return saved(id)
     if (!requests.has(id)) {
       requests.set(id, api.maps.getMap(id).then(map => {
         if (saved(id)?.version > map.version) throw new Error('Map changed while loading. Retry.')
-        return put(map)
+        return cachePublished(id, map)
       }).finally(() => requests.delete(id)))
     }
     return requests.get(id)
@@ -186,5 +192,5 @@ export const useMapsStore = defineStore('maps', () => {
     discard(id, true)
   }
 
-  return { maps, count, get, saved, load, loadFull, open, reload, update, updateMeta, save, create, remove, drafts, flushDrafts, discard, invalidate }
+  return { maps, count, get, saved, load, loadFull, cachePublished, open, reload, update, updateMeta, save, create, remove, drafts, flushDrafts, discard, invalidate }
 })

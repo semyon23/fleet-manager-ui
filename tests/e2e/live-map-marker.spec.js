@@ -630,6 +630,131 @@ function trafficFixture() {
   return {fleet,missions,waypoints,stations,edges,routes}
 }
 
+test('Map version check hides old routes and reloads the graph without losing the operator view', async ({ page }) => {
+  const data = trafficFixture()
+  await page.setViewportSize({ width: 1366, height: 768 })
+  await page.clock.setFixedTime(new Date(data.fleet[0].status.lastStateAt))
+  const reads = []
+  page.on('request', request => {
+    if (request.url().endsWith('/api/fms/maps/workshop')) reads.push(request.method())
+  })
+  await openLiveMap(page, data.fleet, data)
+  const version = page.getByRole('button', { name: 'Map version 1', exact: true })
+  const notice = page.locator('.map-notice')
+  const line = page.locator('.route-released')
+  const svg = page.locator('svg.map')
+  await expect(version).toHaveAttribute('title', /Last checked \d\d:\d\d:\d\d/)
+  await page.getByRole('button', { name: 'Busy (2)' }).click()
+  const search = page.getByRole('searchbox', { name: /Search robots/ })
+  await search.fill('R1')
+  await page.locator('.robot-marker').click()
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  const camera = () => svg.evaluate(el => [el.getAttribute('viewBox'), el.querySelector('image').parentElement.style.transform])
+  const before = await camera()
+  const path = await line.getAttribute('points')
+  const updated = { ...map, version: 2, meta: { ...map.meta, origin: [0, 0, 0] } }
+  await page.route('**/api/fms/maps', route => route.fulfill({ json: [updated] }))
+  await version.click()
+  await expect(page.getByText('Published in database · v1')).toBeVisible()
+  await page.getByRole('button', { name: 'Check now' }).click()
+  await expect(notice).toContainText('v1 → v2')
+  await expect(page.getByRole('button', { name: 'Check now' })).toBeHidden()
+  await expect(page.locator('.fleet-route, .route-goal')).toHaveCount(0)
+  await expect(page.locator('.robot-marker')).toHaveCount(1)
+  await expect(svg.locator('image')).toBeAttached()
+  expect(reads).toEqual(['GET'])
+  await page.route('**/api/fms/maps/workshop', route => route.fulfill({ status: 503 }), { times: 1 })
+  await notice.getByRole('button', { name: 'Reload map' }).click()
+  await expect(notice).toContainText('Could not reload')
+  await expect(version).toBeVisible()
+  expect(await camera()).toEqual(before)
+  data.waypoints.find(p => p.id === 'B').u = 114
+  await page.route('**/api/fms/maps/workshop', route => route.fulfill({ json: {
+    ...updated, waypoints: data.waypoints, edges: data.edges, pgmDataUrl: 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg"/%3E',
+  } }))
+  await notice.getByRole('button', { name: 'Reload map' }).click()
+  await expect(page.getByRole('button', { name: 'Map version 2' })).toBeVisible()
+  await expect(notice).toHaveCount(0)
+  await expect(line).toBeAttached()
+  await expect(line).not.toHaveAttribute('points', path)
+  await expect(search).toHaveValue('R1')
+  await expect(page.locator('.robot-marker')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('button', { name: 'Busy (2)' })).toHaveAttribute('aria-pressed', 'true')
+  expect(await camera()).toEqual(before)
+  expect(reads).toEqual(['GET', 'GET', 'GET'])
+})
+
+test('Map version check distinguishes an outage, deletion and a new coordinate frame', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('fm.theme', 'light'))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openLiveMap(page)
+  const svg = page.locator('svg.map')
+  const notice = page.locator('.map-notice')
+  const markers = page.locator('.robot-marker')
+  await expect(markers).toHaveCount(2)
+  await page.getByRole('button', { name: 'Zoom in' }).click()
+  const before = await svg.getAttribute('viewBox')
+  await page.route('**/api/fms/maps', route => route.fulfill({ status: 503 }), { times: 1 })
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(notice).toContainText(/Map verification unavailable · Last checked \d\d:\d\d:\d\d/)
+  await expect(markers).toHaveCount(2)
+  await page.route('**/api/fms/maps', route => route.fulfill({ json: [] }), { times: 1 })
+  await notice.getByRole('button', { name: 'Check again' }).click()
+  await expect(notice).toContainText('Map no longer listed')
+  await expect(svg.locator('image')).toBeAttached()
+  await expect(markers).toHaveCount(0)
+  const replacement = { ...map, width: 420, meta: { resolution: .2, origin: [-1, 0] } }
+  await page.route('**/api/fms/maps', route => route.fulfill({ json: [replacement] }))
+  await page.route('**/api/fms/maps/workshop', route => route.fulfill({ json: replacement }))
+  await notice.getByRole('button', { name: 'Check again' }).click()
+  await expect(notice).toContainText('Map replaced')
+  await notice.getByRole('button', { name: 'Reload map' }).click()
+  await expect(markers).toHaveCount(2)
+  await expect(notice).toHaveCount(0)
+  await expect(svg).not.toHaveAttribute('viewBox', before)
+  const fitted = await svg.getAttribute('viewBox')
+  await page.getByTitle('Fit to map', { exact: true }).click()
+  await expect(svg).toHaveAttribute('viewBox', fitted)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+})
+
+test('Map version check ignores late routes, then accepts only compatible route versions', async ({ page }) => {
+  const data = trafficFixture()
+  await page.clock.setFixedTime(new Date(data.fleet[0].status.lastStateAt))
+  await openLiveMap(page, data.fleet, data)
+  await expect(page.locator('.fleet-route')).toHaveCount(1)
+  let release
+  const old = new Promise(resolve => { release = resolve })
+  await page.route('**/api/fms/routes?**', async route => {
+    await old
+    await route.fulfill({ json: { items: data.routes } })
+  }, { times: 1 })
+  const delayed = await page.waitForRequest('**/api/fms/routes?**')
+  const updated = { ...map, version: 2, mapInstanceId: 'floor-2' }
+  await page.route('**/api/fms/maps', route => route.fulfill({ json: [updated] }))
+  await page.route('**/api/fms/maps/workshop', route => route.fulfill({ json: {
+    ...updated, waypoints: data.waypoints, edges: data.edges,
+  } }))
+  const routeData = { ...data.routes[0], mapVersion: 1, mapInstanceId: 'floor-2' }
+  await page.route('**/api/fms/routes?**', route => route.fulfill({ json: { items: [routeData] } }))
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await page.getByRole('button', { name: 'Reload map' }).click()
+  const mismatch = page.getByText('Routes for a different map version hidden')
+  await expect(mismatch).toBeVisible()
+  release()
+  await delayed.response()
+  await expect(page.locator('.fleet-route')).toHaveCount(0)
+  Object.assign(routeData, { mapVersion: 2, mapInstanceId: 'floor-1' })
+  const received = page.waitForResponse('**/api/fms/routes?**')
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await received
+  await expect(mismatch).toBeVisible()
+  await expect(page.locator('.fleet-route')).toHaveCount(0)
+  routeData.mapInstanceId = 'floor-2'
+  await expect(page.locator('.fleet-route')).toHaveCount(1)
+  await expect(mismatch).toHaveCount(0)
+})
+
 test('Waiting uses one mission list, filters live markers and clears after release', async ({page}) => {
   const data = trafficFixture()
   const requests = []
@@ -1060,7 +1185,7 @@ test('System Status distinguishes stale REST positions, missing localization and
   await expect(page.getByText('0 s ago', { exact: true })).toBeVisible()
 })
 
-// MQTT 3.1.1 over a local WebSocket mock. The short QoS 0 packets fit in one length byte.
+// MQTT 3.1.1 over a local WebSocket mock. A path can need a second length byte.
 async function mockPositions(page) {
   let socket
   await page.routeWebSocket('**/mqtt', ws => {
@@ -1072,14 +1197,40 @@ async function mockPositions(page) {
   })
   return {
     close: () => socket.close(),
-    send(id, x, retain = false, mapId = map.id) {
+    send(id, x, retain = false, mapId = map.id, intermediatePath) {
       const topic = Buffer.from('amr/v3/AMR/' + id + '/visualization')
-      const body = Buffer.from(JSON.stringify({ mobileRobotPosition: { x, y: 8, theta: 0, mapId } }))
-      const header = Buffer.from([retain ? 49 : 48, 2 + topic.length + body.length, 0, topic.length])
+      const body = Buffer.from(JSON.stringify({ mobileRobotPosition: { x, y: 8, theta: 0, mapId }, intermediatePath }))
+      const length = 2 + topic.length + body.length
+      const bytes = length < 128 ? [length] : [(length & 127) | 128, length >> 7]
+      const header = Buffer.from([retain ? 49 : 48, ...bytes, 0, topic.length])
       socket.send(Buffer.concat([header, topic, body]))
     },
   }
 }
+
+test('Map version check waits for a new MQTT path after reloading the same map ID', async ({ page }) => {
+  const broker = await mockPositions(page)
+  await page.clock.setFixedTime(new Date())
+  await openLiveMap(page, [robot('R1', 'IDLE', 4, 0)], { mqtt: true })
+  await expect(page.locator('.robot-marker')).toHaveCount(1)
+  const path = page.locator('.robot-trajectory polyline')
+  const send = x => broker.send('R1', x, false, map.id, { polyline: [{ x, y: 8 }, { x: 9, y: 8 }] })
+  send(4)
+  await expect(path).toHaveCount(1)
+  const initial = await path.getAttribute('points')
+  const updated = { ...map, version: 2 }
+  await page.route('**/api/fms/maps', route => route.fulfill({ json: [updated] }))
+  await page.route('**/api/fms/maps/workshop', route => route.fulfill({ json: updated }))
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(page.getByRole('button', { name: 'Reload map' })).toBeVisible()
+  await expect(path).toHaveCount(0)
+  await page.getByRole('button', { name: 'Reload map' }).click()
+  await expect(page.getByRole('button', { name: 'Map version 2' })).toBeVisible()
+  await expect(path).toHaveCount(0)
+  send(6)
+  await expect(path).toHaveCount(1)
+  await expect(path).not.toHaveAttribute('points', initial)
+})
 
 test('Fresh MQTT cannot renew stale State or move a marker to an unconfirmed map', async ({ page }) => {
   const broker = await mockPositions(page)

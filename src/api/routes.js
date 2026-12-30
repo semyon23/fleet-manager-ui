@@ -10,6 +10,6 @@ import { RobotRouteList } from './schemas'
 export async function listRoutes(mapId) {
   if (getMockMode()) return withMockDelay([])
   const query = mapId ? { mapId } : undefined
-  const { items } = await request('GET', '/fms/routes', { query, schema: RobotRouteList })
+  const { items } = await request('GET', '/fms/routes', { query, schema: RobotRouteList, cache: 'no-store' })
   return items
 }

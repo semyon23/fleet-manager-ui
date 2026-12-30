@@ -54,6 +54,7 @@ export class ApiError extends Error {
  * @param {object} [options.headers] — доп. заголовки
  * @param {import('zod').ZodSchema} [options.schema] — Zod-схема для парсинга ответа
  * @param {number} [options.timeoutMs=15000]
+ * @param {RequestCache} [options.cache]
  * @param {boolean} [options.singleAttempt] Do not replay a robot command on redirect or token refresh.
  * @returns {Promise<any>}
  */
@@ -75,6 +76,7 @@ export async function request(method, path, options = {}) {
     res = await fetch(url, {
       method,
       headers,
+      cache: options.cache,
       redirect: options.singleAttempt ? 'error' : 'follow',
       body: options.body != null ? JSON.stringify(options.body) : undefined,
       signal: controller.signal,

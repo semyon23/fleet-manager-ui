@@ -323,6 +323,8 @@ const RoutePart = z.object({ nodes: z.array(z.string()), edges: z.array(z.string
 export const RobotRoute = z.object({
   robotId: z.string(),
   mapId: z.string(),
+  mapVersion: z.number().int().nullish(),
+  mapInstanceId: z.string().nullish(),
   missionId: z.string(),
   stepIndex: z.number().int(),
   progressSource: z.string().nullish(),

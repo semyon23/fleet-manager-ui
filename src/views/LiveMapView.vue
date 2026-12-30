@@ -3,7 +3,7 @@ import { stationVisible } from '../lib/stations'
 import { useRobotsStore } from '../stores/robots'
 import { useAlarmsStore } from '../stores/alarms'
 import { useMapsStore } from '../stores/maps'
-import { NSelect, NButton } from 'naive-ui'
+import { NSelect, NButton, NPopover } from 'naive-ui'
 import { ref, shallowRef, computed, watch, watchEffect, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useTheme } from '../composables/useTheme'
@@ -17,6 +17,7 @@ import { labelLayout, metricGrid, wheelFactor } from '../lib/liveMap'
 import { diagnoseRobot } from '../lib/robotDiagnostics'
 import { worldToPixel } from '../lib/nav2meta'
 import { useLiveTraffic } from '../composables/useLiveTraffic'
+import { sameMapFrame, useLiveMapVersion } from '../composables/useLiveMapVersion'
 import { useMapInspection } from '../composables/useMapInspection'
 import { usePositionStatus } from '../composables/usePositionStatus'
 import { routeReferences } from '../lib/mapInspection'
@@ -163,24 +164,24 @@ function pickMap(id) {
   mapPicked.value = true
 }
 
-// Граф и картинка — только у открытой карты (store.loadFull); пока грузится — пустое поле
-const activeMap = computed(() => {
-  const m = selectedMapId.value ? maps.saved(selectedMapId.value) : null
-  return m?.full ? m : null
+const { activeMap, selection: version, needsReload, routesAllowed, positionsAllowed,
+  check: checkMap, reload: reloadMap, retry: retryMap } = useLiveMapVersion(selectedMapId)
+const versionOpen = ref(false)
+const checkedAt = computed(() => version.value.checkedAt
+  ? new Date(version.value.checkedAt).toLocaleTimeString('en-GB') : '')
+const mapNotice = computed(() => {
+  const { map, published, error, replaced } = version.value
+  if (!map) return ''
+  if (error === 'changed') return 'Map changed during reload. Check the version again.'
+  if (error === 'reload') return 'Could not reload the map. Showing v' + map.version
+  if (error === 'check') return 'Map verification unavailable' + (checkedAt.value ? ' · Last checked ' + checkedAt.value : '')
+  if (published === null) return 'Map no longer listed · Showing last saved copy'
+  if (!needsReload.value) return ''
+  if (replaced) return 'Map replaced · Reload to view the new map'
+  if (map.version === published.version) return 'Map geometry changed · Reload to view the new map'
+  return 'New map version available · v' + map.version + ' → v' + published.version
 })
-const mapUnavailable = ref(false)
-async function loadMap(id) {
-  mapUnavailable.value = false
-  if (!id) return
-  try {
-    await maps.loadFull(id)
-  } catch {
-    if (selectedMapId.value === id) mapUnavailable.value = true
-  }
-}
-watch([selectedMapId, () => !!activeMap.value], ([id, loaded]) => {
-  if (!loaded) loadMap(id)
-}, { immediate: true })
+watch([selectedMapId, mapNotice], () => { versionOpen.value = false })
 const mapOptions = computed(() =>
   maps.maps.length ? maps.maps.map((m) => ({ label: m.name, value: m.id })) : [],
 )
@@ -214,7 +215,7 @@ const perScreenPx = computed(() => {
 const robotSize = computed(() =>
   footprintPx(activeMap.value?.meta?.resolution, (svgBox.value.w < 520 ? 28 : 38) * perScreenPx.value))
 
-const positionedRobots = computed(() => activeMap.value ? matchingFleet.value.filter(hasPosition) : [])
+const positionedRobots = computed(() => positionsAllowed.value ? matchingFleet.value.filter(hasPosition) : [])
 
 // === Слои карты: что показывать — выбирает оператор, запоминаем в этом браузере ===
 const layers = useMapLayers()
@@ -242,8 +243,9 @@ const routePoller = createLiveRoutePoller({
     routeData.value = snapshot
   },
 })
-// Bind even the first route snapshot to known registrations.
-watch(() => robots.lastPollAt && selectedMapId.value, id => routePoller.selectMap(id), { immediate: true })
+// A new graph needs a fresh route request even when its map ID is unchanged.
+watch(() => robots.lastPollAt && routesAllowed.value && activeMap.value,
+  map => routePoller.selectMap(map?.id), { immediate: true })
 let routesTimer = null
 onMounted(() => {
   routesTimer = setInterval(routePoller.refresh, ROUTES_POLL_MS)
@@ -254,11 +256,21 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', routePoller.refresh)
   routePoller.dispose()
 })
-const routeByRobot = computed(() => new Map(routeData.value.routes.map((r) => [r.robotId, r])))
+const compatibleRoutes = computed(() => {
+  const map = activeMap.value
+  if (!map || !routesAllowed.value) return []
+  return routeData.value.routes.filter(r =>
+    (r.mapVersion == null || r.mapVersion === map.version) &&
+    (!r.mapInstanceId || !map.mapInstanceId || r.mapInstanceId === map.mapInstanceId))
+})
+const routeByRobot = computed(() => new Map(compatibleRoutes.value.map(r => [r.robotId, r])))
 const routesStale = computed(() => routeData.value.status === 'stale' ||
   (routeData.value.updatedAt != null && now.value.getTime() - routeData.value.updatedAt >= NO_DATA_MS))
 const routeNotice = computed(() => {
   if (routeData.value.status === 'unavailable') return 'Routes unavailable'
+  if (routesAllowed.value && compatibleRoutes.value.length < routeData.value.routes.length) {
+    return 'Routes for a different map version hidden'
+  }
   if (!routesStale.value) return ''
   return 'Route data is out of date · Last updated ' + new Date(routeData.value.updatedAt).toLocaleString('en-GB')
 })
@@ -345,6 +357,16 @@ watch(selectedMapId, () => {
   zoom.value = 1
 }, { flush: 'sync' })
 
+const previousPaths = new WeakSet()
+watch(activeMap, (map, previous) => {
+  if (!map || !previous || map.id !== previous.id) return
+  // Wait for new robot paths instead of projecting cached MQTT lines onto a new graph.
+  for (const robot of mapFleet.value) {
+    if (robot.path) previousPaths.add(robot.path)
+  }
+  if (!sameMapFrame(map, previous)) zoomReset()
+})
+
 const PADDING = 60
 
 const viewSize = computed(() =>
@@ -403,7 +425,7 @@ function goalText(robot) {
     .flatMap(id => [id, nodes?.get(id)?.raw.name]).join('\n').toLowerCase()
 }
 
-const references = computed(() => routeReferences(routeData.value.routes))
+const references = computed(() => routeReferences(compatibleRoutes.value))
 function objectUsers(kind, id) {
   const rows = []
   for (const [route, roles] of references.value[kind].get(id) || []) {
@@ -493,13 +515,13 @@ function position(id) {
 
 // Путь, который робот рассчитал сам (VDA visualization): метры карты → пиксели картинки
 const robotPaths = computed(() => {
-  if ((!layers.value.robotPath && !layers.value.intermediate) || !activeMap.value) return []
+  if ((!layers.value.robotPath && !layers.value.intermediate) || !routesAllowed.value) return []
   const toPx = ({ x, y }) => {
     const { u, v } = worldToPixel(activeMap.value.meta, x, y, activeMap.value.height)
     return { x: PADDING + u, y: PADDING + v }
   }
   return markersInDrawOrder.value
-    .filter(m => m.robot.path && !stalePosition(m.robot))
+    .filter(m => m.robot.path && !previousPaths.has(m.robot.path) && !stalePosition(m.robot))
     .map((m) => ({
       id: m.id,
       color: m.routeColor,
@@ -508,7 +530,7 @@ const robotPaths = computed(() => {
     }))
 })
 
-const shapes = computed(() => new Map(routeData.value.routes.map(route =>
+const shapes = computed(() => new Map(compatibleRoutes.value.map(route =>
   [route, routeGeometry(route, position)])))
 
 // Выбранный маршрут рисуется последним; неизвестные узлы образуют разрыв.
@@ -545,6 +567,19 @@ const routeLines = computed(() => {
       <NSelect v-if="mapOptions.length" class="map-picker" aria-label="Map" :value="selectedMapId"
                :options="mapOptions" size="small" @update:value="pickMap" />
       <RouterLink v-else to="/maps" class="map-picker">Maps</RouterLink>
+      <NPopover v-if="activeMap" v-model:show="versionOpen" trigger="click" placement="bottom-start">
+        <template #trigger>
+          <button type="button" class="version" :class="{ warning: mapNotice }"
+                  :title="checkedAt ? 'Last checked ' + checkedAt : 'Map version'"
+                  :aria-expanded="versionOpen" :aria-label="'Map version ' + activeMap.version">v{{ activeMap.version }}</button>
+        </template>
+        <div class="version-info">
+          <div>Displayed map · v{{ activeMap.version }}</div>
+          <div v-if="version.published">Published in database · v{{ version.published.version }}</div>
+          <div v-if="checkedAt">Last checked {{ checkedAt }}</div>
+          <NButton size="tiny" :disabled="!!version.busy" @click="versionOpen = false; checkMap()">Check now</NButton>
+        </div>
+      </NPopover>
       <FleetStatusCounters :by-state="counts" :fleet-ready="!!robots.lastPollAt"
                            :alarm-count="alarms.hasLoaded ? counts.WITH_ALARMS : null"
                            :waiting-count="waiting ? counts.WAITING : null" :selected="fleetFilter" @select="selectFleetFilter" />
@@ -666,14 +701,21 @@ const routeLines = computed(() => {
           </g>
         </svg>
         <div v-if="!activeMap" class="empty" role="status">
-          <template v-if="mapUnavailable && selectedMapId">
-            Map {{ selectedMapId }} is unavailable.
-            <NButton size="small" @click="loadMap(selectedMapId)">Retry</NButton>
+          <template v-if="version.error">
+            {{ selectedMapId ? 'Map ' + selectedMapId + ' is unavailable.' : 'Map list unavailable.' }}
+            <NButton size="small" :disabled="!!version.busy" @click="retryMap">Retry</NButton>
           </template>
-          <span v-else-if="selectedMapId">Loading the map…</span>
+          <span v-else-if="selectedMapId || version.busy">Loading the map…</span>
           <span v-else>No maps in FMS</span>
         </div>
         <div class="notices" role="status">
+          <div v-if="mapNotice" class="map-notice">
+            {{ mapNotice }}
+            <small v-if="!routesAllowed">{{ positionsAllowed ? 'Routes hidden' : 'Live overlays hidden' }}</small>
+            <button v-if="needsReload && version.error !== 'changed'" :disabled="!!version.busy"
+                    @click="reloadMap">{{ version.busy === 'reload' ? 'Reloading…' : 'Reload map' }}</button>
+            <button v-else :disabled="!!version.busy" @click="checkMap">Check again</button>
+          </div>
           <span v-if="missingPoint">{{ missingPoint }} is not on the published map</span>
           <span v-if="trafficFailed">Waiting count unavailable</span>
           <span v-if="routeNotice">{{ routeNotice }}</span>
@@ -699,7 +741,7 @@ const routeLines = computed(() => {
         <RobotDetails v-if="selected" :key="selectedId" :robot="selected" :route="selectedRoute"
                       :snapshot="diagnosticMission" :diagnosis="diagnosis"
                       :positioned="hasPosition(selected)" :stale="lastReported"
-                      :map="activeMap" :nodes="index?.nodes" @locate="locate"
+                      :map="routesAllowed ? activeMap : null" :nodes="routesAllowed ? index?.nodes : null" @locate="locate"
                       :routes-stale="routesStale || lastKnownProgress(selectedRoute, diagnosticMission.mission)"
                       :next-mission="!routesStale && !lastReported ? nextFor(selectedRoute) : null" />
         <p v-else role="status" class="p-4 text-(color:--ui-muted)">
@@ -728,6 +770,11 @@ const routeLines = computed(() => {
 }
 .tool:hover, .toolbar :deep(.layers:hover), .tool[aria-expanded=true] { background: var(--ui-hover); }
 .map-picker { flex: 0 1 210px; min-width: 125px; color: var(--ui-link); }
+.version { flex: none; padding: 4px 6px; border-radius: 4px; color: var(--ui-muted); font-variant-numeric: tabular-nums; cursor: pointer; }
+.version:hover, .version:focus-visible { background: var(--ui-hover); color: var(--ui-text); }
+.version.warning { box-shadow: inset 0 -2px var(--color-accent); }
+.version-info { display: grid; justify-items: start; gap: 4px; font-size: 13px; }
+.version-info button { margin-top: 4px; }
 .fleet-counters { flex: 1 1 auto; }
 .workspace { display: flex; flex: 1; min-height: 0; position: relative; }
 #live-map-robot-list { flex: 0 0 236px; }
@@ -751,6 +798,14 @@ const routeLines = computed(() => {
   pointer-events: none;
 }
 .notices span { background: var(--ui-surface); border: 1px solid var(--ui-border); color: var(--ui-muted); padding: 3px 8px; border-radius: 4px; font-size: 12px; }
+.map-notice {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  background: var(--ui-surface); border: 1px solid var(--ui-border); border-left: 3px solid var(--color-accent);
+  padding: 4px 9px; border-radius: 4px; font-size: 12px; pointer-events: auto;
+}
+.map-notice small { color: var(--ui-muted); font-size: inherit; }
+.map-notice button { color: var(--ui-link); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.map-notice button:disabled { opacity: .65; cursor: default; }
 @container (max-width: 460px) { .notices { top: 52px; right: 10px; } }
 #live-map-robot-details, .inspector {
   flex: 0 0 clamp(268px, 22vw, 322px);
@@ -769,7 +824,7 @@ const routeLines = computed(() => {
 @media (max-width: 1180px) {
   .toolbar { flex-wrap: wrap; }
   .fleet-counters { order: 1; flex: 1 0 100%; }
-  .map-picker { margin-right: auto; }
+  .version { margin-right: auto; }
 }
 @media (max-width: 960px) {
   #live-map-robot-list { position: absolute; z-index: 1; inset: 0 auto 0 0; width: min(250px, 85vw); }
