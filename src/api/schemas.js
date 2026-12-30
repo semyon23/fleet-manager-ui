@@ -342,6 +342,7 @@ export const SEVERITY_VALUES = ['INFO', 'WARNING', 'ERROR', 'CRITICAL']
 
 export const Alarm = z.object({
   id: z.string(),
+  registrationId: z.string().nullish(),
   severity: z.enum(SEVERITY_VALUES),
   source: z.string(),
   code: z.string(),

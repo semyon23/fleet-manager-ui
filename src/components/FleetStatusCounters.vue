@@ -22,7 +22,12 @@ const statuses = {
   BUSY: { ...AVAILABILITY.BUSY, hint: 'Busy in FMS, including stationary robots.' },
   CHARGING: { ...AVAILABILITY.CHARGING, hint: 'Charging status assigned by FMS. The battery icon shows actual charging.' },
   WAITING: { label: 'Waiting', color: '#ce9029' },
-  WITH_ALARMS: { label: 'With alarms', color: AVAILABILITY.ERROR.color },
+  WITH_ALARMS: {
+    label: 'With alarms', color: AVAILABILITY.ERROR.color,
+    hint: props.controls === 'live-map-robot-list'
+      ? 'Robots with active alarms, highest severity first. Filled signs indicate unacknowledged alarms.'
+      : 'Robots with active alarms, including acknowledged alarms.',
+  },
   UNKNOWN: availabilityOf(null),
 }
 

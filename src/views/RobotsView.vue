@@ -23,7 +23,7 @@ const alarms = useAlarmsStore()
 const route = useRoute()
 const router = useRouter()
 const commands = useRobotCommands()
-const rows = computed(() => fleetRows(store.robots, maps.maps, alarms.hasLoaded ? alarms.sorted : null))
+const rows = computed(() => fleetRows(store.robots, maps.maps, alarms.hasLoaded ? alarms.activeByRobot : null))
 const alarmCount = computed(() => alarms.hasLoaded ? rows.value.filter(r => r.alarms).length : null)
 const defaults = () => ({ search: '', states: [], map: null, mode: null, load: null, withAlarms: false })
 const loadOptions = [

@@ -15,6 +15,8 @@ import { routeGeometry, lastKnownProgress, toPolyline, routeColorFor } from '../
 import * as api from '../api'
 import { differentInstance, labelLayout, metricGrid, sameMapFrame, wheelFactor, ZOOM_MIN, ZOOM_MAX } from '../lib/liveMap'
 import { compatibleFrame, sameViewRobot } from '../lib/liveMapSession'
+import { sortByAlarmPriority } from '../lib/liveAlarms'
+import { formatEventTime } from '../lib/journal'
 import { diagnoseRobot } from '../lib/robotDiagnostics'
 import { worldToPixel } from '../lib/nav2meta'
 import { useLiveTraffic } from '../composables/useLiveTraffic'
@@ -79,19 +81,28 @@ const { waiting, missionFor, snapshot: diagnosticMission, failed: trafficFailed,
 const diagnosis = computed(() => diagnoseRobot(selected.value, diagnosticMission.value.mission,
   { pollError: !!robots.lastPollError, stale: lastReported.value }))
 
-const overview = computed(() => liveGroups(mapFleet.value, staleStates.value, waiting.value, alarms.activeRobotIds))
+const alarmFilter = computed(() => fleetFilter.value === 'WITH_ALARMS')
+const alarmsStale = computed(() => alarms.staleAt(now.value.getTime()))
+const overview = computed(() => liveGroups(mapFleet.value, staleStates.value, waiting.value, alarms.activeByRobot))
 const counts = computed(() => overview.value.counts)
 function matchesStatus(robot) {
   if (fleetFilter.value !== 'ALL' && !overview.value.groups.get(robot.id)?.includes(fleetFilter.value)) return false
-  return matchesLiveFilter(robot, activity.value, isLastReported(robot)) && (!search.value || robotSearchText(robot).includes(search.value) ||
-    robot.mission?.toLowerCase().includes(search.value) || goalText(robot).includes(search.value))
+  if (!matchesLiveFilter(robot, activity.value, isLastReported(robot))) return false
+  const text = search.value
+  if (!text || robotSearchText(robot).includes(text) || robot.mission?.toLowerCase().includes(text) || goalText(robot).includes(text)) return true
+  return alarmFilter.value && alarms.activeByRobot.get(robot.id)?.items.some(a =>
+    a.code.toLowerCase().includes(text) || a.title.toLowerCase().includes(text))
 }
 const filtering = computed(() => fleetFilter.value !== 'ALL' || activity.value !== 'all' || !!search.value)
 const matchingFleet = computed(() => filtering.value ? mapFleet.value.filter(matchesStatus) : mapFleet.value)
+const roster = computed(() => alarmFilter.value
+  ? sortByAlarmPriority(matchingFleet.value, alarms.activeByRobot) : matchingFleet.value)
 const unknown = computed(() => robots.robots.filter(r => !liveMapId(r) && matchesStatus(r)))
 const rosterEmptyMessage = computed(() => {
   if (!robots.lastPollAt) return robots.lastPollError ? 'Fleet unavailable' : 'Loading robots…'
+  if (alarmFilter.value && !alarms.hasLoaded) return alarms.error ? 'Alarm data unavailable' : 'Checking alarms…'
   if (search.value || activity.value !== 'all') return 'No robots match these filters'
+  if (alarmFilter.value) return alarmsStale.value ? 'Alarm updates unavailable' : 'No robots with active alarms on this map'
   if (fleetFilter.value === 'WAITING') return waiting.value ? 'No robots waiting for traffic' : 'Waiting count unavailable'
   return fleetFilter.value === 'ALL' ? 'No robots on this map' : 'No robots in this group'
 })
@@ -682,7 +693,8 @@ const routeLines = computed(() => {
     </div>
 
     <div class="workspace">
-      <LiveRobotList v-show="listOpen" :robots="matchingFleet" :selected-id="selectedId" :unknown="unknown"
+      <LiveRobotList v-show="listOpen" :robots="roster" :selected-id="selectedId" :unknown="unknown"
+                     :alarm-summaries="alarmFilter ? alarms.activeByRobot : null" :alarms-stale="alarmsStale"
                      v-model:filter="activity" v-model:query="query" :stale-states="staleStates" :stale-ids="staleIds"
                      :empty-message="rosterEmptyMessage" @select="selectRobot" @close="toggleList(); rosterToggle.focus()" />
       <div class="canvas">
@@ -770,7 +782,7 @@ const routeLines = computed(() => {
             <RobotMarker v-for="m in markersInDrawOrder" :key="m.robot.track" :robot="m.robot"
                          :x="m.px" :y="m.py" :unit="perScreenPx" :length="robotSize.length"
                          :selected="m.id === selectedId" :stale="stalePosition(m.robot)"
-                         :state-stale="isLastReported(m.robot)" :alarm="alarms.activeRobotIds.has(m.id)"
+                         :state-stale="isLastReported(m.robot)" :alarm="alarms.activeByRobot.get(m.id)" :alarms-stale="alarmsStale"
                          :flag="m.flag" :names="layers.robotLabels"
                          :name-at="labels.get(m.id).nameAt" :mission-at="labels.get(m.id).missionAt"
                          @select="selectRobot" />
@@ -808,7 +820,7 @@ const routeLines = computed(() => {
           <span v-if="trafficFailed">Waiting count unavailable</span>
           <span v-if="routeNotice">{{ routeNotice }}</span>
           <span v-if="robots.lastPollError">{{ robots.lastPollAt ? 'Showing last known fleet counts.' : 'Fleet counts unavailable.' }}</span>
-          <span v-if="alarms.error">{{ alarms.hasLoaded ? 'Showing the last known alarm count.' : 'Alarm count unavailable.' }}</span>
+          <span v-if="alarmsStale">{{ alarms.hasLoaded ? 'Last known alarms · ' + formatEventTime(alarms.checkedAt) : 'Alarm count unavailable.' }}</span>
           <span v-if="following && selectedMarker">{{ selectedPositionStale ? 'Last known position' : 'Following' }} · {{ selectedId }}</span>
           <span v-if="activity !== 'all' && !listOpen">Activity filter applied</span>
           <span v-if="search && !listOpen">Robot search applied</span>

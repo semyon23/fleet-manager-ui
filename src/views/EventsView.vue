@@ -27,7 +27,8 @@ function switchTab(toJournal) {
         <button :aria-pressed="journal" @click="switchTab(true)">Journal</button>
       </div>
       <span v-if="robotId" class="context">
-        <RouterLink :to="{ name: 'robots', query: { robotId } }">Robot · {{ robotId }}</RouterLink>
+        <span v-if="alarmId">Robot · {{ robotId }}</span>
+        <RouterLink v-else :to="{ name: 'robots', query: { robotId } }">Robot · {{ robotId }}</RouterLink>
         <button aria-label="All robots" @click="update({ robotId: undefined, alarmId: undefined })">×</button>
       </span>
       <span v-if="missionId" class="context">

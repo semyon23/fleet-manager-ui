@@ -45,10 +45,11 @@ const duration = computed(() => {
       </section>
       <section class="event-links">
         <NButton v-if="!alarm.acknowledgedAt" size="small" :disabled="!!store.error" :loading="store.acknowledging" @click="$emit('ack')">Acknowledge</NButton>
-        <template v-if="alarm.robotId">
+        <template v-if="alarm.robotId && store.hasCurrentRobot(alarm)">
           <RouterLink :to="{ name: 'live', query: { robotId: alarm.robotId } }" title="Current or last known robot position">Show on map</RouterLink>
           <RouterLink :to="{ name: 'robots', query: { robotId: alarm.robotId } }">Robot details</RouterLink>
         </template>
+        <span v-else-if="alarm.robotId">Robot registration unavailable</span>
         <RouterLink v-if="alarm.missionId" :to="{ name: 'missions', query: { missionId: alarm.missionId } }">Open mission</RouterLink>
         <RouterLink :to="{ name: 'events', query: { tab: 'journal', alarmId: alarm.id } }">Open in Journal</RouterLink>
       </section>

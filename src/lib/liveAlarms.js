@@ -1,0 +1,64 @@
+import { mergeById, severityOf } from './alarms'
+import { registrationOf, sameRegistration } from './fleet'
+
+// Events prioritises acknowledgement. On the map the most severe active condition wins.
+function priority(a, b) {
+  return severityOf(b).rank - severityOf(a).rank ||
+    Number(!!a.acknowledgedAt) - Number(!!b.acknowledgedAt) ||
+    Date.parse(b.createdAt) - Date.parse(a.createdAt)
+}
+
+// The alarm poll may see a new registration's first alarm before the fleet poll sees the robot.
+function legacyOwner(alarm, original, current) {
+  if (!original) return current
+  if (!current || sameRegistration(original, current)) return original
+  const registeredAt = Date.parse(current.createdAt)
+  if (registeredAt > Date.parse(original.createdAt) && Date.parse(alarm.createdAt) > registeredAt) return current
+  return original
+}
+
+export function alarmOwners(active, robots, previous, atRequest = robots) {
+  const owners = new Map()
+  for (const alarm of active) {
+    if (!alarm.robotId || alarm.registrationId) continue
+    const known = previous.get(alarm.id)
+    const owner = legacyOwner(alarm, known ?? atRequest.get(alarm.robotId), robots.get(alarm.robotId))
+    if (owner) owners.set(alarm.id, owner === known ? known : registrationOf(owner))
+  }
+  return owners
+}
+
+export function matchesAlarmRegistration(alarm, robot, owner) {
+  if (!robot || robot.id !== alarm.robotId) return false
+  if (alarm.registrationId) return alarm.registrationId === robot.registrationId
+  if (owner && !sameRegistration(owner, robot)) return false
+  return Date.parse(alarm.createdAt) >= Date.parse(robot.createdAt)
+}
+
+export function summarizeActiveAlarms(active, robots, owners = new Map()) {
+  const summaries = new Map()
+  for (const alarm of mergeById(active)) {
+    const id = alarm.robotId
+    if (!alarm.active || !matchesAlarmRegistration(alarm, robots.get(id), owners.get(alarm.id))) continue
+    if (!summaries.has(id)) summaries.set(id, { items: [], unacknowledged: 0 })
+    const summary = summaries.get(id)
+    summary.items.push(alarm)
+    if (!alarm.acknowledgedAt) summary.unacknowledged++
+  }
+  for (const summary of summaries.values()) {
+    summary.items.sort((a, b) => priority(a, b) || a.id.localeCompare(b.id))
+    summary.primary = summary.items[0]
+  }
+  return summaries
+}
+
+export function sortByAlarmPriority(robots, summaries) {
+  return [...robots].sort((a, b) =>
+    priority(summaries.get(a.id).primary, summaries.get(b.id).primary) || a.id.localeCompare(b.id))
+}
+
+export function alarmSummaryText({ primary, items, unacknowledged }) {
+  const status = primary.acknowledgedAt ? 'Acknowledged' : 'Not acknowledged'
+  const counts = items.length > 1 && `${items.length} active, ${unacknowledged} unacknowledged`
+  return [severityOf(primary).label, primary.title, primary.code, status, counts].filter(Boolean).join(' · ')
+}

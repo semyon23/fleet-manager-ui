@@ -30,6 +30,7 @@ const alarms = useAlarmsStore()
 const store = useRobotsStore()
 const mqtt = useRobotMqtt()
 const { now } = usePositionStatus()
+const alarmsStale = computed(() => alarms.staleAt(now.value.getTime()))
 const sample = computed(() => latestVisualization(props.robot.id, now.value.getTime()))
 const motion = computed(() => {
   const data = sample.value
@@ -156,10 +157,10 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
         </template>
       </NTabPane>
       <NTabPane name="alarms" tab="Alarms">
-        <h3>{{ alarms.error ? 'Last known alarms' : 'Active alarms' }} · {{ alarms.hasLoaded ? active.length : '—' }}</h3>
-        <p v-if="alarms.error || !alarms.hasLoaded">{{ alarms.error ? 'Alarm updates unavailable' : 'Checking alarms…' }}</p>
+        <h3>{{ alarmsStale && alarms.hasLoaded ? 'Last known alarms' : 'Active alarms' }} · {{ alarms.hasLoaded ? active.length : '—' }}</h3>
+        <p v-if="alarmsStale || !alarms.hasLoaded">{{ alarmsStale ? 'Alarm updates unavailable' : 'Checking alarms…' }}</p>
         <p v-for="a in active" :key="a.id" class="alarm" :style="{borderColor: severityOf(a).color}">
-          {{ formatEventTime(a.createdAt) }} ·
+          {{ formatEventTime(a.createdAt) }} · {{ severityOf(a).label }} · {{ a.acknowledgedAt ? 'Acknowledged' : 'Not acknowledged' }}<br>
           <RouterLink :to="{ name: 'events', query: { alarmId: a.id, robotId: robot.id } }">{{ a.title }}</RouterLink>
           <br>{{ a.detail }}
         </p>

@@ -8,9 +8,8 @@ const first = { id: 'AMR-2', name: 'Lift', operatingMode: 'AUTO', mapId: 'w', la
   availability: { state: 'IDLE' }, battery: 0 }
 const second = { ...first, id: 'AMR-10', name: 'Loader', operatingMode: 'MANUAL', battery: 85 }
 const fresh = { id: 'AMR-1', name: 'New', battery: 0 }
-const rows = fleetRows([second, first, fresh], [{ id: 'w', name: 'Workshop' }], [
-  { robotId: first.id, active: true }, { robotId: first.id, active: true }, { robotId: second.id, active: false },
-])
+const alarms = new Map([[first.id, { items: [{ id: 'a' }, { id: 'b' }] }]])
+const rows = fleetRows([second, first, fresh], [{ id: 'w', name: 'Workshop' }], alarms)
 const all = { map: null, mode: null, search: '', states: [], withAlarms: false }
 
 describe('Fleet', () => {
@@ -39,7 +38,7 @@ describe('Fleet', () => {
   it('sorts and filters by the single displayed map without changing telemetry', () => {
     const moved = { ...first, assignedMapId: 'a' }
     const maps = [{ id: 'a', name: 'Annex' }, { id: 'w', name: 'Workshop' }]
-    const fleet = fleetRows([second, moved, { ...fresh, assignedMapId: 'a' }], maps, [])
+    const fleet = fleetRows([second, moved, { ...fresh, assignedMapId: 'a' }], maps, new Map())
     expect(fleet.map(r => r.mismatch)).toEqual([false, true, false])
     expect(sortFleet(fleet, 'map', 1).map(r => r.map)).toEqual(['Annex', 'Annex', 'Workshop'])
     expect(filterFleet(fleet, { ...all, map: 'a' })).toEqual(fleet.slice(1))
@@ -53,7 +52,7 @@ describe('Fleet', () => {
   it('searches registration, labels and all load IDs and separates missing telemetry', () => {
     const loaded = { ...first, manufacturer: 'KTC', serialNumber: 'SN-42', labels: { area: 'Workshop' },
       loads: [{ loadId: '' }, { loadId: 'PAL-3' }] }
-    const fleet = fleetRows([loaded, second, fresh], [], [])
+    const fleet = fleetRows([loaded, second, fresh], [], new Map())
     for (const search of ['ktc', 'sn-42', 'area', 'WORKSHOP', 'area=workshop', 'pal-3']) {
       expect(filterFleet(fleet, { ...all, search, load: 'reported' })).toEqual([fleet[0]])
     }
@@ -64,7 +63,7 @@ describe('Fleet', () => {
     setActivePinia(createPinia())
     const store = useRobotsStore()
     store.mergeRobots([first, second])
-    const table = computed(() => fleetRows(store.robots, [], []))
+    const table = computed(() => fleetRows(store.robots, [], new Map()))
     const previous = table.value
     store.applyTelemetry(first.id, { x: 8, y: 7, theta: 1, mapId: 'w' })
     expect(table.value).toBe(previous)

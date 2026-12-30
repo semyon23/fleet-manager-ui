@@ -1,5 +1,5 @@
 import { AVAILABILITY } from './availability'
-import { liveMapId, sameRegistration } from './fleet'
+import { liveMapId, registrationOf, sameRegistration } from './fleet'
 import { differentInstance, sameMapFrame, ZOOM_MIN, ZOOM_MAX } from './liveMap'
 
 const groups = new Set(['ALL', 'MOVING', 'WAITING', 'WITH_ALARMS', 'UNKNOWN', ...Object.keys(AVAILABILITY)])
@@ -32,8 +32,7 @@ export function restoreCamera(saved, map) {
 
 function registration(robot) {
   if (!robot) return null
-  const { id, registrationId, createdAt, manufacturer, serialNumber } = robot
-  return { id, registrationId, createdAt, manufacturer, serialNumber, mapId: liveMapId(robot) }
+  return { ...registrationOf(robot), mapId: liveMapId(robot) }
 }
 
 export function sameViewRobot(saved, robot) {

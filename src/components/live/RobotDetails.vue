@@ -38,7 +38,8 @@ const commands = useRobotCommands()
 const command = computed(() => commands.entries.get(props.robot.id))
 const { now } = usePositionStatus()
 const position = computed(() => positionInfo(toRaw(props.robot), now.value.getTime(), robots.pollSeconds))
-const active = computed(() => alarms.sorted.filter(a => a.active && a.robotId === props.robot.id))
+const active = computed(() => alarms.activeByRobot.get(props.robot.id)?.items ?? [])
+const alarmsStale = computed(() => alarms.staleAt(now.value.getTime()))
 const state = computed(() => availabilityOf(props.robot))
 const mission = computed(() => props.snapshot.mission)
 const stops = computed(() => {
@@ -91,6 +92,24 @@ const placing = ref(false)
     <time v-if="robot.lastStateAt" :datetime="robot.lastStateAt">{{ stale ? 'Last report' : 'Updated' }} · {{ formatEventTime(robot.lastStateAt) }}</time>
     <div v-for="(item, i) in robot.availability?.reasons" :key="i" class="muted">{{ item.message || item.code }}</div>
   </div>
+
+  <section v-if="active.length || alarmsStale || !alarms.hasLoaded" aria-label="Robot alarms">
+    <h3>{{ alarmsStale && alarms.hasLoaded ? 'Last known alarms' : 'Active alarms' }} · {{ alarms.hasLoaded ? active.length : '—' }}</h3>
+    <p v-if="alarmsStale || !alarms.hasLoaded" class="muted">
+      {{ alarmsStale ? 'Alarm updates unavailable' : 'Checking alarms…' }}
+      <time v-if="alarms.checkedAt"> · {{ formatEventTime(alarms.checkedAt) }}</time>
+    </p>
+    <div v-for="alarm in active.slice(0, 2)" :key="alarm.id" class="alarm" :style="{borderColor: severityOf(alarm).color}">
+      <div class="alarm-status">
+        <span>{{ severityOf(alarm).label }}</span>
+        <span class="muted">{{ alarm.acknowledgedAt ? 'Acknowledged' : 'Not acknowledged' }}</span>
+      </div>
+      <RouterLink :to="{ name: 'events', query: { alarmId: alarm.id, robotId: robot.id } }"
+                  :title="alarm.code">{{ alarm.title || alarm.code }}</RouterLink>
+      <time :datetime="alarm.createdAt">{{ formatEventTime(alarm.createdAt) }}</time>
+    </div>
+    <button v-if="active.length > 2" class="all-alarms" @click="diagnostics = 'alarms'">Show all alarms</button>
+  </section>
 
   <section>
     <h3>{{ stale ? 'Last reported mission' : 'Current mission' }}</h3>
@@ -159,14 +178,6 @@ const placing = ref(false)
     <div class="line"><span>Last node</span><span>{{ robot.lastNodeId || '—' }}</span></div>
   </section>
 
-  <section v-if="active.length || alarms.error || !alarms.hasLoaded">
-    <h3>{{ alarms.error ? 'Last known alarms' : 'Active alarms' }} · {{ alarms.hasLoaded ? active.length : '—' }}</h3>
-    <p v-if="alarms.error || !alarms.hasLoaded" class="muted">{{ alarms.error ? 'Alarm updates unavailable' : 'Checking alarms…' }}</p>
-    <p v-for="alarm in active.slice(0, 2)" :key="alarm.id" class="alarm" :style="{borderColor: severityOf(alarm).color}">
-      <RouterLink :to="{ name: 'events', query: { alarmId: alarm.id, robotId: robot.id } }">{{ alarm.title }}</RouterLink>
-    </p>
-    <button v-if="active.length > 2" @click="diagnostics = 'alarms'">Show all alarms</button>
-  </section>
   <div class="actions">
     <NButton size="small" @click="diagnostics = 'overview'">Diagnostics</NButton>
     <slot name="actions" />
@@ -205,6 +216,8 @@ a:hover { text-decoration: underline; }
 .actions { flex-wrap: wrap; padding: 14px; }
 .command-status, .command-warning { padding: 0 14px 12px; }
 .command-warning { font-size: 12px; color: var(--ui-muted); }
-.alarm a:hover { text-decoration: underline; }
 .alarm { margin-top: 8px; padding-left: 9px; border-left: 2px solid; }
+.alarm-status { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px; font-size: 12px; }
+.alarm a { display: block; white-space: normal; overflow-wrap: anywhere; }
+.all-alarms { margin-top: 8px; }
 </style>

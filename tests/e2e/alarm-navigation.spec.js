@@ -10,7 +10,7 @@ const assembly = {
 const packing = { ...assembly, id: 'packing', name: 'Packing' }
 const offline = {
   id: 'AMR-07', name: 'Packing robot', manufacturer: 'AMR', serialNumber: '07',
-  lifecycle: 'ACTIVE', createdAt: stateAt, updatedAt: stateAt, graphPosition: null, info: null,
+  lifecycle: 'ACTIVE', createdAt: '2026-11-21T08:00:00Z', updatedAt: stateAt, graphPosition: null, info: null,
   availability: { state: 'OFFLINE' },
   status: {
     connection: 'CONNECTION_BROKEN', operatingMode: 'AUTOMATIC', localized: true,
@@ -122,6 +122,16 @@ test('an alarm opens the correct robot map and then its reported mission', async
   await mission.click()
   await expect(page).toHaveURL(/\/missions\?missionId=m-current$/)
   await expect(page.getByRole('dialog')).toContainText(currentMission.name)
+})
+
+test('an alarm from another registration keeps its history without linking to the replacement robot', async ({ page }) => {
+  await openEvents(page, { ...offline, registrationId: 'new' }, { ...alarm, registrationId: 'old' })
+  await page.getByRole('row').filter({ hasText: alarm.title }).click()
+  const panel = page.getByRole('dialog', { name: 'Alarm details' })
+  await expect(panel).toContainText('Robot registration unavailable')
+  await expect(panel.getByRole('link', { name: /Show on map|Robot details/ })).toHaveCount(0)
+  await expect(panel.getByRole('link', { name: 'Open mission' })).toHaveAttribute('href', /missionId=m-earlier/)
+  await expect(panel.getByRole('link', { name: 'Open in Journal' })).toHaveAttribute('href', /alarmId=al-offline/)
 })
 
 test('an alarm without a recorded mission or robot position opens details without a marker', async ({ page }) => {

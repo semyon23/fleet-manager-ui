@@ -46,12 +46,8 @@ export function liveGroups(fleet, staleStates, waiting, alarms) {
   return { counts, groups }
 }
 
-export function fleetRows(robots, maps, alarms) {
+export function fleetRows(robots, maps, activeByRobot) {
   const names = new Map(maps.map(m => [m.id, m.name]))
-  const counts = new Map()
-  for (const alarm of alarms || []) {
-    if (alarm.active && alarm.robotId) counts.set(alarm.robotId, (counts.get(alarm.robotId) || 0) + 1)
-  }
   function mapFields(robot) {
     const mapId = displayMapId(robot)
     return { mapId, map: names.get(mapId) || mapId, mismatch: mapMismatch(robot) }
@@ -63,7 +59,7 @@ export function fleetRows(robots, maps, alarms) {
     reasons: r.availability?.reasons?.map(reason => reason.message || reason.code).join('\n'),
     mode: r.operatingMode, ...mapFields(r),
     robot: r, battery: r.lastStateAt ? r.battery : null,
-    node: r.lastNodeId, mission: r.mission, alarms: alarms ? counts.get(r.id) || 0 : null,
+    node: r.lastNodeId, mission: r.mission, alarms: activeByRobot ? activeByRobot.get(r.id)?.items.length ?? 0 : null,
   }))
 }
 
@@ -89,6 +85,10 @@ export function sortFleet(rows, key, direction) {
 
 export function hasPosition(r) {
   return !!r?.mapId && r.positionInitialized && Number.isFinite(r.x) && Number.isFinite(r.y)
+}
+
+export function registrationOf({ id, registrationId, createdAt, manufacturer, serialNumber }) {
+  return { id, registrationId, createdAt, manufacturer, serialNumber }
 }
 
 export function sameRegistration(a, b) {

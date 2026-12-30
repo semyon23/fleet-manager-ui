@@ -1,6 +1,7 @@
 <script setup>
 import { availabilityOf } from '../lib/availability'
 import RobotBattery from './robots/RobotBattery.vue'
+import RobotAlarmSummary from './live/RobotAlarmSummary.vue'
 import { hasPosition } from '../lib/fleet'
 
 defineProps({
@@ -10,6 +11,8 @@ defineProps({
   unknown: Array,
   staleStates: Set,
   staleIds: Set,
+  alarmSummaries: Map,
+  alarmsStale: Boolean,
 })
 const filter = defineModel('filter')
 const query = defineModel('query')
@@ -19,8 +22,10 @@ const emit = defineEmits(['select', 'close'])
 <template>
   <aside id="live-map-robot-list" aria-label="Robots" @keydown.esc.stop="emit('close')">
     <div class="search">
-      <input v-model="query" type="search" aria-label="Search robots by ID, name, manufacturer, serial, label, load, mission or goal"
-             placeholder="Robot, load, mission, goal" title="ID, name, manufacturer, serial number, label, load ID, mission ID or goal" />
+      <input v-model="query" type="search"
+             :aria-label="alarmSummaries ? 'Search robots by ID, alarm title or code' : 'Search robots by ID, name, manufacturer, serial, label, load, mission or goal'"
+             :placeholder="alarmSummaries ? 'Robot, alarm or code' : 'Robot, load, mission, goal'"
+             :title="alarmSummaries ? 'Robot, alarm title or code' : 'ID, name, manufacturer, serial number, label, load ID, mission ID or goal'" />
       <button title="Close robot list" aria-label="Close robot list" @click="emit('close')">×</button>
     </div>
     <select v-model="filter" aria-label="Robot activity">
@@ -32,6 +37,7 @@ const emit = defineEmits(['select', 'close'])
       <option value="charging">Charging now</option>
       <option value="manual">Manual</option>
     </select>
+    <p v-if="alarmSummaries && alarmsStale && robots.length" class="last-known" role="status">Last known alarms</p>
     <ul v-if="robots.length" aria-label="Fleet robots">
       <li v-for="robot in robots" :key="robot.id">
         <button :aria-pressed="robot.id === selectedId" :title="robot.id" @click="emit('select', robot.id)">
@@ -40,6 +46,7 @@ const emit = defineEmits(['select', 'close'])
           <span class="state"><i :style="{background: availabilityOf(robot).color}"></i>{{ availabilityOf(robot).label }}</span>
           <span class="map-id">{{ !hasPosition(robot) ? 'No position' :
             staleIds.has(robot.id) || staleStates.has(robot.id) ? 'Last known' : robot.mapId }}</span>
+          <RobotAlarmSummary v-if="alarmSummaries" :summary="alarmSummaries.get(robot.id)" />
         </button>
       </li>
     </ul>
@@ -86,4 +93,5 @@ button[aria-pressed=true] { box-shadow: inset 3px 0 var(--ui-primary); }
 .state { display: flex; align-items: center; gap: 6px; }
 .state i { width: 7px; height: 7px; border-radius: 50%; }
 p { padding: 12px; }
+.last-known { padding: 3px 12px 7px; color: light-dark(#895300, #f3bf66); }
 </style>

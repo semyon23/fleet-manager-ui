@@ -1,5 +1,6 @@
 <script setup>
 import { computed } from 'vue'
+import { alarmSummaryText } from '../../lib/liveAlarms'
 import { robotLook } from '../../lib/robotLook'
 import { percent } from '../../lib/factsheet'
 import { routeColorFor } from '../../lib/robotRoutes'
@@ -10,14 +11,33 @@ defineEmits(['select'])
 const props = defineProps({
   robot: { type: Object, required: true },
   x: Number, y: Number, unit: Number, length: Number,
-  selected: Boolean, stale: Boolean, stateStale: Boolean, alarm: Boolean, flag: String,
+  selected: Boolean, stale: Boolean, stateStale: Boolean, flag: String,
+  alarm: Object, alarmsStale: Boolean,
   names: Boolean, nameAt: String, missionAt: String,
 })
 const look = computed(() => robotLook(props.robot))
+const alarmIcons = {
+  CRITICAL: { shape: 'M-3-8H3L8-3V3L3 8H-3L-8 3V-3Z', symbol: 'M-2-4V1M-2 2.5V4M2-4V1M2 2.5V4' },
+  ERROR: { shape: 'M0-8A8 8 0 1 1 0 8A8 8 0 1 1 0-8Z', symbol: 'M0-4V1M0 2.5V4' },
+  WARNING: { shape: 'M0-9 9 7H-9Z', symbol: 'M0-3V1M0 2.5V4' },
+  INFO: { shape: 'M-7-7H7V7H-7Z', symbol: 'M0-4V-2.5M0-1V4' },
+}
+const alarmIcon = computed(() => alarmIcons[props.alarm?.primary.severity])
+const alarmDescription = computed(() => {
+  if (!props.alarm) return
+  return (props.alarmsStale ? 'Last known alarms · ' : '') + alarmSummaryText(props.alarm)
+})
+const alarmCount = computed(() => {
+  const count = props.alarm?.items.length ?? 0
+  if (count < 2) return ''
+  return count > 99 ? '99+' : String(count)
+})
+const countWidth = computed(() => 8 + alarmCount.value.length * 7)
 const title = computed(() => {
   const { id, model, battery, mission } = props.robot
   const charge = battery == null ? '' : (props.stateStale ? 'Last battery ' : '') + percent(battery)
-  return [id, model, look.value.label, charge, mission, props.flag === 'Stale' && 'Stale position'].filter(Boolean).join(' · ')
+  return [id, model, look.value.label, charge, mission, props.flag === 'Stale' && 'Stale position',
+    alarmDescription.value].filter(Boolean).join(' · ')
 })
 const labelWidth = computed(() => 18 + props.robot.id.length * 7.3)
 const mission = computed(() => {
@@ -30,7 +50,7 @@ const missionWidth = computed(() => 14 + (mission.value?.length || 0) * 6.7)
 <template>
   <g class="robot-marker" :class="{stale}" role="button" tabindex="0"
      :style="{ transform: `translate(${x}px, ${y}px)`, '--route-color': routeColorFor(robot.id) }"
-     :aria-label="`${robot.id} · ${look.label}`" :aria-pressed="selected"
+     :aria-label="`${robot.id} · ${look.label}`" :aria-pressed="selected" :aria-description="alarmDescription"
      @click.stop="$emit('select', robot.id)" @keydown.enter.prevent="$emit('select', robot.id)"
      @keydown.space.prevent="$emit('select', robot.id)">
     <title>{{ title }}</title>
@@ -66,15 +86,34 @@ const missionWidth = computed(() => 14 + (mission.value?.length || 0) * 6.7)
         <text y="4">{{ flag }}</text>
       </g>
     </g>
-    <g v-if="alarm" :transform="`translate(${-length * .48} ${-length * .41}) scale(${unit})`">
-      <circle r="7" fill="#b8392d" stroke="var(--ui-surface)" />
-      <path d="M0-4V1M0 2.5V4" stroke="white" stroke-width="1.7" />
+    <g v-if="alarm" class="robot-alarm" :data-severity="alarm.primary.severity"
+       :data-unacknowledged="alarm.unacknowledged" :data-count="alarm.items.length" :data-stale="alarmsStale"
+       :transform="`translate(${-length * .52} ${-length * .4}) scale(${unit})`">
+      <title>{{ alarmDescription }}</title>
+      <g v-if="alarmCount">
+        <rect :x="-countWidth - 8" y="-7" :width="countWidth + 7" height="14" rx="4"
+              fill="var(--ui-surface)" stroke="var(--ui-border)" />
+        <text :x="-countWidth / 2 - 8" y="4">{{ alarmCount }}</text>
+      </g>
+      <path :d="alarmIcon.shape" fill="var(--fill)" stroke="var(--rim)" stroke-width="1.5" stroke-linejoin="round" />
+      <path :d="alarmIcon.symbol" stroke="var(--symbol)" stroke-width="2" />
     </g>
   </g>
 </template>
 
 <style scoped>
 .robot-marker { cursor: pointer; }
+.robot-alarm { --badge: #c4452a; --fill: var(--badge); --symbol: white; --rim: var(--ui-surface); }
+.robot-alarm[data-severity="CRITICAL"] { --badge: #bd2143; }
+.robot-alarm[data-severity="WARNING"] { --badge: #efb343; --symbol: #382706; }
+.robot-alarm[data-severity="INFO"] { --badge: #306bb0; }
+.robot-alarm[data-unacknowledged="0"] {
+  --fill: var(--ui-surface);
+  --rim: light-dark(color-mix(in srgb, var(--badge) 72%, black), color-mix(in srgb, var(--badge) 65%, white));
+  --symbol: var(--rim);
+}
+.robot-alarm[data-stale="true"] { opacity: .7; }
+.robot-alarm text { font-variant-numeric: tabular-nums; font-weight: 500; }
 text { text-anchor: middle; font: 11px var(--font-sans); fill: var(--ui-text); }
 .waiting text { fill: light-dark(#895300, #f3bf66); }
 .robot-name text { font-size: 12px; }

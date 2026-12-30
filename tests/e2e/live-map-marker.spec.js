@@ -190,6 +190,7 @@ test('Live Map alarm counter includes each registered robot with an active alarm
   fleet[1].assignedMapId = map.id
   fleet[1].status.localized = false
   const createdAt = '2026-01-01T12:00:00Z'
+  for (const robot of fleet) robot.createdAt = '2025-12-01T12:00:00Z'
   const handledAt = '2026-01-01T12:01:00Z'
   const alarm = {
     id: 'a1', severity: 'ERROR', source: 'ROBOT', code: 'LIFT', title: 'Lift blocked', detail: '',

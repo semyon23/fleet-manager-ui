@@ -1,13 +1,18 @@
 import { defineStore } from 'pinia'
-import { ref, shallowRef, computed } from 'vue'
-import { startEventPolling } from '../composables/useEventPolling'
+import { ref, shallowRef, computed, watch } from 'vue'
+import { eventSeconds, startEventPolling } from '../composables/useEventPolling'
 import { mergeById, sortAlarms, badgeOf } from '../lib/alarms'
+import { alarmOwners, matchesAlarmRegistration, summarizeActiveAlarms } from '../lib/liveAlarms'
+import { freshnessLimit } from '../lib/livePositions'
+import { useRobotsStore } from './robots'
 
 /**
  * Открытые тревоги (контракт 8.3): неподтверждённые и активные — для значка в шапке и вкладки Alarms.
  * Общий опрос из App.vue, пока вкладка браузера видна (9.1).
  */
 export const useAlarmsStore = defineStore('alarms', () => {
+  const fleet = useRobotsStore()
+  const owners = shallowRef(new Map())
   const acknowledging = ref(false)
   const checkedAt = ref(null)
   const snapshot = shallowRef(null)
@@ -17,9 +22,27 @@ export const useAlarmsStore = defineStore('alarms', () => {
 
   const hasLoaded = computed(() => snapshot.value !== null)
   const open = computed(() => snapshot.value ? mergeById(snapshot.value.unacknowledged, snapshot.value.active) : [])
-  const activeRobotIds = computed(() => new Set((snapshot.value?.active || []).map(a => a.robotId).filter(Boolean)))
+  const activeByRobot = computed(() => summarizeActiveAlarms(snapshot.value?.active || [], fleet.byId, owners.value))
   const sorted = computed(() => sortAlarms(open.value))
   const badge = computed(() => badgeOf(open.value))
+
+  function hasCurrentRobot(alarm) {
+    return matchesAlarmRegistration(alarm, fleet.byId.get(alarm.robotId), owners.value.get(alarm.id))
+  }
+
+  function staleAt(now) {
+    return !!error.value || (hasLoaded.value && now - checkedAt.value >= freshnessLimit(eventSeconds.value))
+  }
+
+  function publish(active, unacknowledged, atRequest) {
+    owners.value = alarmOwners(active, fleet.byId, owners.value, atRequest)
+    snapshot.value = { active, unacknowledged }
+  }
+
+  // Reconcile legacy alarms when the independently polled fleet catches up.
+  watch(() => fleet.byId, robots => {
+    if (snapshot.value?.active.length) owners.value = alarmOwners(snapshot.value.active, robots, owners.value)
+  }, { flush: 'sync' })
 
   async function loadPages(listAlarms, filter, request) {
     const items = []
@@ -39,6 +62,7 @@ export const useAlarmsStore = defineStore('alarms', () => {
   async function refresh() {
     if (pending || acknowledging.value || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return
     const request = Symbol()
+    const atRequest = fleet.byId
     pending = request
     try {
       const api = await import('../api')   // лениво — как в сторе роботов
@@ -48,7 +72,7 @@ export const useAlarmsStore = defineStore('alarms', () => {
         loadPages(api.alarms.listAlarms, { active: 'true' }, request),
       ])
       if (request !== pending) return
-      snapshot.value = { unacknowledged: unacked, active }
+      publish(active, unacked, atRequest)
       checkedAt.value = Date.now()
       error.value = null
     } catch (e) {
@@ -92,10 +116,8 @@ export const useAlarmsStore = defineStore('alarms', () => {
       await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker))
       if (snapshot.value && updated.size) {
         const keep = a => !updated.has(a.id)
-        snapshot.value = {
-          active: [...snapshot.value.active.filter(keep), ...[...updated.values()].filter(a => a.active)],
-          unacknowledged: snapshot.value.unacknowledged.filter(keep),
-        }
+        publish([...snapshot.value.active.filter(keep), ...[...updated.values()].filter(a => a.active)],
+          snapshot.value.unacknowledged.filter(keep))
       }
       return { updated, failed }
     } finally {
@@ -109,6 +131,6 @@ export const useAlarmsStore = defineStore('alarms', () => {
     return updated.get(id)
   }
 
-  return { snapshot, hasLoaded, open, activeRobotIds, sorted, badge, error, checkedAt,
+  return { snapshot, hasLoaded, open, activeByRobot, sorted, badge, error, checkedAt, staleAt, hasCurrentRobot,
     refresh, startPolling, stopPolling, acknowledging, ack, ackMany }
 })
