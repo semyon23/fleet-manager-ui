@@ -40,7 +40,11 @@ test('Events shows the local date and time before each alarm and journal entry',
   await page.route('**/api/**', route => {
     const { pathname, searchParams } = new URL(route.request().url())
     const alarmId = searchParams.get('alarmId')
-    const events = [raised, saved].filter(e => !alarmId || e.alarmId === alarmId)
+    const commands = ['PAUSED', 'RESUMED', 'POSITION'].map((type, i) => ({
+      id: 5 - i, at: alarm.createdAt, source: 'ROBOT', type, robotId: alarm.robotId,
+      alarmId: null, missionId: null, mapId: 'WH', nodeId: 'P1',
+    }))
+    const events = [...commands, raised, saved].filter(e => !alarmId || e.alarmId === alarmId)
     const responses = {
       '/api/health': { status: 'OK' },
       '/api/fms/robots': [],
@@ -67,4 +71,8 @@ test('Events shows the local date and time before each alarm and journal entry',
   await page.getByRole('button', { name: 'Journal', exact: true }).click()
   await expectTimestampFirst(page, raisedTitle, raised.at, today)
   await expectTimestampFirst(page, 'Map saved', saved.at, '22/11/2026 22:12:08')
+  for (const action of ['Pause', 'Resume', 'Position']) {
+    await expectTimestampFirst(page, action + ' command sent', alarm.createdAt, today)
+  }
+  await expect(page.getByRole('table', { name: 'Journal' })).toContainText('P1 · WH')
 })

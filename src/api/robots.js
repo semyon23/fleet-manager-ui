@@ -62,12 +62,12 @@ export async function deleteRobot(id, { force = false } = {}) {
 // 202 — команда отправлена; результат виден в status.paused при следующем опросе
 export async function pauseRobot(id) {
   if (getMockMode()) return withMockDelay(mocks.setPaused(id, true))
-  return request('POST', `${path(id)}/pause`)
+  return request('POST', `${path(id)}/pause`, { singleAttempt: true })
 }
 
 export async function resumeRobot(id) {
   if (getMockMode()) return withMockDelay(mocks.setPaused(id, false))
-  return request('POST', `${path(id)}/resume`)
+  return request('POST', `${path(id)}/resume`, { singleAttempt: true })
 }
 
 // Робот стоит на узле nodeId карты mapId: fms шлёт ему VDA initializePosition с координатами узла.
@@ -77,5 +77,5 @@ export async function setPosition(id, { mapId, nodeId, theta }) {
   const body = { mapId, nodeId }
   if (theta !== undefined && theta !== null) body.theta = theta
   if (getMockMode()) return withMockDelay(mocks.setPosition(id, body))
-  return request('POST', `${path(id)}/position`, { body })
+  return request('POST', `${path(id)}/position`, { body, singleAttempt: true })
 }

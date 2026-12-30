@@ -39,11 +39,11 @@ function robotLine(e) {
         color: e.cleared ? '#22c55e' : (SEVERITY[{ URGENT: 'ERROR', FATAL: 'CRITICAL' }[e.level] || e.level]?.color || '#ef4444'),
       }
     case 'POSITION':
-      return { title: 'Placed on node', detail: `${e.nodeId} · ${e.mapId}`, color: '#3b82f6' }
+      return { title: 'Position command sent', detail: `${e.nodeId} · ${e.mapId}`, color: '#3b82f6' }
     case 'PAUSED':
-      return { title: 'Paused by operator', detail: '', color: AVAILABILITY.PAUSED.color }
+      return { title: 'Pause command sent', detail: '', color: '#3b82f6' }
     case 'RESUMED':
-      return { title: 'Resumed by operator', detail: '', color: '#3b82f6' }
+      return { title: 'Resume command sent', detail: '', color: '#3b82f6' }
     case 'REGISTERED':
       return { title: 'Registered', detail: `${e.manufacturer} · ${e.serialNumber}`, color: '#3b82f6' }
     case 'DELETED':

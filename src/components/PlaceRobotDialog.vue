@@ -2,22 +2,25 @@
 import { ref, shallowRef, computed, watch, onUnmounted } from 'vue'
 import { NModal, NSelect, NInputNumber, NButton } from 'naive-ui'
 import { getMap } from '../api/maps'
-import { getRobot, setPosition } from '../api/robots'
+import { getRobot } from '../api/robots'
 import { useMapsStore } from '../stores/maps'
 import { useRobotsStore } from '../stores/robots'
+import { useRobotCommands } from '../stores/robotCommands'
 import { usePositionStatus } from '../composables/usePositionStatus'
 import { stateIsFresh } from '../lib/livePositions'
 import { useBackendHealth } from '../composables/useBackendHealth'
 import { assignmentLocked, mapChoices } from '../lib/robotMaps'
-import { headingFromPoint, localizationReport, placementTarget } from '../lib/robotPlacement'
+import { atTarget, headingFromPoint, placementTarget } from '../lib/robotPlacement'
 import { selectableNodes } from '../lib/mapInspection'
 import { radToDeg } from '../lib/geometry'
 import MapNodePicker from './maps/MapNodePicker.vue'
+import CommandStatus from './robots/CommandStatus.vue'
 
 const props = defineProps({ robot: { type: Object, required: true } })
 const emit = defineEmits(['close'])
 const maps = useMapsStore()
 const robots = useRobotsStore()
+const commands = useRobotCommands()
 const { now } = usePositionStatus()
 const { robotMapAssignment } = useBackendHealth()
 const { id, createdAt, manufacturer, serialNumber, assignedMapId } = props.robot
@@ -31,19 +34,18 @@ const pointing = ref(false)
 const error = ref('')
 const submitting = ref(false)
 const sent = shallowRef(null)
-const expired = ref(false)
 const locked = computed(() => submitting.value || !!sent.value)
+const positionOutdated = computed(() => sent.value?.phase === 'observed' && (
+  robots.lastPollError || !stateIsFresh(props.robot, now.value.getTime(), robots.pollSeconds) ||
+  props.robot.driving || !atTarget(props.robot, sent.value.command) ||
+  maps.saved(sent.value.command.mapId)?.version > sent.value.mapVersion
+))
 const nodes = computed(() => map.value && selectableNodes(map.value))
 const node = computed(() => nodes.value?.nodes.get(nodeId.value))
 const preview = computed(() => heading.value ?? (node.value?.raw.theta != null ? radToDeg(node.value.raw.theta) : null))
 const nodeOptions = computed(() => nodes.value?.items.map(p => ({ label: p.name, value: p.id })) || [])
-const report = computed(() => {
-  if (!sent.value || robots.lastPollError) return null
-  return changed(props.robot) ? 'Robot or assignment changed. Check the latest state.' : localizationReport(props.robot, sent.value)
-})
-let refresh, timeout
 let closed = false
-onUnmounted(() => { closed = true; clearTimeout(refresh); clearTimeout(timeout) })
+onUnmounted(() => { closed = true })
 
 function changed(robot) {
   return Object.keys(initial).some(key => robot[key] !== initial[key])
@@ -53,6 +55,7 @@ function blocked(robot, time = Date.now()) {
   if (!robot || changed(robot)) {
     return 'Robot or assignment changed. Reopen this dialog.'
   }
+  if (commands.blocked(robot, 'position')) return 'Check the previous command in Robot details.'
   if (robotMapAssignment.value !== false && !robot.assignedMapId) return 'Assign a map in Configuration first.'
   if (robot.assignedMapId && robot.assignedMapId !== mapId.value) return 'Check the assigned map.'
   if (robot.lifecycle !== 'ACTIVE' || robot.connection !== 'ONLINE' || assignmentLocked(robot) || robots.lastPollError) {
@@ -101,7 +104,7 @@ async function submit() {
   submitting.value = true
   error.value = ''
   const target = placementTarget(map.value, node.value, heading.value)
-  let request
+  const track = props.robot.track
   try {
     const [current, fresh] = await Promise.all([getMap(mapId.value), getRobot(initial.id)])
     if (closed) return
@@ -113,22 +116,14 @@ async function submit() {
     }
     error.value = blocked(fresh) || blocked(robots.byId.get(initial.id))
     if (error.value) return
-    request = { ...target, previousState: fresh.lastStateAt, sentAt: Date.now() }
-    await setPosition(initial.id, target.command)
-    sent.value = request
-  } catch (e) {
-    if (request && ['NETWORK', 'TIMEOUT'].includes(e.code)) {
-      sent.value = request
-      error.value = 'No response. Check telemetry before repeating the command.'
-    } else {
-      error.value = e.details ? Object.values(e.details).join(' · ') : e.message || 'Position request failed.'
+    if (robots.byId.get(initial.id).track === track) {
+      sent.value = commands.send(fresh, 'position', { ...target, mapVersion: current.version })
     }
+    if (!sent.value) error.value = 'Robot state changed. Check the latest state before placing.'
+  } catch (e) {
+    error.value = e.details ? Object.values(e.details).join(' · ') : e.message || 'Position request failed.'
   } finally {
     submitting.value = false
-    if (!closed && sent.value) {
-      refresh = setTimeout(robots.pollOnce, 1000)
-      timeout = setTimeout(() => { expired.value = true }, Math.max(15000, robots.pollSeconds * 2000))
-    }
   }
 }
 </script>
@@ -179,8 +174,9 @@ async function submit() {
       <div class="actions">
         <div>
           <p v-if="error" role="alert" class="warning">{{ error }}</p>
-          <p v-if="sent" role="status">{{ report || (expired ? 'Localization unconfirmed. Check the robot state.' :
-            (error ? 'Waiting for telemetry…' : 'Command sent. Waiting for a new robot state…')) }}</p>
+          <p v-if="sent && (changed(robot) || robot.lifecycle !== 'ACTIVE')" role="status">Robot or assignment changed. Check the latest state.</p>
+          <p v-else-if="positionOutdated" role="status">Reported position is no longer current. Check the robot state.</p>
+          <CommandStatus v-else-if="sent" :entry="sent" />
           <p v-else-if="blockedReason || (map && !nodeOptions.length)" class="warning">{{ blockedReason || 'No nodes on this map.' }}</p>
         </div>
         <NButton :disabled="submitting" @click="emit('close')">{{ sent ? 'Close' : 'Cancel' }}</NButton>

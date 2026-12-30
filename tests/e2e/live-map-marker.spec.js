@@ -759,6 +759,7 @@ test('Live guidance separates the released end, next node and goal and drops obs
 
 test('Last known progress stays on the graph and a new release restores live guidance', async ({page}) => {
   const data = trafficFixture()
+  await page.clock.setFixedTime(new Date(data.fleet[0].status.lastStateAt))
   const route = data.routes[0]
   route.progressSource = 'last_known'
   await openLiveMap(page,data.fleet,data)
@@ -834,6 +835,7 @@ function inspectionFixture() {
 
 test('Live inspection combines fleet filters, numbered stops, follow and route visibility', async ({page}) => {
   const data = inspectionFixture()
+  await page.clock.setFixedTime(new Date(data.fleet[0].status.lastStateAt))
   await page.setViewportSize({width:1366, height:768})
   await openLiveMap(page, data.fleet, data)
   await page.getByRole('button', {name:'Busy (2)'}).click()

@@ -373,6 +373,7 @@ test('Work map changes only the robot and a mismatch excludes it from mission se
 })
 
 test('Work map placement checks the published version and waits for a new state after 202', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))
   let published
   const { fleet, commands } = await open(page, (data, robots) => {
     enableMaps(data, robots)
@@ -399,6 +400,8 @@ test('Work map placement checks the published version and waits for a new state 
   expect(commands).toEqual([['POST', '/api/fms/robots/AMR-02/position', { mapId: 'm1', nodeId: 'p1', theta: Math.PI / 2 }]])
   Object.assign(fleet[0].status, { lastStateAt: new Date().toISOString(), pose: { mapId: 'm1', x: 6, y: 8, theta: Math.PI / 2 } })
   await expect(modal.getByRole('status')).toContainText('Localized at p1 · Offset 0.00 m', { timeout: 8000 })
+  Object.assign(fleet[0].status, { connection: 'OFFLINE', localized: false })
+  await expect(modal.getByRole('status')).toContainText('Reported position is no longer current')
   expect(commands).toHaveLength(1)
 })
 
@@ -462,6 +465,112 @@ test('Placement expires inside the dialog and rechecks the REST State before POS
   await place.click()
   await expect(dialog.getByRole('alert')).toContainText('Waiting for a new robot state')
   expect(commands).toHaveLength(0)
+})
+
+for (const theme of ['light', 'dark']) {
+  test('A robot command follows its robot across screens and waits for a new State · ' + theme, async ({ page }) => {
+    const time = Date.now()
+    await page.clock.setFixedTime(new Date(time))
+    await page.setViewportSize({ width: theme === 'light' ? 1366 : 1100, height: 768 })
+    await page.addInitScript(mode => {
+      localStorage.setItem('fm.theme', mode)
+      localStorage.setItem('fm.fleet.pollSeconds', '1')
+    }, theme)
+    const { fleet, commands } = await open(page, (data, bots) => {
+      enableMaps(data, bots)
+      bots[0].status.lastStateAt = new Date(time - 500).toISOString()
+    })
+    await page.locator('tbody').getByText('AMR-02').click()
+    const button = name => page.getByRole('button', { name, exact: true })
+    const notice = page.locator('.command-status')
+    await button('Pause').click()
+    await expect(notice).toContainText('Pause sent. Waiting')
+    await expect(button('Pause')).toBeDisabled()
+    await expect(button('Place on node')).toBeDisabled()
+    await page.getByText('Show on map').click()
+    await expect(page.locator('#live-map-robot-details .command-status')).toContainText('Pause sent')
+    fleet[0].status.paused = true
+    await page.waitForResponse('**/api/fms/robots')
+    await expect(notice).toContainText('Waiting')
+    await page.goBack()
+    await expect(button('Resume')).toBeDisabled()
+    fleet[0].status.lastStateAt = new Date(time).toISOString()
+    await expect(notice).toHaveText('Robot paused')
+    await button('Resume').click()
+    await expect(notice).toContainText('Resume sent')
+    await expect(button('Resume')).toBeDisabled()
+    await page.clock.setFixedTime(new Date(time + 1200))
+    Object.assign(fleet[0].status, { paused: false, lastStateAt: new Date(time + 1000).toISOString() })
+    await expect(notice).toContainText('Robot reports pause cleared')
+    await expect(button('Pause')).toBeEnabled()
+    expect(commands.map(row => row[1])).toEqual(['/api/fms/robots/AMR-02/pause', '/api/fms/robots/AMR-02/resume'])
+    expect(await notice.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  })
+}
+
+test('Closing the placement dialog keeps the pending target and prevents a duplicate POST', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))
+  const { fleet, commands } = await open(page, enableMaps)
+  await page.locator('tbody').getByText('AMR-02').click()
+  const place = page.getByRole('button', { name: 'Place on node' })
+  await place.click()
+  const dialog = page.getByRole('dialog')
+  await dialog.locator('[data-node="p1"]').click()
+  await dialog.getByRole('button', { name: 'Place', exact: true }).click()
+  await expect(dialog.getByRole('status')).toContainText('Waiting for a new robot state')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(place).toBeDisabled()
+  await page.getByText('Show on map').click()
+  await expect(place).toBeDisabled()
+  const notice = page.locator('#live-map-robot-details .command-status')
+  Object.assign(fleet[0].status, { lastNodeId: 'p2', lastStateAt: new Date().toISOString() })
+  await expect(notice).toContainText('Reported location differs')
+  await expect(place).toBeDisabled()
+  Object.assign(fleet[0].status, { lastNodeId: 'p1', lastStateAt: new Date().toISOString(),
+    pose: { mapId: 'm1', x: 6, y: 8, theta: 0 } })
+  await expect(notice).toContainText('Localized at p1 · Offset 0.00 m')
+  await expect(place).toBeEnabled()
+  expect(commands).toHaveLength(1)
+})
+
+test('Rejection and lost POST response stay distinct and never replay the command', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))
+  await open(page, enableMaps)
+  await page.locator('tbody').getByText('AMR-02').click()
+  const pause = page.getByRole('button', { name: 'Pause', exact: true })
+  const notice = page.locator('.command-status')
+  let calls = 0
+  await page.route('**/robots/AMR-02/pause', route => ++calls === 1
+    ? route.fulfill({ status: 409, json: { code: 'INVALID_STATE', message: 'Robot unavailable' } })
+    : route.abort('failed'))
+  await pause.click()
+  await expect(notice).toContainText('Command rejected · Robot unavailable')
+  await pause.click()
+  await expect(notice).toContainText('Result unknown')
+  await expect(pause).toBeDisabled()
+  await page.waitForResponse('**/api/fms/robots')
+  await notice.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(pause).toBeEnabled()
+  expect(calls).toBe(2)
+})
+
+test('A 401 response cannot replay a command, even when a refresh token exists', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('fm.auth.refreshToken./api', 'test-only'))
+  await open(page, enableMaps)
+  const calls = []
+  await page.route('**/api/auth/refresh', route => {
+    calls.push('refresh')
+    return route.fulfill({ json: { token: 'test-only' } })
+  })
+  await page.route('**/robots/AMR-02/pause', route => {
+    calls.push('pause')
+    return route.fulfill({ status: calls.length === 1 ? 401 : 202, json: {} })
+  })
+  await page.locator('tbody').getByText('AMR-02').click()
+  await page.getByRole('button', { name: 'Pause', exact: true }).click()
+  await expect(page.locator('.command-status')).toContainText('Command rejected')
+  expect(calls).toEqual(['pause'])
 })
 
 test('Work map stays unassigned if a server silently ignores the assignment', async ({ page }) => {

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, toRaw } from 'vue'
 import { useRobotsStore } from '../../stores/robots'
+import { useRobotCommands } from '../../stores/robotCommands'
 import { usePositionStatus } from '../../composables/usePositionStatus'
 import { positionInfo, positionAge } from '../../lib/livePositions'
 import { NButton, NModal } from 'naive-ui'
@@ -11,6 +12,7 @@ import { severityOf } from '../../lib/alarms'
 import { formatEventTime } from '../../lib/journal'
 import FleetStatusTag from '../FleetStatusTag.vue'
 import DiagnosticsPanel from '../robots/DiagnosticsPanel.vue'
+import CommandStatus from '../robots/CommandStatus.vue'
 import { useBackendHealth } from '../../composables/useBackendHealth'
 import { assignmentLocked, displayMapId, mapMismatch } from '../../lib/robotMaps'
 import PlaceRobotDialog from '../PlaceRobotDialog.vue'
@@ -31,6 +33,8 @@ const props = defineProps({
 defineEmits(['locate'])
 const alarms = useAlarmsStore()
 const robots = useRobotsStore()
+const commands = useRobotCommands()
+const command = computed(() => commands.entries.get(props.robot.id))
 const { now } = usePositionStatus()
 const position = computed(() => positionInfo(toRaw(props.robot), now.value.getTime(), robots.pollSeconds))
 const active = computed(() => alarms.sorted.filter(a => a.active && a.robotId === props.robot.id))
@@ -172,8 +176,9 @@ const placing = ref(false)
   <div class="actions">
     <NButton size="small" @click="diagnostics = 'overview'">Diagnostics</NButton>
     <slot name="actions" />
-    <NButton size="small" :disabled="stale || assignmentLocked(robot) || robot.lifecycle !== 'ACTIVE'" @click="placing = true">Place on node</NButton>
+    <NButton size="small" :disabled="stale || assignmentLocked(robot) || robot.lifecycle !== 'ACTIVE' || commands.blocked(robot, 'position')" @click="placing = true">Place on node</NButton>
   </div>
+  <CommandStatus v-if="command && !placing" :entry="command" dismissible @dismiss="commands.dismiss(robot.id)" />
   <p v-if="stale" class="command-warning">
     {{ robot.paused ? 'Resume and placement require' : 'Placement requires' }} a new robot state.
   </p>
@@ -204,7 +209,8 @@ a:hover { text-decoration: underline; }
 .stops button:disabled, .stops small { color: var(--ui-muted); cursor: default; }
 .stops small { display: block; font-size: 12px; }
 .actions { flex-wrap: wrap; padding: 14px; }
-.command-warning { font-size: 12px; color: var(--ui-muted); padding: 0 14px 12px; }
+.command-status, .command-warning { padding: 0 14px 12px; }
+.command-warning { font-size: 12px; color: var(--ui-muted); }
 .alarm a:hover { text-decoration: underline; }
 .alarm { margin-top: 8px; padding-left: 9px; border-left: 2px solid; }
 </style>

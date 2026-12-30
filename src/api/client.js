@@ -54,6 +54,7 @@ export class ApiError extends Error {
  * @param {object} [options.headers] — доп. заголовки
  * @param {import('zod').ZodSchema} [options.schema] — Zod-схема для парсинга ответа
  * @param {number} [options.timeoutMs=15000]
+ * @param {boolean} [options.singleAttempt] Do not replay a robot command on redirect or token refresh.
  * @returns {Promise<any>}
  */
 export async function request(method, path, options = {}) {
@@ -74,6 +75,7 @@ export async function request(method, path, options = {}) {
     res = await fetch(url, {
       method,
       headers,
+      redirect: options.singleAttempt ? 'error' : 'follow',
       body: options.body != null ? JSON.stringify(options.body) : undefined,
       signal: controller.signal,
     })
@@ -85,7 +87,7 @@ export async function request(method, path, options = {}) {
   clearTimeout(timer)
 
   // 401 → пробуем refresh + повторить один раз
-  if (res.status === 401 && path !== '/auth/refresh' && getRefreshToken()) {
+  if (!options.singleAttempt && res.status === 401 && path !== '/auth/refresh' && getRefreshToken()) {
     const refreshed = await tryRefresh()
     if (refreshed) return request(method, path, options)
   }
@@ -100,8 +102,8 @@ export async function request(method, path, options = {}) {
     )
   }
 
-  // 204 No Content
-  if (res.status === 204) return null
+  // Control may return an empty 202. The result is observed in a later State.
+  if (res.status === 204 || (options.singleAttempt && res.status === 202)) return null
 
   const data = await res.json()
   if (options.schema) {

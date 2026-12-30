@@ -2,17 +2,16 @@
 import { useListReturn } from '../composables/useListReturn'
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { NButton, NInput, NSelect, useMessage } from 'naive-ui'
+import { NButton, NInput, NSelect } from 'naive-ui'
 import { useRobotsStore } from '../stores/robots'
+import { useRobotCommands } from '../stores/robotCommands'
 import { useMapsStore } from '../stores/maps'
 import { useAlarmsStore } from '../stores/alarms'
 import { useSelectedRobotMission } from '../composables/useSelectedRobotMission'
 import { usePositionStatus } from '../composables/usePositionStatus'
-import { stateIsFresh } from '../lib/livePositions'
 import { AVAILABILITY_OPTIONS } from '../lib/availability'
-import { fleetRows, filterFleet, connectionErrorText, hasPosition, isLastReported } from '../lib/fleet'
+import { fleetRows, filterFleet, hasPosition, isLastReported } from '../lib/fleet'
 import { diagnoseRobot } from '../lib/robotDiagnostics'
-import { pauseRobot, resumeRobot } from '../api/robots'
 import FleetStatusCounters from '../components/FleetStatusCounters.vue'
 import FleetTable from '../components/robots/FleetTable.vue'
 import RobotDetails from '../components/live/RobotDetails.vue'
@@ -23,7 +22,7 @@ const maps = useMapsStore()
 const alarms = useAlarmsStore()
 const route = useRoute()
 const router = useRouter()
-const msg = useMessage()
+const commands = useRobotCommands()
 const rows = computed(() => fleetRows(store.robots, maps.maps, alarms.hasLoaded ? alarms.sorted : null))
 const alarmCount = computed(() => alarms.hasLoaded ? rows.value.filter(r => r.alarms).length : null)
 const defaults = () => ({ search: '', states: [], map: null, mode: null, load: null, withAlarms: false })
@@ -66,31 +65,16 @@ watch(filters, () => {
 })
 const { staleStates } = usePositionStatus()
 const stale = computed(() => !selected.value || staleStates.value.has(selected.value.id))
+const action = computed(() => selected.value?.paused ? 'resume' : 'pause')
 const commandBlocked = computed(() => !selected.value || selected.value.lifecycle !== 'ACTIVE' ||
-  isLastReported(selected.value, store.lastPollError) || (selected.value.paused && stale.value))
+  isLastReported(selected.value, store.lastPollError) || (selected.value.paused && stale.value) ||
+  commands.blocked(selected.value, action.value))
 const snapshot = useSelectedRobotMission(() => selected.value?.lastStateAt && !stale.value ? selected.value : null)
 const diagnosis = computed(() => diagnoseRobot(selected.value, snapshot.value.mission, { pollError: !!store.lastPollError, stale: stale.value }))
 const configuring = ref(false)
 const registering = ref(false)
-const pending = ref(false)
 watch(() => selected.value?.id, () => { configuring.value = false })
 
-async function togglePause() {
-  const robot = selected.value
-  if (!robot || pending.value || commandBlocked.value) return
-  const pause = !robot.paused
-  if (!pause && !stateIsFresh(robot, Date.now(), store.pollSeconds)) return
-  pending.value = true
-  try {
-    await (pause ? pauseRobot : resumeRobot)(robot.id)
-    msg.success(`${pause ? 'Pause' : 'Resume'} sent to "${robot.id}"`)
-  } catch (e) {
-    msg.error(e.code === 'NOT_FOUND' ? 'Robot is not connected to the fleet yet'
-      : connectionErrorText(e) || 'Failed to send the command')
-  } finally {
-    pending.value = false
-  }
-}
 function registered(id) {
   resetFilters()
   select(id)
@@ -135,7 +119,7 @@ function registered(id) {
         <RobotDetails :key="selected.id" :robot="selected" :snapshot="snapshot" :diagnosis="diagnosis"
                       :positioned="hasPosition(selected)" :stale="stale">
           <template #actions>
-            <NButton size="small" :loading="pending" :disabled="commandBlocked" @click="togglePause">
+            <NButton size="small" :disabled="commandBlocked" @click="commands.send(selected, action)">
               {{ selected.paused ? 'Resume' : 'Pause' }}
             </NButton>
             <NButton size="small" @click="configuring = true">Configuration</NButton>

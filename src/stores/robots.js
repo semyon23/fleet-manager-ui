@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { MQTT_PRIORITY_MS } from '../lib/livePositions'
 import { availabilityStateOf } from '../lib/availability'
-import { isLastReported } from '../lib/fleet'
+import { isLastReported, sameRegistration } from '../lib/fleet'
 
 // An ONLINE poll can still contain the last State from before a disconnect.
 function waitForState(robot) {
@@ -46,6 +46,9 @@ export const useRobotsStore = defineStore('robots', () => {
   let pending = false
   const lastPollAt = ref(null)
   const lastPollError = ref(null)
+  // A GET already in flight when an operator clicks cannot report the result.
+  const pollStarted = ref(0)
+  const pollApplied = ref(0)
   let pollTimer = null
   let revision = 0
   // Local generation for in-flight route, mission and MQTT updates. Never sent to FMS.
@@ -54,6 +57,7 @@ export const useRobotsStore = defineStore('robots', () => {
   async function pollOnce() {
     if (pending) return
     pending = true
+    const poll = ++pollStarted.value
     // Старый ответ GET не должен отменять регистрацию, изменение или удаление.
     const started = revision
     // Ленивый импорт — иначе циклическая зависимость stores/api.
@@ -68,6 +72,7 @@ export const useRobotsStore = defineStore('robots', () => {
       syncRobots(fresh)
       lastPollAt.value = new Date()
       lastPollError.value = null
+      pollApplied.value = poll
     } catch (e) {
       if (started !== revision) return
       robots.value.forEach(waitForState)
@@ -166,8 +171,7 @@ export const useRobotsStore = defineStore('robots', () => {
     robots.value = freshList.map(data => {
       const r = { ...data }
       const cur = previous.get(r.id)
-      const sameRobot = cur && cur.createdAt === r.createdAt && cur.serialNumber === r.serialNumber &&
-        cur.manufacturer === r.manufacturer
+      const sameRobot = sameRegistration(cur, r)
       const sameMap = sameRobot && cur.mapId === r.mapId
       const sameTrack = sameMap && cur.mission === r.mission && cur.connection === r.connection
       r.track = sameTrack ? cur.track : ++track
@@ -191,7 +195,7 @@ export const useRobotsStore = defineStore('robots', () => {
   return {
     robots, byId, byState,
     addRobot, updateConfiguration, mergeRobots, removeRobot, applyTelemetry,
-    pollSeconds, setPollSeconds, lastPollAt, lastPollError,
+    pollSeconds, setPollSeconds, lastPollAt, lastPollError, pollStarted, pollApplied,
     startPolling, stopPolling, pollOnce,
   }
 })

@@ -59,7 +59,11 @@ describe('journal — event lines', () => {
   })
 
   it('robot: operator actions', () => {
-    expect(formatJournalEvent(e('ROBOT', 'POSITION', { nodeId: 'a', mapId: 'map_1' })).detail).toBe('a · map_1')
+    expect(formatJournalEvent(e('ROBOT', 'POSITION', { nodeId: 'a', mapId: 'map_1' })))
+      .toMatchObject({ title: 'Position command sent', detail: 'a · map_1' })
+    expect(formatJournalEvent(e('ROBOT', 'PAUSED')).title).toBe('Pause command sent')
+    expect(formatJournalEvent(e('ROBOT', 'RESUMED')).title).toBe('Resume command sent')
+    expect(formatJournalEvent(e('ROBOT', 'AVAILABILITY', { state: 'PAUSED' })).title).toBe('Paused')
     expect(formatJournalEvent(e('ROBOT', 'DELETED', { force: true, canceledMission: 'm-1' })).detail).toBe('mission m-1 canceled')
     expect(formatJournalEvent(e('ROBOT', 'REGISTERED', { manufacturer: 'ktc', serialNumber: 'amr1' })).detail).toBe('ktc · amr1')
   })

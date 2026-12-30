@@ -87,6 +87,11 @@ export function hasPosition(r) {
   return !!r?.mapId && r.positionInitialized && Number.isFinite(r.x) && Number.isFinite(r.y)
 }
 
+export function sameRegistration(a, b) {
+  return !!a && !!b && a.id === b.id && a.createdAt === b.createdAt &&
+    a.serialNumber === b.serialNumber && a.manufacturer === b.manufacturer
+}
+
 export function isLastReported(robot, pollError) {
   return robot.connection !== 'ONLINE' || robot.availability?.state === 'OFFLINE' || !!pollError
 }

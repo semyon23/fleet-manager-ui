@@ -15,6 +15,10 @@ export function placementTarget(map, node, headingDeg) {
   }
 }
 
+export function atTarget(robot, command) {
+  return robot.localized && robot.statePose?.mapId === command.mapId && robot.lastNodeId === command.nodeId
+}
+
 // Compare one complete REST report. A newer MQTT pose cannot confirm an older state.
 export function localizationReport(robot, { command, expected, sentAt, previousState }) {
   const time = Date.parse(robot.lastStateAt)
@@ -22,7 +26,7 @@ export function localizationReport(robot, { command, expected, sentAt, previousS
       time <= Date.parse(previousState) || time > Date.now() + 1000) return null
   const pose = robot.statePose
   if (!robot.localized || !pose) return 'Robot reports no localization.'
-  if (pose.mapId !== command.mapId || robot.lastNodeId !== command.nodeId) {
+  if (!atTarget(robot, command)) {
     return 'Reported location differs · ' + (pose.mapId || 'No map') + ' / ' + (robot.lastNodeId || 'No node')
   }
   const distance = Math.hypot(pose.x - expected.x, pose.y - expected.y)

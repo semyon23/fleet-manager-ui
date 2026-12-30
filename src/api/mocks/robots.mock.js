@@ -146,7 +146,9 @@ export function deleteRobot(id, force) {
 }
 
 export function setPaused(id, paused) {
-  find(id).status.paused = paused
+  const { status } = find(id)
+  status.paused = paused
+  status.lastStateAt = new Date().toISOString()
   return {}
 }
 
