@@ -1,11 +1,11 @@
 <script setup>
 import { useListReturn } from '../../composables/useListReturn'
 import { computed, ref } from 'vue'
-import { batteryColor } from '../../lib/availability'
+import RobotBattery from './RobotBattery.vue'
 import { sortFleet } from '../../lib/fleet'
 import FleetStatusTag from '../FleetStatusTag.vue'
 
-const props = defineProps({ rows: Array, selected: String })
+const props = defineProps({ rows: Array, selected: String, staleStates: Set })
 defineEmits(['select'])
 const columns = { id: 'Robot', state: 'State', mode: 'Mode', battery: 'Battery', map: 'Map', node: 'Last node', mission: 'Mission', alarms: 'Alarms' }
 const sortKey = ref('id')
@@ -36,17 +36,7 @@ function sort(key) {
           </td>
           <td :title="r.reasons"><FleetStatusTag :color="r.status.color" size="small">{{ r.status.label }}</FleetStatusTag></td>
           <td>{{ r.mode === 'AUTOMATIC' ? 'Auto' : r.mode || '—' }}</td>
-          <td>
-            <div v-if="r.battery != null" class="power" :title="r.charging ? 'Charging' : 'Battery'">
-              <svg width="25" height="14" viewBox="0 0 25 14" aria-hidden="true">
-                <rect x=".5" y=".5" width="21" height="13" rx="2" fill="none" stroke="currentColor"/>
-                <rect x="2.5" y="2.5" :width="17 * r.battery / 100" height="9" :fill="batteryColor(r.battery)"/>
-                <path d="M23 4h2v6h-2Z" fill="currentColor"/>
-              </svg>
-              {{ r.battery }}%<span v-if="r.charging" aria-label="Charging">ϟ</span>
-            </div>
-            <template v-else>—</template>
-          </td>
+          <td><RobotBattery :robot="r.robot" :stale="staleStates.has(r.id)" /></td>
           <td :title="r.mapId">{{ r.map || '—' }}
             <small v-if="r.mismatch" class="mismatch">Map mismatch</small>
           </td>
@@ -78,9 +68,6 @@ small, .muted, .empty { color: var(--ui-muted); }
 small { font-size: 11px; }
 tbody tr:hover, .selected { background: var(--ui-hover); }
 .selected td:first-child { box-shadow: inset 3px 0 var(--ui-primary); }
-.power { display: flex; align-items: center; gap: 6px; }
-.power svg { color: var(--ui-muted); }
-.power span { color: #d29d1b; }
 .alarm { display: inline-block; border-radius: 4px; background: color-mix(in srgb, #e45555 18%, var(--ui-surface)); padding: 1px 9px; border-left: 2px solid #db5151; }
 .empty { padding: 36px 12px; text-align: center; }
 </style>

@@ -2,6 +2,17 @@ export const measure = (value, unit) => Number.isFinite(value) ? value + ' ' + u
 export const percent = value => Number.isFinite(value) ? Math.round(value) + '%' : '—'
 export const names = values => values == null ? '—' : values.join(', ') || 'None'
 
+// These thresholds describe the battery, not FMS availability or permission to move.
+export function batteryBand(level, limits) {
+  if (!limits || !Number.isFinite(level)) return 'neutral'
+  const { criticalLowChargingLevel: critical, minimumDesiredChargingLevel: min, maximumDesiredChargingLevel: max } = limits
+  const levels = [critical, min, max].filter(Number.isFinite)
+  if (levels.some((value, i) => i > 0 && value < levels[i - 1])) return 'neutral'
+  if (critical != null && level < critical) return 'critical'
+  if (min != null && level < min) return 'low'
+  return 'neutral'
+}
+
 // Use the coordinates reported by the robot. Safety fields may be offset from the chassis.
 export function outlines(data) {
   const valid = (data.mobileRobotGeometry.envelopes2d || []).filter(({ vertices }) => {

@@ -1,14 +1,39 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { effectScope, nextTick, ref } from 'vue'
+import { computed, effectScope, nextTick, ref } from 'vue'
 import { RobotFactsheet } from '../../src/api/factsheet'
 import { getRobotFactsheet } from '../../src/api/robots'
-import { useFactsheet } from '../../src/composables/useFactsheet'
-import { drawing, names, outlines, percent, measure } from '../../src/lib/factsheet'
+import { cachedChargingLimits, useFactsheet } from '../../src/composables/useFactsheet'
+import { batteryBand, drawing, names, outlines, percent, measure } from '../../src/lib/factsheet'
 
 vi.mock('../../src/api/robots', () => ({ getRobotFactsheet: vi.fn() }))
 vi.mock('../../src/api/client', () => ({ getBaseUrl: () => '/api', getMockMode: () => false }))
 
 describe('VDA factsheet', () => {
+  it('validates charging time in seconds without substituting defaults or losing other limits', () => {
+    const limits = minimumChargingTime => RobotFactsheet.parse({ mobileRobotConfiguration: {
+      batteryCharging: { criticalLowChargingLevel: 0, maximumDesiredChargingLevel: 100,
+        minimumDesiredChargingLevel: -2, minimumChargingTime },
+    } }).mobileRobotConfiguration.batteryCharging
+    for (const seconds of [0, 300, 4294967295]) expect(limits(seconds).minimumChargingTime).toBe(seconds)
+    for (const invalid of [undefined, null, -1, 0.1, '120', 4294967296]) {
+      expect(limits(invalid)).toEqual({ criticalLowChargingLevel: 0, minimumDesiredChargingLevel: null,
+        maximumDesiredChargingLevel: 100, minimumChargingTime: null })
+    }
+  })
+
+  it('uses the exact charge and only consistent, reported thresholds', () => {
+    const limits = { criticalLowChargingLevel: 10, minimumDesiredChargingLevel: 25.2, maximumDesiredChargingLevel: 90 }
+    expect(batteryBand(9.9, limits)).toBe('critical')
+    expect(batteryBand(10, limits)).toBe('low')
+    expect(batteryBand(25.1, limits)).toBe('low')
+    expect(batteryBand(25.2, limits)).toBe('neutral')
+    expect(batteryBand(0, { criticalLowChargingLevel: 7 })).toBe('critical')
+    expect(batteryBand(8, { minimumDesiredChargingLevel: 30 })).toBe('low')
+    expect(batteryBand(2, { ...limits, maximumDesiredChargingLevel: 5 })).toBe('neutral')
+    expect(batteryBand(null, limits)).toBe('neutral')
+    expect(batteryBand(5, null)).toBe('neutral')
+  })
+
   it('keeps partial sections, explicit false and zero, ignores unrelated attachments', () => {
     const data = RobotFactsheet.parse({
       physicalParameters: { minimumSpeed: 0, maximumSpeed: 'bad' },
@@ -62,6 +87,50 @@ describe('on-demand passport', () => {
     getRobotFactsheet.mockReset()
   })
   afterEach(() => scope.stop())
+
+  it('shares limits with passive fleet rows without fetching or evicting any passport', async () => {
+    const robot = ref({ id: 'cache', createdAt: 'A', factsheetReceivedAt: '1' })
+    const limits = computed(() => cachedChargingLimits(robot.value))
+    const { refresh } = open(robot, ref('overview'))
+    expect(limits.value).toBeNull()
+    getRobotFactsheet.mockResolvedValueOnce({ mobileRobotConfiguration: { batteryCharging: { minimumChargingTime: 0 } } })
+    await refresh()
+    for (let i = 0; i < 200; i++) expect(cachedChargingLimits({ id: 'fleet-' + i })).toBeNull()
+    expect(limits.value.minimumChargingTime).toBe(0)
+    expect(cachedChargingLimits({ ...robot.value, createdAt: 'B' })).toBeNull()
+    expect(cachedChargingLimits({ ...robot.value, factsheetReceivedAt: '2' })).toBeNull()
+    expect(getRobotFactsheet).toHaveBeenCalledTimes(1)
+    getRobotFactsheet.mockRejectedValueOnce({ status: 503 })
+    await refresh()
+    expect(limits.value).toBeNull()
+  })
+
+  it('uses each robot’s own thresholds at the same state of charge', async () => {
+    const first = { id: 'one-robot', factsheetReceivedAt: 'A' }
+    const second = { id: 'another-robot', factsheetReceivedAt: 'A' }
+    const passport = criticalLowChargingLevel => ({ mobileRobotConfiguration: {
+      batteryCharging: { criticalLowChargingLevel, minimumDesiredChargingLevel: 30 },
+    } })
+    getRobotFactsheet.mockResolvedValueOnce(passport(20)).mockResolvedValueOnce(passport(10))
+    for (const robot of [first, second]) await open(ref(robot), ref('overview')).refresh()
+    expect(batteryBand(15, cachedChargingLimits(first))).toBe('critical')
+    expect(batteryBand(15, cachedChargingLimits(second))).toBe('low')
+  })
+
+  it('refreshes requested charging limits if a new passport arrives during a read', async () => {
+    const robot = ref({ id: 'late', factsheetReceivedAt: 'old' })
+    const { refresh } = open(robot, ref('overview'))
+    let finish
+    const passport = seconds => ({ mobileRobotConfiguration: { batteryCharging: { minimumChargingTime: seconds } } })
+    getRobotFactsheet.mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValueOnce(passport(300))
+    const first = refresh()
+    robot.value.factsheetReceivedAt = 'new'
+    await nextTick()
+    finish(passport(0))
+    await first
+    expect(cachedChargingLimits(robot.value).minimumChargingTime).toBe(300)
+    expect(getRobotFactsheet).toHaveBeenCalledTimes(2)
+  })
 
   it('shares in-flight reads, ignores pose changes and only fetches a new version on demand', async () => {
     const robot = ref({ id: 'one', factsheetReceivedAt: 'A' })

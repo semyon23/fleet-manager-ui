@@ -36,6 +36,7 @@ export const RobotFactsheet = z.object({
     versions: list(section({ key: text, value: text })),
     batteryCharging: section({
       criticalLowChargingLevel: percent, minimumDesiredChargingLevel: percent, maximumDesiredChargingLevel: percent,
+      minimumChargingTime: z.number().int().min(0).max(0xffffffff).catch(null),
     }),
   }),
   protocolFeatures: section({

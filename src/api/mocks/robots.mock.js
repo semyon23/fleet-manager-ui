@@ -77,7 +77,10 @@ export function getRobotFactsheet(id) {
     ] },
     mobileRobotConfiguration: {
       versions: [{ key: 'softwareVersion', value: 'Demo' }],
-      batteryCharging: { criticalLowChargingLevel: 10, minimumDesiredChargingLevel: 30, maximumDesiredChargingLevel: 90 },
+      batteryCharging: {
+        criticalLowChargingLevel: 10, minimumDesiredChargingLevel: 30, maximumDesiredChargingLevel: 90,
+        minimumChargingTime: 300,
+      },
     },
     protocolFeatures: { mobileRobotActions: ['pick', 'drop'].map(actionType => ({
       actionType, actionScopes: ['NODE'], blockingTypes: ['HARD'], pauseAllowed: true, cancelAllowed: false,

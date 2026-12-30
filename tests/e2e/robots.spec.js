@@ -265,6 +265,7 @@ for (const theme of ['light', 'dark']) {
     await tab('Overview')
     await expect(dialog).toContainText('90%')
     await expect(dialog).toContainText('25%')
+    await expect(dialog.getByRole('region', { name: 'Power' })).toContainText('Minimum charging timeNot reported')
     await page.keyboard.press('Escape')
     await expect(dialog).toBeHidden()
     await page.getByText('Show on map').click()
@@ -281,6 +282,59 @@ for (const theme of ['light', 'dark']) {
     expect(commands).toEqual([])
   })
 }
+
+test('Charging limits are per registration, update on demand and never activate stale telemetry', async ({ page }) => {
+  const time = Date.now()
+  await page.clock.setFixedTime(new Date(time))
+  await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))
+  const reads = []
+  const limits = { criticalLowChargingLevel: 10, minimumDesiredChargingLevel: 25.2, minimumChargingTime: 0 }
+  page.on('request', request => {
+    if (request.url().endsWith('/factsheet')) reads.push(request.url().split('/').at(-2))
+  })
+  const { fleet, commands } = await open(page, (_, robots) => {
+    const state = robots[0].status
+    state.lastStateAt = new Date(time).toISOString()
+    state.factsheetReceivedAt = at
+    state.power = { stateOfCharge: 9.9, charging: true, range: 0, voltage: 48.6 }
+    robots[1].status = structuredClone(state)
+  })
+  await page.route('**/robots/*/factsheet', route =>
+    route.fulfill({ json: { mobileRobotConfiguration: { batteryCharging: limits } } }))
+  const battery = id => page.locator('tbody tr').filter({ hasText: id }).locator('.battery')
+  const current = battery('AMR-02')
+  await expect(current).toHaveAccessibleName('Battery 10% · Charging now')
+  await current.click()
+  await page.getByRole('button', { name: 'Diagnostics' }).click()
+  const power = page.getByRole('region', { name: 'Power' })
+  await expect(power).toContainText('ChargingYes')
+  await expect(power).toContainText('Remaining range0 m')
+  expect(reads).toEqual([])
+  await power.getByRole('button', { name: 'Load charging limits' }).click()
+  await expect(power).toContainText('Minimum charging time0 s')
+  await expect(power).toContainText('Maximum desiredNot reported')
+  await expect(current).toHaveAccessibleName(/Below critical level/)
+  await expect(battery('AMR-01')).toHaveAccessibleName('Battery 10% · Charging now')
+  limits.minimumChargingTime = 300
+  limits.criticalLowChargingLevel = 5
+  fleet[0].status.factsheetReceivedAt = '2026-01-01T10:42:00Z'
+  await expect(power).toContainText('Minimum charging time300 s')
+  await expect(current).toHaveAccessibleName(/Below minimum desired level/)
+  await page.keyboard.press('Escape')
+  await page.getByText('Show on map').click()
+  const details = page.locator('#live-map-robot-details .battery')
+  await expect(details).toHaveAccessibleName(/Below minimum desired level/)
+  await page.clock.setFixedTime(new Date(time + 12000))
+  await expect(details).toHaveAccessibleName('Last reported · Battery 10%')
+  await expect(details.locator('.charging')).toHaveCount(0)
+  await page.goBack()
+  await expect(current).toHaveAccessibleName('Last reported · Battery 10%')
+  fleet[0].createdAt = new Date(time + 11000).toISOString()
+  fleet[0].status.lastStateAt = new Date(time + 12000).toISOString()
+  await expect(current).toHaveAccessibleName('Battery 10% · Charging now')
+  expect(reads).toEqual(['AMR-02', 'AMR-02'])
+  expect(commands).toEqual([])
+})
 
 test('Load filter, missing passport, partial data and failed refresh', async ({ page }) => {
   await open(page)

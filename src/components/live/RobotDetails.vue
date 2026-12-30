@@ -7,7 +7,8 @@ import { positionInfo, positionAge } from '../../lib/livePositions'
 import { NButton, NModal } from 'naive-ui'
 import { nextRoutePoint, releasedEnd, remainingStops } from '../../lib/robotRoutes'
 import { useAlarmsStore } from '../../stores/alarms'
-import { availabilityOf, batteryColor } from '../../lib/availability'
+import { availabilityOf } from '../../lib/availability'
+import RobotBattery from '../robots/RobotBattery.vue'
 import { severityOf } from '../../lib/alarms'
 import { formatEventTime } from '../../lib/journal'
 import FleetStatusTag from '../FleetStatusTag.vue'
@@ -84,14 +85,7 @@ const placing = ref(false)
   <div class="summary">
     <div class="line">
       <FleetStatusTag :color="state.color" size="small">{{ state.label }}</FleetStatusTag>
-      <span class="battery" :title="robot.charging ? 'Charging' : 'Battery'">
-        <svg width="23" height="13" viewBox="0 0 23 13" aria-hidden="true">
-          <rect x=".5" y=".5" width="19" height="12" rx="2" fill="none" stroke="currentColor" />
-          <path d="M21 4h2v5h-2Z" fill="currentColor" />
-          <rect v-if="robot.lastStateAt" x="2.5" y="2.5" height="8" :width="15 * robot.battery / 100" :fill="batteryColor(robot.battery)" />
-        </svg>
-        {{ robot.lastStateAt ? Math.round(robot.battery) + '%' : '—' }}
-      </span>
+      <RobotBattery :robot="robot" :stale="stale" />
     </div>
     <p class="reason" aria-live="polite">{{ reason }}</p>
     <time v-if="robot.lastStateAt" :datetime="robot.lastStateAt">{{ stale ? 'Last report' : 'Updated' }} · {{ formatEventTime(robot.lastStateAt) }}</time>
@@ -193,7 +187,7 @@ const placing = ref(false)
 
 <style scoped>
 .summary, section { padding: 13px 15px; border-bottom: 1px solid var(--ui-border); }
-.line, .actions, .battery { display: flex; align-items: center; gap: 8px; }
+.line, .actions { display: flex; align-items: center; gap: 8px; }
 .line { justify-content: space-between; min-height: 24px; font-variant-numeric: tabular-nums; }
 .line > span:last-child { text-align: right; }
 .line > span:first-child:not(.status-tag), h3, .muted, time { color: var(--ui-muted); }

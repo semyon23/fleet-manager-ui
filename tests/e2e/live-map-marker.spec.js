@@ -659,6 +659,38 @@ test('Waiting uses one mission list, filters live markers and clears after relea
   expect(requests.every(url=>url.pathname==='/api/fms/missions' && url.searchParams.get('state').includes('RUNNING'))).toBe(true)
 })
 
+test('Charging now uses only fresh power reports and leaves the FMS status counter independent', async ({ page }) => {
+  const busy = robot('Working', 'BUSY', 4, 0)
+  const idle = robot('On-dock', 'CHARGING', 8, 0)
+  const old = robot('Old', 'IDLE', 12, 0)
+  const time = Date.now()
+  await page.clock.setFixedTime(new Date(time))
+  await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))
+  busy.status.power.charging = true
+  idle.status.power.charging = false
+  old.status.power = { stateOfCharge: 0, charging: true }
+  old.status.lastStateAt = new Date(time - 120000).toISOString()
+  await openLiveMap(page, [busy, idle, old])
+  await page.getByRole('button', { name: 'All robots (3)' }).click()
+  const counter = page.getByRole('button', { name: 'Charging (1)', exact: true })
+  const list = page.getByRole('list', { name: 'Fleet robots' })
+  await expect(list.getByLabel('Last reported · Battery 0%')).toBeVisible()
+  await page.getByLabel('Robot activity').selectOption({ label: 'Charging now' })
+  await expect(list.getByRole('button')).toHaveCount(1)
+  await expect(list).toContainText('Working')
+  await expect(page.locator('.robot-marker')).toHaveAttribute('aria-label', 'Working · Busy')
+  await page.clock.setFixedTime(new Date(time + 10000))
+  await expect(page.locator('.robot-marker')).toHaveCount(0)
+  await expect(counter).toBeVisible()
+  old.status.lastStateAt = new Date(time + 10000).toISOString()
+  await expect(list).toContainText('Old')
+  await expect(list.getByLabel('Battery 0% · Charging now')).toBeVisible()
+  await counter.click()
+  await expect(list.getByRole('button')).toHaveCount(1)
+  await expect(list).toContainText('On-dock')
+  await expect(list.locator('.charging')).toHaveCount(0)
+})
+
 test('Live fleet follows the selected map, activity and search without inventing a position', async ({ page }) => {
   const data = trafficFixture()
   await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))

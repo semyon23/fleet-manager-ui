@@ -103,7 +103,7 @@ function registered(id) {
       <span v-if="alarms.error">{{ alarms.hasLoaded ? 'Showing last known alarms.' : 'Alarm count unavailable.' }}</span>
     </div>
     <div class="workspace">
-      <FleetTable @keydown.esc="selected && select()" :rows="filtered" :selected="selected?.id" @select="select">
+      <FleetTable @keydown.esc="selected && select()" :rows="filtered" :selected="selected?.id" :stale-states="staleStates" @select="select">
         <template v-if="!store.lastPollAt">{{ store.lastPollError ? 'Fleet unavailable' : 'Loading robots…' }}</template>
         <template v-else-if="!rows.length">No robots in the fleet yet</template>
         <template v-else>No robots match the current filters. <button class="reset" @click="resetFilters">Clear filters</button></template>

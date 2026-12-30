@@ -1,5 +1,6 @@
 <script setup>
-import { availabilityOf, batteryColor } from '../lib/availability'
+import { availabilityOf } from '../lib/availability'
+import RobotBattery from './robots/RobotBattery.vue'
 import { hasPosition } from '../lib/fleet'
 
 defineProps({
@@ -28,17 +29,14 @@ const emit = defineEmits(['select', 'close'])
       <option value="unreported">No load reported</option>
       <option value="mission">With mission</option>
       <option value="idle">Without mission</option>
-      <option value="charging">Charging</option>
+      <option value="charging">Charging now</option>
       <option value="manual">Manual</option>
     </select>
     <ul v-if="robots.length" aria-label="Fleet robots">
       <li v-for="robot in robots" :key="robot.id">
         <button :aria-pressed="robot.id === selectedId" :title="robot.id" @click="emit('select', robot.id)">
           <span class="id">{{ robot.id }}</span>
-          <span v-if="robot.lastStateAt" class="battery" :aria-label="`Battery ${Math.round(robot.battery)}%`">
-            <span class="bar"><i :style="{width: robot.battery + '%', background: batteryColor(robot.battery)}"></i></span>
-            {{ Math.round(robot.battery) }}%
-          </span>
+          <RobotBattery :robot="robot" :stale="staleStates.has(robot.id)" />
           <span class="state"><i :style="{background: availabilityOf(robot).color}"></i>{{ availabilityOf(robot).label }}</span>
           <span class="map-id">{{ !hasPosition(robot) ? 'No position' :
             staleIds.has(robot.id) || staleStates.has(robot.id) ? 'Last known' : robot.mapId }}</span>
@@ -51,7 +49,9 @@ const emit = defineEmits(['select', 'close'])
       <ul aria-label="Robots without a map">
         <li v-for="robot in unknown" :key="robot.id">
           <button :aria-pressed="robot.id === selectedId" @click="emit('select', robot.id)">
-            <span class="id">{{ robot.id }}</span><span class="map-id">No position</span>
+            <span class="id">{{ robot.id }}</span>
+            <RobotBattery :robot="robot" :stale="staleStates.has(robot.id)" />
+            <span class="state">{{ availabilityOf(robot).label }}</span><span class="map-id">No position</span>
           </button>
         </li>
       </ul>
@@ -80,12 +80,10 @@ li button {
 button:hover, button[aria-pressed=true] { background: var(--ui-hover); }
 button[aria-pressed=true] { box-shadow: inset 3px 0 var(--ui-primary); }
 .id, .map-id { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.map-id, .state, .battery, p { font-size: 12px; color: var(--ui-muted); }
+.map-id, .state, p { font-size: 12px; color: var(--ui-muted); }
+.battery { font-size: 12px; }
 .map-id { text-align: right; max-width: 96px; }
-.state, .battery { display: flex; align-items: center; gap: 6px; }
+.state { display: flex; align-items: center; gap: 6px; }
 .state i { width: 7px; height: 7px; border-radius: 50%; }
-.battery { justify-content: flex-end; font-variant-numeric: tabular-nums; }
-.bar { width: 24px; height: 6px; background: var(--ui-border); }
-.bar i { display: block; height: 100%; }
 p { padding: 12px; }
 </style>

@@ -4,7 +4,21 @@ import { getBaseUrl, getMockMode } from '../api/client'
 import { connectionErrorText } from '../lib/fleet'
 
 // Share the latest entry per registration between Robots and Live Map.
-const cache = new Map()
+const cache = shallowReactive(new Map())
+// Connection settings take effect on page reload.
+const server = computed(() => [getBaseUrl(), getMockMode()])
+
+function registrationKey(r) {
+  return JSON.stringify([server.value, r.id, r.createdAt, r.manufacturer, r.serialNumber])
+}
+
+// List rows only read the cache. They must never start a request or evict another passport.
+export function cachedChargingLimits(robot) {
+  const entry = cache.get(registrationKey(robot))
+  if (!entry || entry.version !== robot.factsheetReceivedAt || entry.error) return null
+  return entry.data?.mobileRobotConfiguration?.batteryCharging ?? null
+}
+
 function entryFor(key, version) {
   const cached = cache.get(key)
   if (!cached || cached.version !== version) {
@@ -17,11 +31,7 @@ function entryFor(key, version) {
 
 export function useFactsheet(getRobot, tab) {
   // A new registration or timestamp gets a separate entry, even with an older request in flight.
-  const key = computed(() => {
-    const r = getRobot()
-    return JSON.stringify([getBaseUrl(), getMockMode(), r.id, r.createdAt, r.manufacturer, r.serialNumber])
-  })
-  const sheet = computed(() => entryFor(key.value, getRobot().factsheetReceivedAt))
+  const sheet = computed(() => entryFor(registrationKey(getRobot()), getRobot().factsheetReceivedAt))
   const viewing = computed(() => ['specifications', 'capabilities'].includes(tab.value))
 
   async function refresh() {
@@ -29,7 +39,6 @@ export function useFactsheet(getRobot, tab) {
     if (state.loading) return
     const { id, manufacturer, serialNumber } = getRobot()
     state.loading = true
-    state.error = ''
     state.missing = false
     try {
       const data = await getRobotFactsheet(id)
@@ -38,11 +47,13 @@ export function useFactsheet(getRobot, tab) {
         state.data = null
         state.error = 'Factsheet does not match this robot.'
       } else {
+        state.error = ''
         state.data = data
       }
     } catch (e) {
       if (e.status === 404) {
         state.data = null
+        state.error = ''
         state.missing = true
       } else {
         state.error = connectionErrorText(e) || 'Unable to read the factsheet.'
@@ -53,7 +64,8 @@ export function useFactsheet(getRobot, tab) {
   }
 
   watch([sheet, viewing], ([state, open], [previous]) => {
-    const updatingLimits = tab.value === 'overview' && previous?.key === state.key && previous !== state && previous.data
+    const updatingLimits = tab.value === 'overview' && previous?.key === state.key && previous !== state &&
+      (previous.data || previous.loading || previous.missing || previous.error)
     if ((open || updatingLimits) && !state.data && !state.missing) refresh()
   }, { immediate: true })
   return { sheet, refresh }

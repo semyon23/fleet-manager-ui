@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { robotLook } from '../../lib/robotLook'
+import { percent } from '../../lib/factsheet'
 import { routeColorFor } from '../../lib/robotRoutes'
 import { worldAngleToSvgDeg } from '../../lib/geometry'
 import MapRobotShape from '../MapRobotShape.vue'
@@ -9,10 +10,15 @@ defineEmits(['select'])
 const props = defineProps({
   robot: { type: Object, required: true },
   x: Number, y: Number, unit: Number, length: Number,
-  selected: Boolean, stale: Boolean, alarm: Boolean, flag: String,
+  selected: Boolean, stale: Boolean, stateStale: Boolean, alarm: Boolean, flag: String,
   names: Boolean, nameAt: String, missionAt: String,
 })
 const look = computed(() => robotLook(props.robot))
+const title = computed(() => {
+  const { id, model, battery, mission } = props.robot
+  const charge = battery == null ? '' : (props.stateStale ? 'Last battery ' : '') + percent(battery)
+  return [id, model, look.value.label, charge, mission, props.flag === 'Stale' && 'Stale position'].filter(Boolean).join(' · ')
+})
 const labelWidth = computed(() => 18 + props.robot.id.length * 7.3)
 const mission = computed(() => {
   const name = props.robot.mission
@@ -27,7 +33,7 @@ const missionWidth = computed(() => 14 + (mission.value?.length || 0) * 6.7)
      :aria-label="`${robot.id} · ${look.label}`" :aria-pressed="selected"
      @click.stop="$emit('select', robot.id)" @keydown.enter.prevent="$emit('select', robot.id)"
      @keydown.space.prevent="$emit('select', robot.id)">
-    <title>{{ robot.id }} · {{ robot.model }} · {{ look.label }}{{ robot.lastStateAt ? ' · ' + Math.round(robot.battery) + '%' : '' }}{{ robot.mission ? ' · ' + robot.mission : '' }}{{ flag === 'Stale' ? ' · Stale position' : '' }}</title>
+    <title>{{ title }}</title>
     <circle :r="Math.max(length * .75, 22 * unit)" fill="transparent" />
     <MapRobotShape :length="length" :color="look.color" :rotate="worldAngleToSvgDeg(robot.theta)"
                    :selected="selected" :detailed="length / unit >= 44" :loaded="robot.loads.length > 0"

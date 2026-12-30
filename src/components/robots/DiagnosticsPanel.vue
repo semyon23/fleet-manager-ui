@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { usePositionStatus } from '../../composables/usePositionStatus'
 import { NButton, NTabs, NTabPane } from 'naive-ui'
 import RobotDiagnostics from '../RobotDiagnostics.vue'
+import RobotBattery from './RobotBattery.vue'
 import RobotSpecifications from './RobotSpecifications.vue'
 import RobotCapabilities from './RobotCapabilities.vue'
 import { useFactsheet } from '../../composables/useFactsheet'
@@ -20,6 +21,10 @@ const props = defineProps({
 const tab = ref(props.initialTab)
 const { sheet, refresh } = useFactsheet(() => props.robot, tab)
 const limits = computed(() => sheet.value.data?.mobileRobotConfiguration.batteryCharging)
+function powerValue(value, unit) {
+  if (value == null) return 'Not reported'
+  return unit === '%' ? percent(value) : measure(value, unit)
+}
 const passportTabs = { specifications: 'Specifications', capabilities: 'Capabilities' }
 const alarms = useAlarmsStore()
 const store = useRobotsStore()
@@ -57,23 +62,36 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
         </div>
         <p v-for="(reason,i) in robot.availability?.reasons" :key="i">{{ reason.message || reason.code }}</p>
         <h3>Power</h3>
-        <div class="columns">
-          <dl>
-            <dt>Battery</dt><dd>{{ robot.lastStateAt ? percent(robot.battery) : '—' }}</dd>
-            <dt>Voltage</dt><dd>{{ robot.lastStateAt ? measure(robot.voltage, 'V') : '—' }}</dd>
-            <dt>Charging</dt><dd>{{ robot.lastStateAt ? yesNo(robot.charging) : '—' }}</dd>
-            <dt>Remaining range</dt><dd>{{ robot.lastStateAt ? measure(robot.range, 'm') : '—' }}</dd>
-          </dl>
+        <section class="columns power" aria-label="Power">
           <div>
-            <dl v-if="sheet.data">
-              <dt>Critical level</dt><dd>{{ percent(limits?.criticalLowChargingLevel) }}</dd>
-              <dt>Minimum desired</dt><dd>{{ percent(limits?.minimumDesiredChargingLevel) }}</dd>
-              <dt>Maximum desired</dt><dd>{{ percent(limits?.maximumDesiredChargingLevel) }}</dd>
+            <div class="power-heading">{{ stale && robot.lastStateAt ? 'Last reported state' : 'Robot state' }}</div>
+            <dl>
+              <dt>Battery</dt>
+              <dd><RobotBattery v-if="robot.battery != null" :robot="robot" :stale="stale" /><template v-else>Not reported</template></dd>
+              <dt>Voltage</dt><dd>{{ powerValue(robot.voltage, 'V') }}</dd>
+              <dt>Charging</dt><dd>{{ robot.charging == null ? 'Not reported' : yesNo(robot.charging) }}</dd>
+              <dt>Remaining range</dt><dd>{{ powerValue(robot.range, 'm') }}</dd>
+            </dl>
+          </div>
+          <div>
+            <div class="power-heading">
+              <span>Factsheet</span>
+              <NButton text size="small" :loading="sheet.loading" @click="refresh">
+                {{ sheet.data ? 'Refresh' : 'Load charging limits' }}
+              </NButton>
+            </div>
+            <dl v-if="sheet.data || sheet.missing">
+              <dt>Critical level</dt><dd>{{ powerValue(limits?.criticalLowChargingLevel, '%') }}</dd>
+              <dt>Minimum desired</dt><dd>{{ powerValue(limits?.minimumDesiredChargingLevel, '%') }}</dd>
+              <dt>Maximum desired</dt><dd>{{ powerValue(limits?.maximumDesiredChargingLevel, '%') }}</dd>
+              <dt>Minimum charging time</dt><dd>{{ powerValue(limits?.minimumChargingTime, 's') }}</dd>
             </dl>
             <p v-if="sheet.error || sheet.missing" role="status">{{ sheet.data ? 'Last known limits · ' : '' }}{{ sheet.error || 'Factsheet not received' }}</p>
-            <NButton v-if="!sheet.data || sheet.error" text size="small" :loading="sheet.loading" @click="refresh">Load charging limits</NButton>
+            <p v-else-if="sheet.loading" role="status">Reading factsheet…</p>
+            <p v-else-if="!sheet.data">Load the robot’s factsheet to see its charging limits.</p>
+            <p v-else-if="robot.factsheetReceivedAt">Received · {{ formatEventTime(robot.factsheetReceivedAt) }}</p>
           </div>
-        </div>
+        </section>
         <h3>{{ stale ? 'Last reported load' : 'Load' }}</h3>
         <p v-if="!robot.loads.length">No load reported</p>
         <div v-for="(load,i) in robot.loads" :key="i" class="load">
@@ -163,6 +181,11 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
 .columns dl { margin: 0; }
 .columns > :last-child { border-left: 1px solid var(--ui-border); padding-left: 20px; }
 .columns .n-button { color: var(--ui-link); }
+.power-heading { display: flex; justify-content: space-between; align-items: center; min-height: 30px; margin-bottom: 6px; }
+.power dl { grid-template-columns: minmax(0, 1fr) max-content; }
+.power dd { display: flex; align-items: center; justify-content: flex-end; }
+.power p { margin-top: 6px; font-size: 12px; color: var(--ui-muted); }
+.power .n-button { font-size: 12px; }
 @media (max-width: 660px) {
   .columns { grid-template-columns: minmax(0, 1fr); }
   .columns > :last-child { border-left: 0; padding: 0; }

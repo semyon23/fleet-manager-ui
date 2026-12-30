@@ -20,6 +20,7 @@ const statuses = {
   ALL: { label: 'All robots' },
   MOVING: { label: 'Moving', color: '#299890', hint: 'Motion reported in a current State. May include busy robots.' },
   BUSY: { ...AVAILABILITY.BUSY, hint: 'Busy in FMS, including stationary robots.' },
+  CHARGING: { ...AVAILABILITY.CHARGING, hint: 'Charging status assigned by FMS. The battery icon shows actual charging.' },
   WAITING: { label: 'Waiting', color: '#ce9029' },
   WITH_ALARMS: { label: 'With alarms', color: AVAILABILITY.ERROR.color },
   UNKNOWN: availabilityOf(null),

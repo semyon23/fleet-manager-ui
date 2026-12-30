@@ -9,13 +9,17 @@ export function robotSearchText(r) {
     ...(r.loads || []).map(load => load.loadId)].join('\n').toLowerCase()
 }
 
-export function matchesLiveFilter(robot, filter) {
+export function chargingNow(robot, stale) {
+  return !stale && !!robot.lastStateAt && robot.charging === true
+}
+
+export function matchesLiveFilter(robot, filter, stale = false) {
   switch (filter) {
     case 'loaded': return !!robot.loads?.length
     case 'unreported': return !!robot.lastStateAt && !robot.loads?.length
     case 'mission': return !!robot.mission
     case 'idle': return !!robot.lastStateAt && !robot.mission
-    case 'charging': return robot.charging || availabilityStateOf(robot) === 'CHARGING'
+    case 'charging': return chargingNow(robot, stale)
     case 'manual': return robot.operatingMode === 'MANUAL'
     default: return true
   }
@@ -58,7 +62,7 @@ export function fleetRows(robots, maps, alarms) {
     load: r.loads?.length ? 'reported' : r.lastStateAt ? 'unreported' : 'unknown',
     reasons: r.availability?.reasons?.map(reason => reason.message || reason.code).join('\n'),
     mode: r.operatingMode, ...mapFields(r),
-    battery: r.lastStateAt ? r.battery : null, charging: r.charging,
+    robot: r, battery: r.lastStateAt ? r.battery : null,
     node: r.lastNodeId, mission: r.mission, alarms: alarms ? counts.get(r.id) || 0 : null,
   }))
 }

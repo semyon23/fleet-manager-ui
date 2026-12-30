@@ -69,7 +69,7 @@ const overview = computed(() => liveGroups(mapFleet.value, staleStates.value, wa
 const counts = computed(() => overview.value.counts)
 function matchesStatus(robot) {
   if (fleetFilter.value !== 'ALL' && !overview.value.groups.get(robot.id)?.includes(fleetFilter.value)) return false
-  return matchesLiveFilter(robot, activity.value) && (!search.value || robotSearchText(robot).includes(search.value) ||
+  return matchesLiveFilter(robot, activity.value, isLastReported(robot)) && (!search.value || robotSearchText(robot).includes(search.value) ||
     robot.mission?.toLowerCase().includes(search.value) || goalText(robot).includes(search.value))
 }
 const filtering = computed(() => fleetFilter.value !== 'ALL' || activity.value !== 'all' || !!search.value)
@@ -647,7 +647,7 @@ const routeLines = computed(() => {
             <RobotMarker v-for="m in markersInDrawOrder" :key="m.robot.track" :robot="m.robot"
                          :x="m.px" :y="m.py" :unit="perScreenPx" :length="robotSize.length"
                          :selected="m.id === selectedId" :stale="stalePosition(m.robot)"
-                         :alarm="alarms.activeRobotIds.has(m.id)"
+                         :state-stale="isLastReported(m.robot)" :alarm="alarms.activeRobotIds.has(m.id)"
                          :flag="m.flag" :names="layers.robotLabels"
                          :name-at="labels.get(m.id).nameAt" :mission-at="labels.get(m.id).missionAt"
                          @select="selectRobot" />

@@ -180,11 +180,11 @@ export const RobotStatusV2 = z.object({
   driving: z.boolean(),
   paused: z.boolean(),
   power: z.object({
-    stateOfCharge: z.number(),
-    charging: z.boolean(),
-    voltage: z.number().nullish(),
-    range: z.number().nullish(),
-  }),
+    stateOfCharge: z.number().min(0).max(100).catch(null),
+    charging: z.boolean().catch(null),
+    voltage: z.number().finite().nonnegative().catch(null),
+    range: z.number().finite().nonnegative().catch(null),
+  }).nullish(),
   safety: z.object({ emergencyStop: z.string(), fieldViolation: z.boolean() }),
   errors: z.array(RobotErrorV2).default([]),
   loads: z.array(z.object({ loadId: z.string(), loadType: z.string() })).default([]),
@@ -223,6 +223,7 @@ export const RegisterRobotRequest = z.object({
 // Состояние для цвета и фильтров — availability.state (lib/availability.js).
 export function toViewRobot(r) {
   const s = r.status
+  const power = s?.lastStateAt ? s.power : null
   return {
     id: r.id,
     name: r.name,
@@ -231,14 +232,15 @@ export function toViewRobot(r) {
     labels: r.labels,
     createdAt: r.createdAt,
     factsheetReceivedAt: s?.factsheetReceivedAt ?? null,
-    voltage: s?.power.voltage ?? null,
-    range: s?.power.range ?? null,
+    voltage: power?.voltage ?? null,
+    range: power?.range ?? null,
     lifecycle: r.lifecycle,
     model: `${r.manufacturer} · ${r.serialNumber}`,
     availability: r.availability,          // { state, reasons } или null
     connection: s?.connection || 'UNKNOWN',
-    battery: Math.round(s?.power.stateOfCharge ?? 0),
-    charging: s?.power.charging ?? false,
+    // Keep the measured value for comparison with the robot's own thresholds.
+    battery: power?.stateOfCharge ?? null,
+    charging: power?.charging ?? null,
     x: s?.pose?.x ?? 0,
     y: s?.pose?.y ?? 0,
     theta: s?.pose?.theta ?? 0,

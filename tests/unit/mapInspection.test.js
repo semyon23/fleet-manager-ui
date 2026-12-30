@@ -70,7 +70,16 @@ it('does not count missing telemetry as a reported state without a load or missi
     expect(matchesLiveFilter({lastStateAt:'now'},filter)).toBe(true)
   }
   expect(matchesLiveFilter({operatingMode:'MANUAL'},'manual')).toBe(true)
-  expect(matchesLiveFilter({charging:true},'charging')).toBe(true)
+  expect(matchesLiveFilter({charging:true},'charging')).toBe(false)
   expect(matchesLiveFilter({mission:'M1'},'mission')).toBe(true)
   expect(matchesLiveFilter({loads:[{loadId:'P1'}]},'loaded')).toBe(true)
+})
+
+it('filters actual charging by fresh State independently of the FMS status', () => {
+  const busy = { availability: { state: 'BUSY' }, lastStateAt: 'now', charging: true }
+  expect(matchesLiveFilter(busy, 'charging')).toBe(true)
+  expect(matchesLiveFilter(busy, 'charging', true)).toBe(false)
+  for (const charging of [false, null]) {
+    expect(matchesLiveFilter({ ...busy, availability: { state: 'CHARGING' }, charging }, 'charging')).toBe(false)
+  }
 })
