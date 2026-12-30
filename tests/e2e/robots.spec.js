@@ -25,6 +25,7 @@ const alarm = {
 
 async function open(page, configure) {
   const fleet = [structuredClone(robot), { ...robot, id: 'AMR-01', serialNumber: '01', name: 'New', status: null, availability: null }]
+  fleet[0].status.lastStateAt = new Date().toISOString()
   const commands = []
   const responses = {
     '/api/health': { status: 'OK' }, '/api/fms/maps': [map], '/api/fms/maps/m1': map,
@@ -399,6 +400,68 @@ test('Work map placement checks the published version and waits for a new state 
   Object.assign(fleet[0].status, { lastStateAt: new Date().toISOString(), pose: { mapId: 'm1', x: 6, y: 8, theta: Math.PI / 2 } })
   await expect(modal.getByRole('status')).toContainText('Localized at p1 · Offset 0.00 m', { timeout: 8000 })
   expect(commands).toHaveLength(1)
+})
+
+test('ONLINE and successful REST reads cannot resume a stale robot or repeat a command', async ({ page }) => {
+  const time = Date.now()
+  await page.clock.setFixedTime(new Date(time))
+  await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))
+  const { fleet, commands } = await open(page, (data, robots) => {
+    enableMaps(data, robots)
+    Object.assign(robots[0].status, { paused: true, lastStateAt: new Date(time - 120000).toISOString() })
+  })
+  await page.locator('tbody').getByText('AMR-02').click()
+  const resume = page.getByRole('button', { name: 'Resume', exact: true })
+  const place = page.getByRole('button', { name: 'Place on node' })
+  await expect(resume).toBeDisabled()
+  await expect(place).toBeDisabled()
+  await expect(page.locator('aside')).toContainText('Robot telemetry is stale')
+  const state = fleet[0].status
+  state.lastStateAt = new Date(time - 500).toISOString()
+  await expect(resume).toBeEnabled()
+  const fail = route => route.fulfill({ status: 503, json: {} })
+  await page.route('**/api/fms/robots', fail)
+  await expect(resume).toBeDisabled()
+  await page.unroute('**/api/fms/robots', fail)
+  await expect(page.locator('aside')).toContainText('Robot telemetry is stale')
+  await expect(resume).toBeDisabled()
+  expect(commands).toHaveLength(0)
+  state.lastStateAt = new Date(time).toISOString()
+  await resume.click()
+  await page.waitForResponse('**/api/fms/robots')
+  await expect(resume).toBeVisible()
+  expect(commands.map(c => c[1])).toEqual(['/api/fms/robots/AMR-02/resume'])
+  state.paused = false
+  await page.clock.setFixedTime(new Date(time + 12000))
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeEnabled()
+  await expect(place).toBeDisabled()
+})
+
+test('Placement expires inside the dialog and rechecks the REST State before POST without requiring a pose', async ({ page }) => {
+  const time = Date.now()
+  await page.clock.setFixedTime(new Date(time))
+  await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))
+  const { fleet, commands } = await open(page, (data, robots) => {
+    enableMaps(data, robots)
+    Object.assign(robots[0].status, { localized: false, pose: null, lastStateAt: new Date(time).toISOString() })
+  })
+  await page.locator('tbody').getByText('AMR-02').click()
+  await page.getByRole('button', { name: 'Place on node' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.locator('[data-node="p1"]').click()
+  const place = dialog.getByRole('button', { name: 'Place', exact: true })
+  await expect(place).toBeEnabled()
+  await page.clock.setFixedTime(new Date(time + 10000))
+  await expect(place).toBeDisabled()
+  await expect(dialog).toContainText('Waiting for a new robot state')
+  fleet[0].status.lastStateAt = new Date(time + 10000).toISOString()
+  await expect(place).toBeEnabled()
+  await page.route('**/api/fms/robots/AMR-02', route => route.fulfill({ json: {
+    ...fleet[0], status: { ...fleet[0].status, lastStateAt: new Date(time).toISOString() },
+  } }))
+  await place.click()
+  await expect(dialog.getByRole('alert')).toContainText('Waiting for a new robot state')
+  expect(commands).toHaveLength(0)
 })
 
 test('Work map stays unassigned if a server silently ignores the assignment', async ({ page }) => {

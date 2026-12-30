@@ -21,6 +21,27 @@ export function matchesLiveFilter(robot, filter) {
   }
 }
 
+// A reported location takes priority over an assignment, even during a mismatch.
+export function liveMapId(robot) {
+  return robot?.mapId || robot?.assignedMapId || null
+}
+
+export function liveGroups(fleet, staleStates, waiting, alarms) {
+  const counts = { total: fleet.length, MOVING: 0, WAITING: 0, WITH_ALARMS: 0 }
+  const groups = new Map()
+  for (const robot of fleet) {
+    const states = [availabilityStateOf(robot)]
+    if (!staleStates.has(robot.id)) {
+      if (robot.driving) states.push('MOVING')
+      else if (waiting?.has(robot.id)) states.push('WAITING')
+    }
+    if (alarms?.has(robot.id)) states.push('WITH_ALARMS')
+    for (const state of states) counts[state] = (counts[state] || 0) + 1
+    groups.set(robot.id, states)
+  }
+  return { counts, groups }
+}
+
 export function fleetRows(robots, maps, alarms) {
   const names = new Map(maps.map(m => [m.id, m.name]))
   const counts = new Map()

@@ -2,6 +2,7 @@ import { shallowRef, watch } from 'vue'
 import { useDocumentVisibility } from '@vueuse/core'
 import { getMission } from '../api/missions'
 import { isFinished } from '../lib/missions'
+import { liveMapId } from '../lib/fleet'
 
 import { missionSeconds } from './useMissionPolling'
 
@@ -9,7 +10,9 @@ import { missionSeconds } from './useMissionPolling'
 export function useSelectedRobotMission(getRobot) {
   const snapshot = shallowRef({ status: 'idle', mission: null })
   const visibility = useDocumentVisibility()
-  watch([() => getRobot()?.id, () => getRobot()?.mission, visibility, missionSeconds], ([robotId, missionId, visible], _, onCleanup) => {
+  const sources = [() => getRobot()?.id, () => getRobot()?.mission, () => liveMapId(getRobot()),
+    visibility, missionSeconds, () => getRobot()?.track]
+  watch(sources, ([robotId, missionId, mapId, visible], _, onCleanup) => {
     if (!robotId || !missionId || visible === 'hidden') {
       snapshot.value = { status: 'idle', mission: null }
       return
@@ -26,7 +29,7 @@ export function useSelectedRobotMission(getRobot) {
       try {
         const mission = await getMission(missionId)
         if (!active) return
-        const matches = mission.id === missionId && mission.robotId === robotId
+        const matches = mission.id === missionId && mission.robotId === robotId && (!mapId || mapId === mission.mapId)
         const finished = matches && isFinished(mission)
         snapshot.value = matches && !finished
           ? { status: 'ready', mission }

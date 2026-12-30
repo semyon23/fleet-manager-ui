@@ -3,9 +3,8 @@ import { computed, ref, toRaw } from 'vue'
 import { useRobotsStore } from '../../stores/robots'
 import { usePositionStatus } from '../../composables/usePositionStatus'
 import { positionInfo, positionAge } from '../../lib/livePositions'
-import { isLastReported } from '../../lib/fleet'
 import { NButton, NModal } from 'naive-ui'
-import { nextRoutePoint, remainingStops } from '../../lib/robotRoutes'
+import { nextRoutePoint, releasedEnd, remainingStops } from '../../lib/robotRoutes'
 import { useAlarmsStore } from '../../stores/alarms'
 import { availabilityOf, batteryColor } from '../../lib/availability'
 import { severityOf } from '../../lib/alarms'
@@ -20,13 +19,13 @@ const { robotMapAssignment } = useBackendHealth()
 const props = defineProps({
   robot: { type: Object, required: true },
   route: Object,
+  nextMission: String,
   map: Object,
   diagnosis: { type: Object, required: true },
   snapshot: { type: Object, required: true },
   positioned: Boolean,
   stale: Boolean,
   routesStale: Boolean,
-  pollError: Boolean,
   nodes: Map,
 })
 defineEmits(['locate'])
@@ -56,10 +55,12 @@ const traffic = computed(() => {
   const route = props.route
   const outdated = props.stale || props.routesStale
   const next = route && !outdated ? nextRoutePoint(route) : null
+  const end = !outdated && releasedEnd(route)
   const finalId = mission.value?.steps.at(-1)?.nodeId || (!outdated && route?.goals.at(-1))
   const station = finalId && props.map?.id === props.robot.mapId && props.map.stations?.find(s => s.id === finalId)
   return {
-    next, finalId, station,
+    next: next && props.nodes?.has(next.id) ? next : null, finalId, station,
+    end: end && props.nodes?.has(end) ? end : null,
     source: outdated ? 'Last known route' : !route ? 'Route unavailable'
       : route.progressSource === 'mission_stream' ? 'Mission stream'
       : route.progressSource === 'scoped_read' ? 'Control snapshot' : 'Source not reported',
@@ -111,6 +112,9 @@ const placing = ref(false)
     <div v-if="traffic.next" class="line">
       <span>{{ traffic.next.pending ? 'Next planned node' : 'Next released node' }}</span><span>{{ traffic.next.id }}</span>
     </div>
+    <div v-if="traffic.end" class="line">
+      <span>Released end</span><span>{{ traffic.end }}</span>
+    </div>
     <div v-if="step?.target" class="line"><span>Current goal</span><span>{{ step.target }}</span></div>
     <div v-if="traffic.station || (traffic.finalId && traffic.finalId !== step?.target)" class="line">
       <span>{{ traffic.station ? 'Final station' : 'Final goal' }}</span>
@@ -128,14 +132,14 @@ const placing = ref(false)
         </span>
       </button>
     </details>
-    <div v-if="!routesStale && route?.nextMissionId" class="line">
+    <div v-if="nextMission" class="line">
       <span>Next mission</span>
-      <RouterLink :to="{ name: 'missions', query: { missionId: route.nextMissionId } }">{{ route.nextMissionId }}</RouterLink>
+      <RouterLink :to="{ name: 'missions', query: { missionId: nextMission } }">{{ nextMission }}</RouterLink>
     </div>
   </section>
 
   <section>
-    <h3>{{ isLastReported(robot) || position?.stale ? 'Last known position' : 'Position' }}</h3>
+    <h3>{{ stale || position?.stale ? 'Last known position' : 'Position' }}</h3>
     <template v-if="mapMismatch(robot)">
       <p class="mismatch">Map mismatch · Check the robot’s location before assigning a mission.</p>
       <div class="line"><span>Assigned map</span><span>{{ robot.assignedMapId }}</span></div>
@@ -170,12 +174,15 @@ const placing = ref(false)
     <slot name="actions" />
     <NButton size="small" :disabled="stale || assignmentLocked(robot) || robot.lifecycle !== 'ACTIVE'" @click="placing = true">Place on node</NButton>
   </div>
+  <p v-if="stale" class="command-warning">
+    {{ robot.paused ? 'Resume and placement require' : 'Placement requires' }} a new robot state.
+  </p>
   <PlaceRobotDialog v-if="placing" :robot="robot" @close="placing = false" />
   <NModal :show="!!diagnostics" preset="card" :title="'Diagnostics · ' + robot.id"
           style="width: min(790px, 96vw)" :bordered="true" @update:show="v => !v && (diagnostics = '')">
     <DiagnosticsPanel v-if="diagnostics" :initial-tab="diagnostics" :robot="robot" :snapshot="snapshot"
-                      :active="active" :stale="stale" :positioned="positioned" :poll-error="pollError"
-                      :route="route" :routes-stale="routesStale" />
+                      :active="active" :stale="stale" :positioned="positioned" :diagnosis="diagnosis"
+                      :route="route" :routes-stale="routesStale" :next-mission="nextMission" />
   </NModal>
 </template>
 
@@ -197,6 +204,7 @@ a:hover { text-decoration: underline; }
 .stops button:disabled, .stops small { color: var(--ui-muted); cursor: default; }
 .stops small { display: block; font-size: 12px; }
 .actions { flex-wrap: wrap; padding: 14px; }
+.command-warning { font-size: 12px; color: var(--ui-muted); padding: 0 14px 12px; }
 .alarm a:hover { text-decoration: underline; }
 .alarm { margin-top: 8px; padding-left: 9px; border-left: 2px solid; }
 </style>

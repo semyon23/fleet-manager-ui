@@ -15,7 +15,7 @@ import FleetStatusTag from './FleetStatusTag.vue'
 import MissionExecution from './missions/MissionExecution.vue'
 
 const props = defineProps({
-  missionId: { type: String, required: true }, report: Object, routes: Array, queueError: Boolean,
+  missionId: { type: String, required: true }, report: Object, queueError: Boolean,
 })
 const emit = defineEmits(['close', 'changed', 'copy'])
 const msg = useMessage()
@@ -168,7 +168,7 @@ async function cancel() {
       </div>
       <NModal v-model:show="execution" preset="card" :title="'Execution · ' + mission.id" style="width:min(810px,96vw)">
         <MissionExecution v-if="execution" :mission="mission" :timeline="timeline"
-                          :error="error || (queueError ? 'Queue updates unavailable' : '')" :now="time" :shared-routes="routes" />
+                          :error="error || (queueError ? 'Queue updates unavailable' : '')" :now="time" :following="stale ? null : status.next" />
       </NModal>
     </template>
   </aside>

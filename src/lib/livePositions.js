@@ -3,13 +3,27 @@ import { hasPosition, isLastReported } from './fleet'
 export const MQTT_PRIORITY_MS = 3000
 export const NO_DATA_MS = 10_000
 
+function ageOf(at, now) {
+  return Number.isFinite(at) && at <= now + 1000 ? Math.max(0, now - at) : null
+}
+
+export const freshnessLimit = seconds => Math.max(NO_DATA_MS, 2 * seconds * 1000)
+
+// State can be current before localization. A visualization can never renew it.
+export function stateIsFresh(robot, now, pollSeconds) {
+  if (!robot || isLastReported(robot)) return false
+  const at = Date.parse(robot.lastStateAt)
+  const age = ageOf(at, now)
+  return age != null && age < freshnessLimit(pollSeconds) && (robot.stateAfter == null || at > robot.stateAfter)
+}
+
 // REST has the Dispatch state timestamp, not a separate pose measurement timestamp.
 export function positionInfo(robot, now, pollSeconds) {
   if (!hasPosition(robot)) return null
   const mqtt = robot.poseSource === 'MQTT'
   const at = mqtt ? robot.mqttPoseAt : Date.parse(robot.lastStateAt)
-  const limit = mqtt ? NO_DATA_MS : Math.max(NO_DATA_MS, 2 * pollSeconds * 1000)
-  const age = Number.isFinite(at) && at <= now + 1000 ? Math.max(0, now - at) : null
+  const limit = mqtt ? NO_DATA_MS : freshnessLimit(pollSeconds)
+  const age = ageOf(at, now)
   return { source: mqtt ? 'MQTT' : 'REST', age, stale: age == null || age >= limit }
 }
 

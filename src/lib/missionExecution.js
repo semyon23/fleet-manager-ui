@@ -68,9 +68,15 @@ export function executionSteps(mission, now) {
   })
 }
 
-export function nextMission(routes, mission) {
-  if (!mission.robotId || isFinished(mission) || !Number.isInteger(mission.currentStep)) return null
+export function nextMission(routes, mission, missions) {
+  if (!mission?.robotId || !['RUNNING', 'PAUSED'].includes(mission.state) ||
+      !Number.isInteger(mission.currentStep) || mission.currentStep < 0) return null
   const route = routes.find(r => r.missionId === mission.id && r.mapId === mission.mapId &&
     r.robotId === mission.robotId && !lastKnownProgress(r, mission))
-  return route?.nextMissionId && route.nextMissionId !== mission.id ? route.nextMissionId : null
+  const id = route?.nextMissionId
+  if (!id || id === mission.id) return null
+  const next = missions?.get(id)
+  if (missions && (!next || next.state !== 'ASSIGNED' || next.startedAt ||
+      next.robotId !== mission.robotId || next.mapId !== mission.mapId)) return null
+  return id
 }

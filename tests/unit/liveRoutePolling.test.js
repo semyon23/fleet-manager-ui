@@ -56,12 +56,14 @@ describe('Live Map route polling', () => {
   })
 
   it('applies just one request while several refreshes for the same map overlap', async () => {
-    const { poller, listRoutes, onChange } = setup()
+    const { poller, listRoutes, onChange, now } = setup()
     const request = deferred()
     listRoutes.mockReturnValueOnce(request.promise)
 
     const first = poller.selectMap('A')
     const next = poller.refresh()
+    // A delayed response must not restart the route age at zero.
+    now.mockReturnValue(12000)
     request.resolve(routesA)
     await Promise.all([first, next])
     expect(listRoutes).toHaveBeenCalledTimes(1)

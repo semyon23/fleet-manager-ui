@@ -104,6 +104,11 @@ export function nextRoutePoint(route) {
   return id ? { id, pending: true } : null
 }
 
+export function releasedEnd(route) {
+  const nodes = route?.released.nodes
+  return nodes?.length > 1 ? nodes.at(-1) : null
+}
+
 // Prepare the graph once per route snapshot. MQTT changes only the first vertex.
 export function routeGeometry(route, position) {
   const [original, ...ahead] = releasedPoints(route, position, null, { keepGaps: true })
@@ -112,8 +117,10 @@ export function routeGeometry(route, position) {
   const rest = gap < 0 ? [] : routePolylines(ahead.slice(gap + 1))
   const next = nextRoutePoint(route)
   const point = next && position(next.id)
+  const end = releasedEnd(route)
   return {
     next: point ? { ...next, ...point } : null,
+    end: end && ahead.at(-1) ? { id: end, ...ahead.at(-1) } : null,
     planned: routePolylines(plannedPoints(route, position, { keepGaps: true })),
     goals: goalPoints(route, position),
     releasedFrom(start = original) {

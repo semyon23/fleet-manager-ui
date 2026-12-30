@@ -23,7 +23,7 @@ function robot(id, state, x, theta) {
 }
 
 async function openLiveMap(page, fleet = [robot('AMR-07', 'IDLE', 4, Math.PI / 2), robot('AMR-12', 'CHARGING', 16, 0)],
-                           { waypoints = [], edges = [], stations = [], zones = [], routes = [], missions = [], alarms = [], extraMaps = [], mqtt = false } = {}) {
+                           { waypoints = [], edges = [], stations = [], zones = [], routes = [], missions = [], alarms = [], extraMaps = [], mqtt = false, fleetReady } = {}) {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.route('**/config.js', route => route.fulfill({
     contentType: 'application/javascript',
@@ -39,8 +39,9 @@ async function openLiveMap(page, fleet = [robot('AMR-07', 'IDLE', 4, Math.PI / 2
   }
   for (const mission of missions) responses[`/api/fms/missions/${mission.id}`] = mission
   for (const extra of extraMaps) responses[`/api/fms/maps/${extra.id}`] = { ...responses['/api/fms/maps/workshop'], ...extra }
-  await page.route('**/api/**', route => {
+  await page.route('**/api/**', async route => {
     const { pathname: path, searchParams } = new URL(route.request().url())
+    if (path === '/api/fms/robots' && fleetReady) await fleetReady
     if (path === '/api/fms/alarms') {
       const items = alarms.filter(alarm =>
         (!searchParams.has('active') || searchParams.get('active') === String(alarm.active)) &&
@@ -242,6 +243,7 @@ test('Live Map status counters filter the roster, map markers and routes as tele
 test('Live Map alarm counter includes each registered robot with an active alarm once', async ({ page }) => {
   const fleet = [robot('AMR-01', 'IDLE', 4, 0), robot('AMR-02', 'IDLE', 8, 0), robot('AMR-03', 'IDLE', 12, 0)]
   fleet[1].status.pose = null
+  fleet[1].assignedMapId = map.id
   fleet[1].status.localized = false
   const createdAt = '2026-01-01T12:00:00Z'
   const handledAt = '2026-01-01T12:01:00Z'
@@ -657,6 +659,104 @@ test('Waiting uses one mission list, filters live markers and clears after relea
   expect(requests.every(url=>url.pathname==='/api/fms/missions' && url.searchParams.get('state').includes('RUNNING'))).toBe(true)
 })
 
+test('Live fleet follows the selected map, activity and search without inventing a position', async ({ page }) => {
+  const data = trafficFixture()
+  await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))
+  await page.clock.setFixedTime(new Date())
+  const annex = { ...map, id: 'annex', name: 'Annex' }
+  data.extraMaps = [annex]
+  data.fleet[0].assignedMapId = annex.id
+  data.fleet[1].status.pose.mapId = annex.id
+  data.fleet[1].status.driving = true
+  data.missions[1].mapId = annex.id
+  const unknown = robot('No-map', 'IDLE', 0, 0)
+  unknown.status.pose = null
+  unknown.status.localized = false
+  data.fleet.push(unknown)
+  await openLiveMap(page, data.fleet, data)
+  const group = name => page.getByRole('button', { name, exact: true })
+  const markers = page.locator('.robot-marker')
+  const list = page.getByRole('list', { name: 'Fleet robots' })
+  await group('All robots (1)').click()
+  await expect(list.getByRole('button')).toHaveCount(1)
+  await expect(list).toContainText('R1')
+  await expect(page.getByRole('list', { name: 'Robots without a map' })).toContainText('No-map')
+  await expect(markers).toHaveCount(1)
+  await expect(group('Waiting (1)')).toBeVisible()
+  await expect(group('Moving (0)')).toBeVisible()
+  const search = page.getByRole('searchbox', { name: /Search robots/ })
+  await search.fill('M1')
+  await expect(markers).toHaveCount(0)
+  await search.fill('M0')
+  await expect(markers).toHaveCount(1)
+  const changeMap = async name => {
+    await page.locator('.map-picker').click()
+    await page.locator('.n-base-select-option:visible').filter({ hasText: name }).click()
+  }
+  await changeMap('Annex')
+  await expect(group('Moving (1)')).toBeVisible()
+  await expect(group('Busy (1)')).toBeVisible()
+  await expect(group('Waiting (0)')).toBeVisible()
+  await expect(list).toContainText('R2')
+  await expect(markers).toHaveAttribute('aria-label', 'R2 · Busy')
+  await expect(page.locator('.fleet-route')).toHaveCount(0)
+  unknown.assignedMapId = annex.id
+  await expect(group('All robots (2)')).toBeVisible()
+  await expect(list).toContainText('No position')
+  await expect(markers).toHaveCount(1)
+  await group('Moving (1)').click()
+  await expect(list.getByRole('button')).toHaveCount(1)
+  data.fleet.splice(1, 1)
+  await expect(group('Moving (0)')).toBeVisible()
+  await expect(markers).toHaveCount(0)
+  await group('All robots (1)').click()
+  await changeMap('Workshop')
+  await expect(markers).toHaveAttribute('aria-label', 'R1 · Busy')
+  await expect(page.locator('.fleet-route')).toHaveCount(1)
+})
+
+test('Live guidance separates the released end, next node and goal and drops obsolete links in Diagnostics', async ({ page }) => {
+  const data = inspectionFixture()
+  await page.clock.setFixedTime(new Date())
+  await page.addInitScript(() => localStorage.setItem('fm.missions.pollSeconds', '1'))
+  const route = data.routes[0]
+  route.released = { nodes: ['A', 'B', 'C'], edges: ['AB', 'BC'] }
+  route.planned = { nodes: ['C', 'D'], edges: ['CD'] }
+  route.goals = ['D']
+  data.missions[0].steps[1].nodeId = 'D'
+  data.routes.splice(1)
+  await openLiveMap(page, data.fleet, data)
+  await page.getByRole('button', { name: 'R1 · Busy' }).press('Enter')
+  const panel = page.getByRole('region', { name: 'Traffic', exact: true })
+  const end = page.locator('.route-released-end')
+  await expect(panel).toContainText('Next released nodeB')
+  await expect(panel).toContainText('Released endC')
+  await expect(page.locator('.route-next')).toHaveAttribute('data-node', 'B')
+  await expect(end).toHaveAttribute('data-node', 'C')
+  await expect(page.locator('.route-goal')).toHaveAttribute('data-node', 'D')
+  await expect(panel).toContainText('M-next')
+  await page.getByRole('button', { name: 'Diagnostics' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.locator('.n-tabs-tab').filter({ hasText: 'Mission' }).click()
+  await expect(dialog).toContainText('Next mission · M-next')
+  route.progressSource = 'last_known'
+  await expect(dialog).not.toContainText('Next mission')
+  await expect(end).toHaveCount(0)
+  await expect(panel).not.toContainText('M-next')
+  route.progressSource = 'scoped_read'
+  route.released = { nodes: ['A', 'B'], edges: ['AB'] }
+  await expect(dialog).toContainText('Next mission · M-next')
+  await expect(page.locator('.route-next.route-released-end')).toHaveCount(1)
+  await expect(end).toHaveCount(1)
+  data.missions.at(-1).state = 'QUEUED'
+  await expect(dialog).not.toContainText('Next mission')
+  await expect(panel).not.toContainText('M-next')
+  delete route.nextMissionId
+  route.released = { nodes: ['A'], edges: [] }
+  await expect(end).toHaveCount(0)
+  await expect(page.locator('.route-planned')).toBeVisible()
+})
+
 test('Last known progress stays on the graph and a new release restores live guidance', async ({page}) => {
   const data = trafficFixture()
   const route = data.routes[0]
@@ -724,6 +824,7 @@ function inspectionFixture() {
   data.missions[0].steps = [{nodeId: 'A'}, {nodeId:'C'}, {nodeId:'S',actions:[{actionType:'drop'}]}, {nodeId:'C'}]
   data.missions[0].currentStep = 1
   Object.assign(data.routes[0], { goals: ['C','S','C'], stepIndex: 1, nextMissionId: 'M-next' })
+  data.missions.push({ ...data.missions[0], id: 'M-next', state: 'ASSIGNED', currentStep: null, startedAt: null, stepStates: [] })
   data.routes.push({ ...data.routes[0], robotId: 'R2', missionId: 'M1', stepIndex: 0,
     goals: ['C', 'S'], released: { nodes: ['B'], edges: [] }, planned: { nodes: ['B', 'A'], edges: ['BA'] } })
   data.zones = [{ id: 'Z1', name: 'Slow area', type: 'SPEED_LIMIT', maximumSpeed: 0.4,
@@ -767,6 +868,7 @@ test('Live inspection combines fleet filters, numbered stops, follow and route v
   await expect(mode).toHaveValue('highlight')
   await mode.selectOption('selected')
   await expect(page.locator('.fleet-route')).toHaveCount(1)
+  await search.clear()
   await mode.selectOption('all')
   await expect(page.locator('.fleet-route')).toHaveCount(2)
   await expect(page.locator('.fleet-route[data-robot-id="R2"]')).toHaveAttribute('opacity','1')
@@ -810,7 +912,15 @@ test('Live inspection reads separate lane IDs, live route users and legacy stati
 
 test('Live inspection ignores a drag, picks a road at screen scale and labels stale results', async ({page}) => {
   const data = inspectionFixture()
+  let releaseFleet
+  data.fleetReady = new Promise(resolve => { releaseFleet = resolve })
+  const reads = []
+  page.on('request', request => { if (request.url().includes('/fms/routes')) reads.push(request.url()) })
   await openLiveMap(page, data.fleet, data)
+  // A horizontal SVG path has zero bounding-box height even with a visible stroke.
+  await expect(page.locator('.map-road[data-two-way="true"]')).toBeAttached()
+  expect(reads).toHaveLength(0)
+  releaseFleet()
   const inspect = page.getByRole('button', {name:'Inspect',exact:true})
   await inspect.click()
   const card = page.getByRole('complementary', {name:'Map object'})
@@ -829,6 +939,7 @@ test('Live inspection ignores a drag, picks a road at screen scale and labels st
   const end = await middle()
   await page.mouse.click(end.x,end.y)
   await expect(card).toContainText('Road · AB')
+  await expect(card).toContainText('R1')
   await page.route('**/api/fms/routes?**', r => r.fulfill({ status:503, json:{} }))
   await expect(card).toContainText('Last known routes')
   await expect(card).toContainText('Last known · Released')
@@ -927,14 +1038,33 @@ async function mockPositions(page) {
   })
   return {
     close: () => socket.close(),
-    send(id, x, retain = false) {
+    send(id, x, retain = false, mapId = map.id) {
       const topic = Buffer.from('amr/v3/AMR/' + id + '/visualization')
-      const body = Buffer.from(JSON.stringify({ mobileRobotPosition: { x, y: 8, theta: 0, mapId: map.id } }))
+      const body = Buffer.from(JSON.stringify({ mobileRobotPosition: { x, y: 8, theta: 0, mapId } }))
       const header = Buffer.from([retain ? 49 : 48, 2 + topic.length + body.length, 0, topic.length])
       socket.send(Buffer.concat([header, topic, body]))
     },
   }
 }
+
+test('Fresh MQTT cannot renew stale State or move a marker to an unconfirmed map', async ({ page }) => {
+  const broker = await mockPositions(page)
+  const fleet = [robot('R1', 'IDLE', 4, 0)]
+  fleet[0].status.lastStateAt = new Date(Date.now() - 120000).toISOString()
+  fleet[0].status.driving = true
+  await openLiveMap(page, fleet, { mqtt: true })
+  await page.getByRole('button', { name: 'R1 · Idle' }).click()
+  const details = page.locator('#live-map-robot-details')
+  await expect(details).toContainText('Robot telemetry is stale')
+  broker.send('R1', 6)
+  await expect(details).toContainText('6.00, 8.00 m')
+  broker.send('R1', 9, false, 'annex')
+  await expect(details).toContainText('MQTT received')
+  await expect(details).toContainText('6.00, 8.00 m')
+  await expect(page.getByRole('button', { name: 'Moving (0)' })).toBeVisible()
+  await expect(page.locator('.robot-marker.stale')).toHaveCount(1)
+  await expect(details.getByRole('button', { name: 'Place on node' })).toBeDisabled()
+})
 
 test('System Status counts individual live MQTT robots and clears the count on reconnect', async ({ page }) => {
   const broker = await mockPositions(page)

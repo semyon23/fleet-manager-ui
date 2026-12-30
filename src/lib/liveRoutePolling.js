@@ -13,10 +13,11 @@ export function createLiveRoutePoller({ listRoutes, onChange, isVisible = () => 
     const map = selected
     if (!map || map.pending || !isVisible()) return
     map.pending = true
+    const requestedAt = now()
     try {
       const routes = await listRoutes(map.id)
       if (map !== selected) return
-      map.snapshot = { status: 'ready', routes, updatedAt: now() }
+      map.snapshot = { status: 'ready', routes, updatedAt: requestedAt }
     } catch {
       if (map !== selected) return
       const status = map.snapshot.updatedAt === null ? 'unavailable' : 'stale'

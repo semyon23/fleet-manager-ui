@@ -1,17 +1,15 @@
 <script setup>
 import { computed } from 'vue'
-import { diagnoseRobot } from '../lib/robotDiagnostics'
 import { formatEventTime } from '../lib/journal'
 
 const props = defineProps({
   robot: { type: Object, required: true },
   missionSnapshot: { type: Object, required: true },
-  pollError: Boolean,
+  diagnosis: { type: Object, required: true },
 })
 
-const diagnosis = computed(() => diagnoseRobot(props.robot, props.missionSnapshot.mission, { pollError: props.pollError }))
 const missionNotice = computed(() => {
-  if (diagnosis.value.kind !== 'unexplained') return ''
+  if (props.diagnosis.kind !== 'unexplained') return ''
   if (props.missionSnapshot.status === 'loading') return 'Checking the current mission step…'
   if (props.missionSnapshot.status === 'unavailable') return 'Current mission details unavailable'
   return ''

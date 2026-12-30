@@ -2,31 +2,46 @@ import { computed, shallowRef, watch } from 'vue'
 import { useDocumentVisibility } from '@vueuse/core'
 import { useRobotsStore } from '../stores/robots'
 import { listRoutes } from '../api/routes'
-import { useMissionPolling } from './useMissionPolling'
+import { useMissionPolling, missionSeconds } from './useMissionPolling'
+import { usePositionStatus } from './usePositionStatus'
+import { freshnessLimit } from '../lib/livePositions'
 import { missionLimits } from './useMissionLimits'
 import { missionLinks, monitorMission, robotIssue } from '../lib/missionMonitor'
 
 // Evaluate the whole queue at the poll timestamp. Only the drawer needs a ticking clock.
 export function useMissionMonitor(active, checkedAt, error, history) {
   const robots = useRobotsStore()
+  const { now, staleStates } = usePositionStatus()
   const visibility = useDocumentVisibility()
   const live = computed(() => !history.value && !!checkedAt.value && !error.value && visibility.value === 'visible')
 
   // A single route snapshot covers all potential pairs and the open execution panel.
   const needsRoutes = computed(() => {
-    if (!live.value) return false
+    if (!live.value || !robots.lastPollAt || robots.lastPollError) return false
     const assigned = new Set(active.value.filter(m => m.state === 'ASSIGNED' && m.robotId).map(m => m.robotId))
     return active.value.some(m => assigned.has(m.robotId) && ['RUNNING', 'PAUSED'].includes(m.state))
   })
-  const routes = shallowRef([])
-  watch(needsRoutes, () => { routes.value = [] })
+  const snapshot = shallowRef(null)
+  watch(needsRoutes, () => { snapshot.value = null })
   useMissionPolling(needsRoutes, async stopped => {
     try {
-      const current = await listRoutes()
-      if (!stopped()) routes.value = current
-    } catch { if (!stopped()) routes.value = [] }
+      const before = robots.byId
+      const at = Date.now()
+      const routes = await listRoutes()
+      if (!stopped()) snapshot.value = { at, routes: routes.map(r => ({ ...r, track: before.get(r.robotId)?.track })) }
+    } catch { if (!stopped()) snapshot.value = null }
   })
-  const links = computed(() => missionLinks(active.value, routes.value))
+  const expired = computed(() => !snapshot.value ||
+    now.value.getTime() - Math.min(snapshot.value.at, checkedAt.value) >= freshnessLimit(missionSeconds.value))
+  const links = computed(() => {
+    if (expired.value || robots.lastPollError) return new Map()
+    const current = snapshot.value.routes.filter(r => {
+      const robot = robots.byId.get(r.robotId)
+      return robot && !staleStates.value.has(robot.id) && robot.track === r.track &&
+        robot.mission === r.missionId && robot.mapId === r.mapId
+    })
+    return missionLinks(active.value, current)
+  })
   const issues = computed(() => {
     const found = new Map()
     if (!live.value || robots.lastPollError) return found
@@ -47,6 +62,5 @@ export function useMissionMonitor(active, checkedAt, error, history) {
     }
     return result
   })
-  const sharedRoutes = computed(() => needsRoutes.value ? routes.value : null)
-  return { reports, sharedRoutes }
+  return { reports }
 }

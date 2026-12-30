@@ -327,7 +327,7 @@ export const RobotRoute = z.object({
   released: RoutePart,
   planned: RoutePart,
   goals: z.array(z.string()),
-  nextMissionId: z.string().nullable(),
+  nextMissionId: z.string().nullable().default(null),
 })
 export const RobotRouteList = z.object({ items: z.array(RobotRoute) })
 

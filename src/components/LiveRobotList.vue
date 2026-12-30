@@ -1,28 +1,18 @@
 <script setup>
-import { computed, ref } from 'vue'
 import { availabilityOf, batteryColor } from '../lib/availability'
-import { robotSearchText } from '../lib/fleet'
+import { hasPosition } from '../lib/fleet'
 
-const props = defineProps({
+defineProps({
   robots: { type: Array, required: true },
   selectedId: { type: String, default: null },
   emptyMessage: { type: String, default: 'No registered robots' },
-  goalText: Function,
+  unknown: Array,
+  staleStates: Set,
+  staleIds: Set,
 })
 const filter = defineModel('filter')
+const query = defineModel('query')
 const emit = defineEmits(['select', 'close'])
-
-
-const query = ref('')
-
-const matching = computed(() => {
-  const search = query.value.trim().toLowerCase()
-  return search ? props.robots.filter(r => robotSearchText(r).includes(search) ||
-    r.mission?.toLowerCase().includes(search) || props.goalText(r).includes(search)) : props.robots
-})
-
-function reset() { query.value = '' }
-defineExpose({ reset })
 </script>
 
 <template>
@@ -41,8 +31,8 @@ defineExpose({ reset })
       <option value="charging">Charging</option>
       <option value="manual">Manual</option>
     </select>
-    <ul v-if="matching.length" aria-label="Fleet robots">
-      <li v-for="robot in matching" :key="robot.id">
+    <ul v-if="robots.length" aria-label="Fleet robots">
+      <li v-for="robot in robots" :key="robot.id">
         <button :aria-pressed="robot.id === selectedId" :title="robot.id" @click="emit('select', robot.id)">
           <span class="id">{{ robot.id }}</span>
           <span v-if="robot.lastStateAt" class="battery" :aria-label="`Battery ${Math.round(robot.battery)}%`">
@@ -50,11 +40,22 @@ defineExpose({ reset })
             {{ Math.round(robot.battery) }}%
           </span>
           <span class="state"><i :style="{background: availabilityOf(robot).color}"></i>{{ availabilityOf(robot).label }}</span>
-          <span class="map-id">{{ robot.positionInitialized && robot.mapId ? robot.mapId : 'No position' }}</span>
+          <span class="map-id">{{ !hasPosition(robot) ? 'No position' :
+            staleIds.has(robot.id) || staleStates.has(robot.id) ? 'Last known' : robot.mapId }}</span>
         </button>
       </li>
     </ul>
-    <p v-else role="status">{{ robots.length ? 'No matching robots' : emptyMessage }}</p>
+    <p v-else role="status">{{ emptyMessage }}</p>
+    <template v-if="unknown.length">
+      <p>Map unknown ({{ unknown.length }})</p>
+      <ul aria-label="Robots without a map">
+        <li v-for="robot in unknown" :key="robot.id">
+          <button :aria-pressed="robot.id === selectedId" @click="emit('select', robot.id)">
+            <span class="id">{{ robot.id }}</span><span class="map-id">No position</span>
+          </button>
+        </li>
+      </ul>
+    </template>
   </aside>
 </template>
 

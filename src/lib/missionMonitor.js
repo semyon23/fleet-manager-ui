@@ -48,12 +48,10 @@ export function missionLinks(missions, routes) {
   const links = new Map()
   for (const route of routes) {
     const current = byId.get(route.missionId)
-    const next = byId.get(route.nextMissionId)
-    if (!current || !next || !['RUNNING', 'PAUSED'].includes(current.state) ||
-        next.state !== 'ASSIGNED' || next.startedAt || next.robotId !== current.robotId ||
-        next.mapId !== current.mapId || nextMission([route], current) !== next.id) continue
-    links.set(current.id, { next: next.id })
-    links.set(next.id, { previous: current.id })
+    const next = nextMission([route], current, byId)
+    if (!next) continue
+    links.set(current.id, { next })
+    links.set(next, { previous: current.id })
   }
   return links
 }

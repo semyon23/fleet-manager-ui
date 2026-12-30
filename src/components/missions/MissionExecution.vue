@@ -1,18 +1,16 @@
 <script setup>
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NTabs, NTabPane } from 'naive-ui'
 import { useAlarmsStore } from '../../stores/alarms'
 import { useMapsStore } from '../../stores/maps'
 import { stateOf, formatDuration, timingOf, waitingForTraffic, progressOf, isFinished } from '../../lib/missions'
-import { executionSteps, nextMission } from '../../lib/missionExecution'
+import { executionSteps } from '../../lib/missionExecution'
 import { formatEventTime } from '../../lib/journal'
 import { severityOf } from '../../lib/alarms'
-import { listRoutes } from '../../api/routes'
-import { useMissionPolling } from '../../composables/useMissionPolling'
 import EventRow from '../EventRow.vue'
 import MissionTimeline from './MissionTimeline.vue'
 
-const props = defineProps({ mission: Object, now: Number, timeline: Object, error: String, sharedRoutes: Array })
+const props = defineProps({ mission: Object, now: Number, timeline: Object, error: String, following: String })
 const tab = ref('timeline')
 const alarms = useAlarmsStore()
 const maps = useMapsStore()
@@ -41,21 +39,6 @@ function onMap(nodeId) {
   return { name:'live', query:{ mapId:props.mission.mapId, nodeId } }
 }
 
-// Only Control knows the next mission. Do not infer it from queue positions.
-const routes = shallowRef([])
-watch(() => !!props.sharedRoutes || !!props.error, () => { routes.value = [] })
-const following = computed(() => !props.error && nextMission(props.sharedRoutes ?? routes.value, props.mission))
-useMissionPolling(() => {
-  const m = props.mission
-  return !props.sharedRoutes && !props.error && m.robotId && !isFinished(m) && Number.isInteger(m.currentStep) ? m.mapId : false
-}, async stopped => {
-  try {
-    const data = await listRoutes(props.mission.mapId)
-    if (!stopped()) routes.value = data
-  } catch {
-    if (!stopped()) routes.value = []
-  }
-})
 </script>
 
 <template>

@@ -25,6 +25,22 @@ afterEach(() => {
 })
 
 describe('selected Live Map mission', () => {
+  it('rejects replies from another map and a superseded registration with the same IDs', async () => {
+    let reply
+    const selected = ref({ ...robot, assignedMapId: 'west', track: 1 })
+    getMission.mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
+      .mockResolvedValueOnce({ ...mission, mapId: 'east' })
+      .mockResolvedValueOnce({ ...mission, mapId: 'west' })
+    const snapshot = scope.run(() => useSelectedRobotMission(() => selected.value))
+    selected.value = { ...selected.value, track: 2 }
+    await nextTick()
+    reply({ ...mission, mapId: 'west', name: 'Old job' })
+    await Promise.resolve()
+    expect(snapshot.value).toEqual({ status: 'unavailable', mission: null })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(snapshot.value).toEqual({ status: 'ready', mission: { ...mission, mapId: 'west' } })
+  })
+
   it('ignores the previous robot reply, even when both robots report the same mission ID', async () => {
     let reply
     getMission.mockReturnValueOnce(new Promise(resolve => { reply = resolve }))

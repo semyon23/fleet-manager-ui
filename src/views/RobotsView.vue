@@ -7,6 +7,8 @@ import { useRobotsStore } from '../stores/robots'
 import { useMapsStore } from '../stores/maps'
 import { useAlarmsStore } from '../stores/alarms'
 import { useSelectedRobotMission } from '../composables/useSelectedRobotMission'
+import { usePositionStatus } from '../composables/usePositionStatus'
+import { stateIsFresh } from '../lib/livePositions'
 import { AVAILABILITY_OPTIONS } from '../lib/availability'
 import { fleetRows, filterFleet, connectionErrorText, hasPosition, isLastReported } from '../lib/fleet'
 import { diagnoseRobot } from '../lib/robotDiagnostics'
@@ -62,9 +64,12 @@ function select(id) {
 watch(filters, () => {
   if (selected.value && !filtered.value.some(r => r.id === selected.value.id)) select()
 })
-const stale = computed(() => !selected.value || isLastReported(selected.value, store.lastPollError))
+const { staleStates } = usePositionStatus()
+const stale = computed(() => !selected.value || staleStates.value.has(selected.value.id))
+const commandBlocked = computed(() => !selected.value || selected.value.lifecycle !== 'ACTIVE' ||
+  isLastReported(selected.value, store.lastPollError) || (selected.value.paused && stale.value))
 const snapshot = useSelectedRobotMission(() => selected.value?.lastStateAt && !stale.value ? selected.value : null)
-const diagnosis = computed(() => diagnoseRobot(selected.value, snapshot.value.mission, { pollError: !!store.lastPollError }))
+const diagnosis = computed(() => diagnoseRobot(selected.value, snapshot.value.mission, { pollError: !!store.lastPollError, stale: stale.value }))
 const configuring = ref(false)
 const registering = ref(false)
 const pending = ref(false)
@@ -72,8 +77,9 @@ watch(() => selected.value?.id, () => { configuring.value = false })
 
 async function togglePause() {
   const robot = selected.value
-  if (!robot || pending.value || stale.value || robot.lifecycle !== 'ACTIVE') return
+  if (!robot || pending.value || commandBlocked.value) return
   const pause = !robot.paused
+  if (!pause && !stateIsFresh(robot, Date.now(), store.pollSeconds)) return
   pending.value = true
   try {
     await (pause ? pauseRobot : resumeRobot)(robot.id)
@@ -127,9 +133,9 @@ function registered(id) {
           <RouterLink :to="{ name: 'live', query: { robotId: selected.id } }">Show on map</RouterLink>
         </div>
         <RobotDetails :key="selected.id" :robot="selected" :snapshot="snapshot" :diagnosis="diagnosis"
-                      :positioned="hasPosition(selected)" :stale="stale" :poll-error="!!store.lastPollError">
+                      :positioned="hasPosition(selected)" :stale="stale">
           <template #actions>
-            <NButton size="small" :loading="pending" :disabled="stale || selected.lifecycle !== 'ACTIVE'" @click="togglePause">
+            <NButton size="small" :loading="pending" :disabled="commandBlocked" @click="togglePause">
               {{ selected.paused ? 'Resume' : 'Pause' }}
             </NButton>
             <NButton size="small" @click="configuring = true">Configuration</NButton>

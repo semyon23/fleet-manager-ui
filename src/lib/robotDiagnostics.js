@@ -23,7 +23,7 @@ function missionStop(robot, mission) {
 
 const nonDispatchModes = ['STARTUP', 'MANUAL', 'SERVICE', 'TEACH_IN', 'INTERVENED']
 
-export function diagnoseRobot(robot, mission = null, { pollError = false } = {}) {
+export function diagnoseRobot(robot, mission = null, { pollError = false, stale = false } = {}) {
   const at = robot?.lastStateAt ?? null
   let errors = []
   const report = (title, source, detail = '') => ({ kind: 'reported', title, detail, source, at, errors })
@@ -42,6 +42,7 @@ export function diagnoseRobot(robot, mission = null, { pollError = false } = {})
     return report('Robot connection lost', 'FMS connection', reasonText)
   }
   if (robot.connection !== 'ONLINE') return report('Current robot connection unknown', 'FMS connection')
+  if (stale) return report('Robot telemetry is stale', 'Robot telemetry', 'Waiting for a new robot state.')
 
   errors = robot.errors || []
   if (['MANUAL', 'REMOTE'].includes(robot.safety?.emergencyStop)) {

@@ -13,6 +13,26 @@ const mission = {
 }
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
+function assignedPair({ current, queued, responses }) {
+  Object.assign(queued[0], { state: 'ASSIGNED', robotId: current.robotId, assignedAt: at })
+  responses['/api/fms/robots'] = [{
+    id: current.robotId, name: 'Lift', manufacturer: 'KTC', serialNumber: '02', lifecycle: 'ACTIVE',
+    availability: { state: 'BUSY' }, createdAt: at, updatedAt: at, graphPosition: null, info: null,
+    status: {
+      connection: 'ONLINE', operatingMode: 'AUTOMATIC', localized: true, pose: { mapId: map.id, x: 2, y: 1, theta: 0 },
+      driving: false, paused: false, missionId: current.id, lastNodeId: 'p1', lastStateAt: new Date().toISOString(),
+      power: { stateOfCharge: 70, charging: false }, safety: { emergencyStop: 'NONE', fieldViolation: false },
+    },
+  }]
+  responses['/api/fms/routes'].items = [{ missionId: current.id, robotId: current.robotId, mapId: map.id, stepIndex: 0,
+    released: { nodes: ['p1'], edges: [] }, planned: { nodes: [], edges: [] }, goals: ['p1','p2'], nextMissionId: queued[0].id }]
+}
+
+function executionPair(data) {
+  data.queued[0].id = 'M-3'
+  assignedPair(data)
+}
+
 async function open(page, { count = 0, loseResponse = false, extraMap = false, configure } = {}) {
   const commands = []
   const queries = []
@@ -271,15 +291,13 @@ async function openReport(page) {
 test('Execution joins assignments, returns, actions and alarms without extra journal polls', async ({page}) => {
   await page.setViewportSize({width:1366,height:768})
   await page.addInitScript(()=>localStorage.setItem('fm.missions.pollSeconds','30'))
-  const { current, responses, commands } = await open(page)
+  const { current, responses, commands } = await open(page, { count: 1, configure: executionPair })
   const requests = []
   page.on('request',req=>{
     if (req.url().includes('/fms/events?') || req.url().endsWith('/M-2/events')) requests.push(req.url())
   })
   current.steps[1].inferredDropMissionId = 'M-8'
   current.stepStates[0].actions = [{ actionId:'pick-1', actionType:'pick', status:'RUNNING' }]
-  responses['/api/fms/routes'].items = [{ missionId:current.id, robotId:current.robotId, mapId:map.id, stepIndex:0,
-    released:{nodes:['p1'],edges:[]}, planned:{nodes:[],edges:[]}, goals:['p1','p2'],nextMissionId:'M-3' }]
   responses['/api/fms/missions/M-2/events'].items = [
     { type:'STATE',state:'ASSIGNED',robotId:'R-1' },
     { type:'STATE',state:'QUEUED',robotId:'R-1',reason:'Charger required' },
@@ -377,9 +395,7 @@ test('Execution keeps legacy history and identifies missing targets on a modifie
 
 test('Execution marks interrupted updates and removes stale traffic and next mission hints', async ({page})=>{
   await page.addInitScript(()=>localStorage.setItem('fm.missions.pollSeconds','1'))
-  const { current, responses } = await open(page)
-  responses['/api/fms/routes'].items = [{ missionId:current.id, robotId:current.robotId, mapId:map.id, stepIndex:0,
-    released:{nodes:['p1'],edges:[]}, planned:{nodes:[],edges:[]}, goals:['p1','p2'],nextMissionId:'M-3' }]
+  const { current } = await open(page, { count: 1, configure: executionPair })
   const report = await openReport(page)
   await expect(report).toContainText('Returned to queue')
   await expect(report).toContainText('Waiting for traffic clearance')
@@ -586,12 +602,10 @@ test('Monitor links a confirmed pair, tracks requeue and suppresses stale warnin
     localStorage.setItem('fm.theme', 'light')
   })
   const { commands, responses } = await open(page, { count: 1, configure({ current, queued, responses }) {
-    Object.assign(queued[0], { state: 'ASSIGNED', robotId: current.robotId, assignedAt: at })
+    assignedPair({ current, queued, responses })
     current.yieldFrom = 'p0'
     current.transitYield = { waitingMissionId: 'M-84' }
     current.startedAt = current.createdAt = current.assignedAt = new Date(Date.now() - 960000).toISOString()
-    responses['/api/fms/routes'].items = [{ missionId: current.id, robotId: current.robotId, mapId: map.id, stepIndex: 0,
-      released: { nodes: ['p1'], edges: [] }, planned: { nodes: [], edges: [] }, goals: ['p1'], nextMissionId: queued[0].id }]
   } })
   const filters = page.getByRole('group', { name: 'Mission monitoring' })
   const details = page.getByRole('dialog', { name: 'Mission details' })

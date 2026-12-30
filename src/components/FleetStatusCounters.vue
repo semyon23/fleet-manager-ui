@@ -18,6 +18,8 @@ const extraKeys = ['ERROR', 'PAUSED', 'NOT_READY', 'DELETING', 'UNKNOWN']
 const statuses = {
   ...AVAILABILITY,
   ALL: { label: 'All robots' },
+  MOVING: { label: 'Moving', color: '#299890', hint: 'Motion reported in a current State. May include busy robots.' },
+  BUSY: { ...AVAILABILITY.BUSY, hint: 'Busy in FMS, including stationary robots.' },
   WAITING: { label: 'Waiting', color: '#ce9029' },
   WITH_ALARMS: { label: 'With alarms', color: AVAILABILITY.ERROR.color },
   UNKNOWN: availabilityOf(null),
@@ -35,6 +37,7 @@ const counters = computed(() => {
   const extras = extraKeys.filter((key) => props.byState[key] > 0 || props.selected === key)
   const keys = [...primaryKeys, ...extras]
   if (props.waitingCount !== undefined) keys.splice(2, 0, 'WAITING')
+  if ('MOVING' in props.byState) keys.splice(2, 0, 'MOVING')
   return keys.map((key) => ({ key, ...statuses[key], count: countFor(key) }))
 })
 </script>
@@ -47,6 +50,7 @@ const counters = computed(() => {
       class="fleet-counter"
       type="button"
       :aria-label="`${counter.label} (${counter.count ?? 'count unavailable'})`"
+      :title="counter.hint"
       :aria-pressed="selected === counter.key"
       :aria-controls="controls"
       :disabled="counter.count == null"

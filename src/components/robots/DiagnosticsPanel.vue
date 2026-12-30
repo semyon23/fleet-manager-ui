@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { useNow } from '@vueuse/core'
+import { usePositionStatus } from '../../composables/usePositionStatus'
 import { NButton, NTabs, NTabPane } from 'naive-ui'
 import RobotDiagnostics from '../RobotDiagnostics.vue'
 import RobotSpecifications from './RobotSpecifications.vue'
@@ -12,11 +12,10 @@ import { useAlarmsStore } from '../../stores/alarms'
 import { latestVisualization, useRobotMqtt } from '../../composables/useRobotMqtt'
 import { severityOf } from '../../lib/alarms'
 import { formatEventTime } from '../../lib/journal'
-import { diagnoseRobot } from '../../lib/robotDiagnostics'
 
 const props = defineProps({
-  initialTab: String, robot: Object, snapshot: Object, active: Array, route: Object,
-  positioned: Boolean, stale: Boolean, routesStale: Boolean, pollError: Boolean,
+  initialTab: String, robot: Object, snapshot: Object, active: Array, route: Object, nextMission: String,
+  positioned: Boolean, stale: Boolean, routesStale: Boolean, diagnosis: Object,
 })
 const tab = ref(props.initialTab)
 const { sheet, refresh } = useFactsheet(() => props.robot, tab)
@@ -25,7 +24,7 @@ const passportTabs = { specifications: 'Specifications', capabilities: 'Capabili
 const alarms = useAlarmsStore()
 const store = useRobotsStore()
 const mqtt = useRobotMqtt()
-const now = useNow({ interval: 500 })
+const { now } = usePositionStatus()
 const sample = computed(() => latestVisualization(props.robot.id, now.value.getTime()))
 const motion = computed(() => {
   const data = sample.value
@@ -34,7 +33,6 @@ const motion = computed(() => {
 })
 const mission = computed(() => props.snapshot.mission)
 const step = computed(() => mission.value?.steps[mission.value.currentStep])
-const diagnosis = computed(() => diagnoseRobot(props.robot, mission.value, { pollError: props.pollError }))
 const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
 </script>
 
@@ -43,7 +41,7 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
     <p v-if="stale && robot.lastStateAt" class="notice">Last known data · {{ formatEventTime(robot.lastStateAt) }}</p>
     <NTabs v-model:value="tab" type="line" size="small">
       <NTabPane name="overview" tab="Overview">
-        <RobotDiagnostics :robot="robot" :mission-snapshot="snapshot" :poll-error="pollError" />
+        <RobotDiagnostics :robot="robot" :mission-snapshot="snapshot" :diagnosis="diagnosis" />
         <div class="columns identity">
           <dl>
             <dt>Manufacturer</dt><dd>{{ robot.manufacturer }}</dd>
@@ -136,7 +134,7 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
           </dl>
           <p v-else>{{ snapshot.status === 'loading' ? 'Checking the current mission step…' : 'Current mission details unavailable' }}</p>
           <p v-if="!stale">{{ diagnosis.title }}</p>
-          <p v-if="route?.nextMissionId">Next mission · {{ route.nextMissionId }}</p>
+          <p v-if="nextMission">Next mission · {{ nextMission }}</p>
         </template>
       </NTabPane>
       <NTabPane name="alarms" tab="Alarms">

@@ -56,6 +56,7 @@ describe('useRobotMqtt — VDA 5050 v3 topics by serialNumber', () => {
   })
 
   it('applies mobileRobotPosition to the robot with that id', () => {
+    useRobotsStore().robots[0].mapId = 'map_1'
     mqttModule.subscribeRobot(robot)
     publish('amr/v3/ktc/amr1/visualization', { mobileRobotPosition: { x: 1.5, y: -2, theta: 0.3, mapId: 'map_1', localized: true } })
     const stored = useRobotsStore().robots[0]
@@ -66,9 +67,10 @@ describe('useRobotMqtt — VDA 5050 v3 topics by serialNumber', () => {
   it('keeps the previous pose when a visualization is missing a coordinate', () => {
     const stored = useRobotsStore()
     stored.robots[0].x = 4
+    stored.robots[0].mapId = 'map_1'
     mqttModule.subscribeRobot(robot)
     publish('amr/v3/ktc/amr1/visualization', { mobileRobotPosition: { y: 6, theta: 0, mapId: 'map_1', localized: true } })
-    expect(stored.robots[0]).toMatchObject({ x: 4, mapId: null })
+    expect(stored.robots[0]).toMatchObject({ x: 4, mapId: 'map_1' })
   })
 
   it('connection not ONLINE makes the robot offline at once', () => {
@@ -80,6 +82,7 @@ describe('useRobotMqtt — VDA 5050 v3 topics by serialNumber', () => {
   })
 
   it('discards a queued frame on broker loss before reconnecting', () => {
+    useRobotsStore().robots[0].mapId = 'w'
     mqttModule.subscribeRobot(robot)
     let flush
     globalThis.requestAnimationFrame = cb => { flush = cb; return 2 }
@@ -94,6 +97,30 @@ describe('useRobotMqtt — VDA 5050 v3 topics by serialNumber', () => {
   it('ignores robots it is not subscribed to', () => {
     publish('amr/v3/ktc/amr1/visualization', { mobileRobotPosition: { x: 9, y: 9, theta: 0, mapId: 'm' } })
     expect(useRobotsStore().robots[0].x).toBe(0)
+  })
+
+  it('drops reordered and wrong-map frames and clears a queued sample on re-registration', () => {
+    const store = useRobotsStore()
+    const current = { ...robot, mapId: 'A', createdAt: '2026-01-01T10:00:00Z' }
+    store.mergeRobots([current])
+    mqttModule.syncRobots([current])
+    let flush
+    globalThis.requestAnimationFrame = cb => { flush = cb; return 3 }
+    const send = (mapId, second) => publish('amr/v3/ktc/amr1/visualization', {
+      timestamp: '2026-01-01T10:00:0' + second + 'Z', mobileRobotPosition: { x: second, y: 1, theta: 0, mapId },
+    })
+    send('A', 3)
+    send('A', 2)
+    send('B', 4)
+    flush()
+    expect(store.robots[0]).toMatchObject({ mapId: 'A', x: 3 })
+    send('A', 6)
+    store.mergeRobots([{ ...current, createdAt: '2026-01-01T10:00:07Z' }])
+    flush()
+    expect(store.robots[0].x).toBe(0)
+    expect(mqttModule.latestVisualization(robot.id)).toBeNull()
+    send('A', 5)
+    expect(mqttModule.latestVisualization(robot.id)).toBeNull()
   })
 
   it('syncRobots unsubscribes robots that left the list', () => {
@@ -114,6 +141,7 @@ describe('useRobotMqtt — VDA 5050 v3 topics by serialNumber', () => {
 describe('Robot diagnostics · MQTT speed', () => {
   it('accepts standalone velocity, expires it and clears it on a new pose or disconnect', () => {
     setActivePinia(createPinia())
+    useRobotsStore().mergeRobots([{ ...robot, mapId: 'w' }])
     localStorage.setItem('fm.api.useMocks', '0')
     window.__FLEET_CONFIG__ = { mqttUrl: 'ws://broker:9001' }
     mqttModule.disconnect()
@@ -146,23 +174,28 @@ it('shares one timer for 1000 robots and avoids a fleet scan on each MQTT frame'
     const lastStateAt = new Date().toISOString()
     store.mergeRobots(Array.from({ length: 1000 }, (_, i) =>
       ({ ...robot, id: String(i), mapId: 'w', positionInitialized: true, lastStateAt })))
-    const { counts, staleIds } = scope.run(usePositionStatus)
+    const { counts, staleIds, staleStates } = scope.run(usePositionStatus)
     expect(scope.run(usePositionStatus).counts).toBe(counts)
     expect(vi.getTimerCount()).toBe(1)
     const snapshot = counts.value
     const initial = staleIds.value
+    const states = staleStates.value
+    expect(states.size).toBe(0)
     expect(snapshot.online).toBe(1000)
     for (let i = 0; i < 500; i++) {
       store.applyTelemetry(String(i), { x: 1 })
       store.applyTelemetry(String(i), { x: 2 })
     }
     expect(counts.value).toBe(snapshot)
+    expect(staleStates.value).toBe(states)
     vi.advanceTimersByTime(1000)
     expect(counts.value.live).toBe(500)
     expect(staleIds.value).toBe(initial)
+    expect(staleStates.value).toBe(states)
     vi.advanceTimersByTime(9000)
     expect(counts.value.live).toBe(0)
     expect(staleIds.value.size).toBe(1000)
+    expect(staleStates.value.size).toBe(1000)
     scope.stop()
     expect(vi.getTimerCount()).toBe(0)
   } finally {

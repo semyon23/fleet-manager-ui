@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { computed } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { useRobotsStore } from '../../src/stores/robots'
-import { fleetRows, filterFleet, sortFleet } from '../../src/lib/fleet'
+import { fleetRows, filterFleet, liveGroups, liveMapId, sortFleet } from '../../src/lib/fleet'
 
 const first = { id: 'AMR-2', name: 'Lift', operatingMode: 'AUTO', mapId: 'w', lastStateAt: '2026-01-01',
   availability: { state: 'IDLE' }, battery: 0 }
@@ -14,6 +14,18 @@ const rows = fleetRows([second, first, fresh], [{ id: 'w', name: 'Workshop' }], 
 const all = { map: null, mode: null, search: '', states: [], withAlarms: false }
 
 describe('Fleet', () => {
+  it('scopes Live Map by reported map, separates assignment from position and counts overlapping groups', () => {
+    const moving = { ...first, driving: true, availability: { state: 'BUSY' }, assignedMapId: 'other' }
+    const stopped = { ...second, availability: { state: 'BUSY' } }
+    const old = { ...moving, id: 'old' }
+    const assigned = { ...fresh, assignedMapId: 'w' }
+    const fleet = [moving, stopped, old, assigned, fresh, { ...second, mapId: 'other' }].filter(r => liveMapId(r) === 'w')
+    const { counts, groups } = liveGroups(fleet, new Set(['old']), new Set([stopped.id, 'old']), new Set([moving.id]))
+    expect(counts).toEqual({ total: 4, BUSY: 3, MOVING: 1, WAITING: 1, WITH_ALARMS: 1, UNKNOWN: 1 })
+    expect(groups.get(moving.id)).toEqual(['BUSY', 'MOVING', 'WITH_ALARMS'])
+    expect(groups.get(stopped.id)).toEqual(['BUSY', 'WAITING'])
+    expect(groups.get('old')).toEqual(['BUSY'])
+  })
   it('counts active alarms and distinguishes missing telemetry from zero charge', () => {
     expect(rows.map(r => r.alarms)).toEqual([0, 2, 0])
     expect(rows.map(r => r.battery)).toEqual([85, 0, null])
@@ -58,6 +70,8 @@ describe('Fleet', () => {
     expect(table.value).toBe(previous)
     expect(store.byId.get(first.id).x).toBe(8)
     store.applyTelemetry(first.id, { mapId: 'north' })
+    expect(table.value).toBe(previous)
+    store.mergeRobots([{ ...first, mapId: 'north' }, second])
     expect(table.value[0].mapId).toBe('north')
   })
 })

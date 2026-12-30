@@ -5,6 +5,8 @@ import { getMap } from '../api/maps'
 import { getRobot, setPosition } from '../api/robots'
 import { useMapsStore } from '../stores/maps'
 import { useRobotsStore } from '../stores/robots'
+import { usePositionStatus } from '../composables/usePositionStatus'
+import { stateIsFresh } from '../lib/livePositions'
 import { useBackendHealth } from '../composables/useBackendHealth'
 import { assignmentLocked, mapChoices } from '../lib/robotMaps'
 import { headingFromPoint, localizationReport, placementTarget } from '../lib/robotPlacement'
@@ -16,6 +18,7 @@ const props = defineProps({ robot: { type: Object, required: true } })
 const emit = defineEmits(['close'])
 const maps = useMapsStore()
 const robots = useRobotsStore()
+const { now } = usePositionStatus()
 const { robotMapAssignment } = useBackendHealth()
 const { id, createdAt, manufacturer, serialNumber, assignedMapId } = props.robot
 const initial = { id, createdAt, manufacturer, serialNumber, assignedMapId }
@@ -39,14 +42,15 @@ const report = computed(() => {
   return changed(props.robot) ? 'Robot or assignment changed. Check the latest state.' : localizationReport(props.robot, sent.value)
 })
 let refresh, timeout
-onUnmounted(() => { clearTimeout(refresh); clearTimeout(timeout) })
+let closed = false
+onUnmounted(() => { closed = true; clearTimeout(refresh); clearTimeout(timeout) })
 
 function changed(robot) {
   return Object.keys(initial).some(key => robot[key] !== initial[key])
 }
 
-function blocked(robot) {
-  if (changed(robot)) {
+function blocked(robot, time = Date.now()) {
+  if (!robot || changed(robot)) {
     return 'Robot or assignment changed. Reopen this dialog.'
   }
   if (robotMapAssignment.value !== false && !robot.assignedMapId) return 'Assign a map in Configuration first.'
@@ -54,8 +58,10 @@ function blocked(robot) {
   if (robot.lifecycle !== 'ACTIVE' || robot.connection !== 'ONLINE' || assignmentLocked(robot) || robots.lastPollError) {
     return 'The robot must be online, stationary and free of missions.'
   }
+  if (!stateIsFresh(robot, time, robots.pollSeconds)) return 'Waiting for a new robot state.'
   return ''
 }
+const blockedReason = computed(() => blocked(props.robot, now.value.getTime()))
 
 function choose(id) {
   nodeId.value = id
@@ -98,13 +104,14 @@ async function submit() {
   let request
   try {
     const [current, fresh] = await Promise.all([getMap(mapId.value), getRobot(initial.id)])
+    if (closed) return
     if (current.id !== mapId.value || current.version !== map.value.version) {
       choose(null)
       map.value = current.id === mapId.value ? current : null
       error.value = 'Map changed. Check the published map and select the node again.'
       return
     }
-    error.value = blocked(fresh) || blocked(props.robot)
+    error.value = blocked(fresh) || blocked(robots.byId.get(initial.id))
     if (error.value) return
     request = { ...target, previousState: fresh.lastStateAt, sentAt: Date.now() }
     await setPosition(initial.id, target.command)
@@ -118,7 +125,7 @@ async function submit() {
     }
   } finally {
     submitting.value = false
-    if (sent.value) {
+    if (!closed && sent.value) {
       refresh = setTimeout(robots.pollOnce, 1000)
       timeout = setTimeout(() => { expired.value = true }, Math.max(15000, robots.pollSeconds * 2000))
     }
@@ -174,10 +181,10 @@ async function submit() {
           <p v-if="error" role="alert" class="warning">{{ error }}</p>
           <p v-if="sent" role="status">{{ report || (expired ? 'Localization unconfirmed. Check the robot state.' :
             (error ? 'Waiting for telemetry…' : 'Command sent. Waiting for a new robot state…')) }}</p>
-          <p v-else-if="blocked(robot) || (map && !nodeOptions.length)" class="warning">{{ blocked(robot) || 'No nodes on this map.' }}</p>
+          <p v-else-if="blockedReason || (map && !nodeOptions.length)" class="warning">{{ blockedReason || 'No nodes on this map.' }}</p>
         </div>
         <NButton :disabled="submitting" @click="emit('close')">{{ sent ? 'Close' : 'Cancel' }}</NButton>
-        <NButton v-if="!sent" type="primary" :loading="submitting" :disabled="!node || pointing || !!blocked(robot)" @click="submit">Place</NButton>
+        <NButton v-if="!sent" type="primary" :loading="submitting" :disabled="!node || pointing || !!blockedReason" @click="submit">Place</NButton>
       </div>
     </template>
   </NModal>

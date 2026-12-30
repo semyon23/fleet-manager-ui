@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { livePositionsStatus, NO_DATA_MS, positionInfo, positionCounts, positionAge } from '../../src/lib/livePositions'
+import { livePositionsStatus, NO_DATA_MS, positionInfo, positionCounts, positionAge, stateIsFresh } from '../../src/lib/livePositions'
 
 const base = { state: 'open', lastError: null, lastPoseAt: 1000, onlineRobots: 1, hasPassword: true, prefix: 'amr/v3', now: 2000 }
 const status = (fields) => livePositionsStatus({ ...base, ...fields })
@@ -40,6 +40,18 @@ describe('livePositionsStatus — are robot positions really arriving', () => {
 describe('individual positions', () => {
   const now = Date.parse('2026-12-28T15:00:00Z')
   const robot = { id:'R1', connection:'ONLINE', x:0, y:0, mapId:'A', positionInitialized:true, lastStateAt:new Date(now-12000).toISOString() }
+  it('requires a current State independently of localization, MQTT or ONLINE', () => {
+    const r = { ...robot, positionInitialized: false, lastStateAt: new Date(now).toISOString() }
+    expect(stateIsFresh(r, now + 9999, 1)).toBe(true)
+    expect(stateIsFresh(r, now + 10000, 5)).toBe(false)
+    expect(stateIsFresh(r, now + 59999, 30)).toBe(true)
+    expect(stateIsFresh(r, now + 60000, 30)).toBe(false)
+    for (const patch of [{ lastStateAt: null }, { lastStateAt: 'bad' }, { lastStateAt: new Date(now + 1001).toISOString() },
+      { connection: 'OFFLINE' }, { availability: { state: 'OFFLINE' } }, { stateAfter: now }]) {
+      expect(stateIsFresh({ ...r, ...patch }, now, 5)).toBe(false)
+    }
+    expect(stateIsFresh({ ...robot, poseSource: 'MQTT', mqttPoseAt: now }, now, 5)).toBe(false)
+  })
   it('measures age from state time and allows for a slow configured REST poll', () => {
     expect(positionInfo(robot,now,5)).toEqual({source:'REST',age:12000,stale:true})
     expect(positionInfo(robot,now,30).stale).toBe(false)

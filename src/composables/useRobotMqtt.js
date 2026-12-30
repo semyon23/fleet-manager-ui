@@ -53,7 +53,7 @@ const pendingPose = new Map()
 const samples = new Map()
 export function latestVisualization(id, now = Date.now()) {
   const sample = samples.get(id)
-  if (!sample) return null
+  if (!sample || sample.track !== useRobotsStore().byId.get(id)?.track) return null
   return { ...sample, fresh: now - sample.at < MQTT_PRIORITY_MS }
 }
 let rafId = null
@@ -63,8 +63,7 @@ function flushPoses() {
   const store = useRobotsStore()
   let latest = lastPoseAt.value
   for (const [robotId, pose] of pendingPose) {
-    if (!store.byId.has(robotId)) continue
-    store.applyTelemetry(robotId, pose)
+    if (!store.applyTelemetry(robotId, pose)) continue
     latest = Math.max(latest ?? 0, pose.receivedAt)
   }
   lastPoseAt.value = latest
@@ -82,6 +81,8 @@ function handleMessage(topic, payload, packet) {
   if (parts.length !== 5) return
   const robotId = subscriptions.get(`${parts[2]}/${parts[3]}`)
   if (!robotId) return
+  const robot = useRobotsStore().byId.get(robotId)
+  if (!robot || robotKey(robot) !== `${parts[2]}/${parts[3]}`) return
 
   let msg
   try { msg = JSON.parse(payload.toString()) } catch { return }
@@ -90,16 +91,23 @@ function handleMessage(topic, payload, packet) {
     if (packet?.retain) return
     const p = msg?.mobileRobotPosition
     const v = msg?.velocity
+    if (robot.connection !== 'ONLINE' || (p && p.mapId !== robot.mapId)) return
+    const track = robot.track
+    const previous = samples.get(robotId)
+    const timestamp = Date.parse(msg?.timestamp)
+    const last = previous?.track === track ? previous?.timestamp : undefined
+    if (timestamp < last || timestamp < Date.parse(robot.createdAt)) return
     const linear = Number.isFinite(v?.vx) || Number.isFinite(v?.vy)
     const valid = [v?.vx, v?.vy].every(n => n === undefined || Number.isFinite(n))
     if (p || v) samples.set(robotId, {
-      at: Date.now(), mapId: p?.mapId,
+      at: Date.now(), mapId: p?.mapId, track, timestamp: Number.isFinite(timestamp) ? timestamp : last,
       speed: linear && valid ? Math.hypot(v.vx ?? 0, v.vy ?? 0) : null,
       omega: Number.isFinite(v?.omega) ? v.omega : null,
     })
     if (!p || ![p.x, p.y, p.theta].every(Number.isFinite)) return
     if (typeof p.mapId !== 'string' || !p.mapId) return
     schedulePose(robotId, {
+      track,
       receivedAt: Date.now(),
       x: p.x,
       y: p.y,

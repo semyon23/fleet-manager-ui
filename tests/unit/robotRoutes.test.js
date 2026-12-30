@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { RobotRouteList } from '../../src/api/schemas'
 import { remainingStops, releasedPoints, plannedPoints, goalPoints, toPolyline, routePolylines, routeGeometry, lastKnownProgress, nextRoutePoint } from '../../src/lib/robotRoutes'
 
 // a ─ b ─ c ─ d по оси x, шаг 10
@@ -8,6 +9,16 @@ const route = (released, extra = {}) => ({
   robotId: 'amr-01', mapId: 'm', missionId: 'm-1', stepIndex: 0,
   released: { nodes: released, edges: [] }, planned: { nodes: [], edges: [] },
   goals: ['d'], nextMissionId: null, ...extra,
+})
+
+it('distinguishes the next node from the end of the released section on legacy routes', () => {
+  const { items } = RobotRouteList.parse({ items: [route(['a','b','c'], { nextMissionId: undefined })] })
+  expect(items[0].nextMissionId).toBeNull()
+  const geometry = routeGeometry(items[0], position)
+  expect(geometry.next.id).toBe('b')
+  expect(geometry.end).toEqual({ id: 'c', x: 20, y: 0 })
+  expect(routeGeometry(route(['a','b','a']), position).end.id).toBe('a')
+  for (const ids of [[], ['a'], ['a','b','unknown']]) expect(routeGeometry(route(ids), position).end).toBeNull()
 })
 
 describe('robotRoutes — route nodes to points on the map', () => {

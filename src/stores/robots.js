@@ -2,6 +2,15 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { MQTT_PRIORITY_MS } from '../lib/livePositions'
 import { availabilityStateOf } from '../lib/availability'
+import { isLastReported } from '../lib/fleet'
+
+// An ONLINE poll can still contain the last State from before a disconnect.
+function waitForState(robot) {
+  const at = Date.parse(robot.lastStateAt)
+  if (Number.isFinite(at) && at <= Date.now() + 1000) {
+    robot.stateAfter = Math.max(robot.stateAfter ?? 0, at)
+  }
+}
 
 export const FLEET_INTERVALS = [1, 2, 5, 10, 30]
 const INTERVAL_KEY = 'fm.fleet.pollSeconds'
@@ -39,6 +48,8 @@ export const useRobotsStore = defineStore('robots', () => {
   const lastPollError = ref(null)
   let pollTimer = null
   let revision = 0
+  // Local generation for in-flight route, mission and MQTT updates. Never sent to FMS.
+  let track = 0
 
   async function pollOnce() {
     if (pending) return
@@ -59,6 +70,7 @@ export const useRobotsStore = defineStore('robots', () => {
       lastPollError.value = null
     } catch (e) {
       if (started !== revision) return
+      robots.value.forEach(waitForState)
       lastPollError.value = e.code ? `${e.code} — ${e.message}` : (e.message || 'poll failed')
     } finally {
       pending = false
@@ -102,7 +114,7 @@ export const useRobotsStore = defineStore('robots', () => {
   // не дожидаясь опроса. Статус и готовность догонит следующий опрос.
   function addRobot(robot) {
     revision++
-    if (!byId.value.has(robot.id)) robots.value.push({ ...robot })
+    if (!byId.value.has(robot.id)) robots.value.push({ ...robot, track: ++track })
   }
 
   function updateConfiguration({ id, name, labels, assignedMapId }) {
@@ -121,9 +133,16 @@ export const useRobotsStore = defineStore('robots', () => {
   // Только для уже известных роботов — нового подтянет опрос. Остальное не трогаем: это данные fms.
   function applyTelemetry(robotId, patch) {
     const cur = byId.value.get(robotId)
-    if (!cur) return
-    const sameMap = patch.mapId === undefined || patch.mapId === cur.mapId
+    if (!cur || (patch.track != null && patch.track !== cur.track)) return false
+    // A visualization is only valid in the reference frame reported by Control.
+    if (patch.mapId !== undefined && patch.mapId !== cur.mapId) return false
+    if (patch.connection && patch.connection !== 'ONLINE') {
+      waitForState(cur)
+      cur.track = ++track
+      cur.path = null
+    }
     if (patch.x !== undefined) {
+      if (cur.connection && isLastReported(cur)) return false
       cur.mqttPoseAt = patch.receivedAt ?? Date.now()
       cur.poseSource = 'MQTT'
     }
@@ -132,32 +151,40 @@ export const useRobotsStore = defineStore('robots', () => {
       x: patch.x ?? cur.x,
       y: patch.y ?? cur.y,
       theta: patch.theta ?? cur.theta,
-      mapId: patch.mapId ?? cur.mapId,
-      positionInitialized: patch.positionInitialized ?? (sameMap && cur.positionInitialized),
+      positionInitialized: patch.positionInitialized ?? cur.positionInitialized,
       path: patch.path ?? cur.path,
       connection: patch.connection ?? cur.connection,
       availability: patch.availability ?? cur.availability,
     })
+    return true
   }
 
   // Protect live coordinates against an older REST snapshot, but keep the server's status.
   function mergeRobots(freshList) {
     const now = Date.now()
     const previous = byId.value
-    robots.value = freshList.map(r => {
+    robots.value = freshList.map(data => {
+      const r = { ...data }
       const cur = previous.get(r.id)
-      if (!cur || cur.createdAt !== r.createdAt || cur.serialNumber !== r.serialNumber ||
-          cur.manufacturer !== r.manufacturer || cur.mqttPoseAt == null) return { ...r }
+      const sameRobot = cur && cur.createdAt === r.createdAt && cur.serialNumber === r.serialNumber &&
+        cur.manufacturer === r.manufacturer
+      const sameMap = sameRobot && cur.mapId === r.mapId
+      const sameTrack = sameMap && cur.mission === r.mission && cur.connection === r.connection
+      r.track = sameTrack ? cur.track : ++track
+      if (sameRobot && cur.stateAfter != null) r.stateAfter = cur.stateAfter
+      if (sameRobot && isLastReported(r) && !r.lastStateAt) r.stateAfter = cur.stateAfter ?? Date.parse(cur.lastStateAt)
+      if (!Number.isFinite(r.stateAfter) || Date.parse(r.lastStateAt) > r.stateAfter) delete r.stateAfter
+      if (isLastReported(r)) waitForState(r)
+      if (!sameMap || cur.mqttPoseAt == null) return r
       const { mqttPoseAt } = cur
-      const sameMap = cur.mapId === r.mapId
       // Re-reading an older state must not move the marker backwards after a broker outage.
-      const olderState = sameMap && r.positionInitialized && cur.positionInitialized &&
+      const olderState = r.positionInitialized && cur.positionInitialized &&
         Date.parse(r.lastStateAt) < mqttPoseAt
       if (cur.poseSource === 'MQTT' && (now - mqttPoseAt < MQTT_PRIORITY_MS || olderState)) {
         return { ...r, mqttPoseAt, poseSource: 'MQTT', x: cur.x, y: cur.y, theta: cur.theta,
-          mapId: cur.mapId, positionInitialized: cur.positionInitialized, path: cur.path }
+          positionInitialized: cur.positionInitialized, path: sameTrack ? cur.path : null }
       }
-      return sameMap && cur.positionInitialized ? { ...r, mqttPoseAt } : { ...r }
+      return cur.positionInitialized ? { ...r, mqttPoseAt } : r
     })
   }
 

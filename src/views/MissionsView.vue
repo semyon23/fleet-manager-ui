@@ -40,7 +40,7 @@ const refresh = useMissionPolling(() => !history.value, async stopped => {
     if (!stopped()) error.value = e.message || 'Mission updates unavailable'
   }
 })
-const { reports, sharedRoutes } = useMissionMonitor(active, checkedAt, error, history)
+const { reports } = useMissionMonitor(active, checkedAt, error, history)
 const counters = computed(() => {
   const counts = { ALL: active.value.length }
   for (const m of active.value) counts[m.state] = (counts[m.state] || 0) + 1
@@ -120,7 +120,7 @@ function created(m) {
     <div class="workspace">
       <MissionHistory v-if="history" :selected="selected" @select="select" />
       <MissionTable v-else @keydown.esc="selected && select()" :items="filtered" :selected="selected" :now="checkedAt" :reports="error ? null : reports" :stale="!!error" :busy="!checkedAt && !error" @select="select" />
-      <MissionDrawer v-if="selected" :key="selected" :mission-id="selected" :routes="sharedRoutes" :queue-error="!history && !!error"
+      <MissionDrawer v-if="selected" :key="selected" :mission-id="selected" :queue-error="!history && !!error"
                      :report="!history && !error ? reports.get(selected) : null"
                      @close="select()" @changed="refresh" @copy="builder = { source: $event }" />
     </div>

@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useRobotsStore } from '../../src/stores/robots'
+import { stateIsFresh } from '../../src/lib/livePositions'
 
 const fromRest = (x) => ({ id: 'amr-01', x, y: 0, theta: 0, mapId: 'map_1', availability: { state: 'BUSY', reasons: [] } })
 
@@ -32,6 +33,37 @@ describe('robots store — pose from MQTT is not overwritten by the older REST p
     store.applyTelemetry('amr-01', { connection: 'OFFLINE' })
     store.mergeRobots([fromRest(2)])
     expect(store.robots[0].x).toBe(2)
+  })
+
+  it('changes the frame only on REST and never carries an MQTT path to another map or registration', () => {
+    const store = useRobotsStore()
+    const r = { ...fromRest(1), createdAt: 'original', connection: 'ONLINE' }
+    store.mergeRobots([r])
+    const pose = { x: 8, mapId: r.mapId, path: { planned: [1, 2] }, track: store.robots[0].track }
+    expect(store.applyTelemetry(r.id, pose)).toBe(true)
+    store.mergeRobots([{ ...r, mapId: 'B', x: 2 }])
+    expect(store.applyTelemetry(r.id, { ...pose, track: undefined })).toBe(false)
+    expect(store.robots[0]).toMatchObject({ mapId: 'B', x: 2 })
+    expect(store.robots[0].path).toBeUndefined()
+    store.mergeRobots([r])
+    expect(store.applyTelemetry(r.id, pose)).toBe(false)
+    const active = { ...pose, track: store.robots[0].track }
+    store.mergeRobots([{ ...r, createdAt: 'new' }])
+    expect(store.applyTelemetry(r.id, active)).toBe(false)
+    expect(store.robots[0].x).toBe(1)
+  })
+
+  it('requires a newer State after a robot connection break even with fresh visualization', () => {
+    const store = useRobotsStore()
+    const r = { ...fromRest(1), connection: 'ONLINE', lastStateAt: new Date().toISOString() }
+    store.mergeRobots([r])
+    store.applyTelemetry(r.id, { connection: 'CONNECTION_BROKEN' })
+    store.mergeRobots([r])
+    store.applyTelemetry(r.id, { x: 5 })
+    expect(stateIsFresh(store.robots[0], Date.now(), 5)).toBe(false)
+    vi.advanceTimersByTime(1000)
+    store.mergeRobots([{ ...r, lastStateAt: new Date().toISOString() }])
+    expect(stateIsFresh(store.robots[0], Date.now(), 5)).toBe(true)
   })
 
   it('keeps the last point until REST advances, without transferring it to another registration', () => {
@@ -109,5 +141,22 @@ describe('Fleet polling interval', () => {
     finish([])
     await vi.advanceTimersByTimeAsync(1000)
     expect(robots.listRobots).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not use a successful poll of the same State as recovery after REST loss', async () => {
+    const { robots } = await import('../../src/api')
+    const store = useRobotsStore()
+    const r = { ...fromRest(1), connection: 'ONLINE', lastStateAt: new Date().toISOString() }
+    store.mergeRobots([r])
+    robots.listRobots.mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce([r])
+    await store.pollOnce()
+    expect(store.lastPollError).toBe('timeout')
+    await store.pollOnce()
+    expect(store.lastPollError).toBeNull()
+    expect(stateIsFresh(store.robots[0], Date.now(), 5)).toBe(false)
+    vi.advanceTimersByTime(100)
+    robots.listRobots.mockResolvedValueOnce([{ ...r, lastStateAt: new Date().toISOString() }])
+    await store.pollOnce()
+    expect(stateIsFresh(store.robots[0], Date.now(), 5)).toBe(true)
   })
 })
