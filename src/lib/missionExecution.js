@@ -1,6 +1,7 @@
 import { formatJournalEvent } from './journal'
 import { formatDuration, formatEvent, isFinished } from './missions'
 import { lastKnownProgress } from './robotRoutes'
+import { actionResults } from './actionResults'
 
 // A refresh only reads the newest page. Keep older pages if the two ranges overlap.
 // A burst longer than a page must not hide a gap behind an old cursor.
@@ -51,20 +52,9 @@ export function executionSteps(mission, now) {
     const current = mission.currentStep === index && !isFinished(mission)
     const end = report?.finishedAt ? Date.parse(report.finishedAt) : current ? now : null
     const duration = report?.startedAt && end != null ? formatDuration(end - Date.parse(report.startedAt)) : '—'
-    // The map can add its own actions. Never pair duplicate types by array index.
-    const reported = report?.actions || []
-    const matched = new Set()
-    const actions = step.actions.map(action => {
-      const sameType = item => item.actionType === action.actionType
-      const candidates = reported.filter(sameType)
-      const result = action.actionId
-        ? candidates.find(item => item.actionId === action.actionId)
-        : candidates.length === 1 && step.actions.filter(sameType).length === 1 ? candidates[0] : null
-      if (result) matched.add(result)
-      return { ...action, result }
-    })
-    return { ...step, actions, current, report, duration, state: report?.state || 'PENDING',
-      additional: reported.filter(item => !matched.has(item)) }
+    const { results, additional } = actionResults(step.actions, report?.actions || [])
+    const actions = step.actions.map((action, i) => ({ ...action, result: results[i] }))
+    return { ...step, actions, current, report, duration, state: report?.state || 'PENDING', additional }
   })
 }
 

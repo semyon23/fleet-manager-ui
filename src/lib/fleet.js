@@ -13,10 +13,16 @@ export function chargingNow(robot, stale) {
   return !stale && !!robot.lastStateAt && robot.charging === true
 }
 
+function loadStatus(robot) {
+  if (robot.loads?.length) return 'reported'
+  if (!robot.lastStateAt) return 'unknown'
+  return robot.loadsReported === false ? 'missing' : 'unreported'
+}
+
 export function matchesLiveFilter(robot, filter, stale = false) {
   switch (filter) {
-    case 'loaded': return !!robot.loads?.length
-    case 'unreported': return !!robot.lastStateAt && !robot.loads?.length
+    case 'loaded': return loadStatus(robot) === 'reported'
+    case 'unreported': return loadStatus(robot) === 'unreported'
     case 'mission': return !!robot.mission
     case 'idle': return !!robot.lastStateAt && !robot.mission
     case 'charging': return chargingNow(robot, stale)
@@ -55,7 +61,7 @@ export function fleetRows(robots, maps, activeByRobot) {
   return robots.map(r => ({
     id: r.id, name: r.name, state: availabilityStateOf(r), status: availabilityOf(r),
     searchText: robotSearchText(r),
-    load: r.loads?.length ? 'reported' : r.lastStateAt ? 'unreported' : 'unknown',
+    load: loadStatus(r),
     reasons: r.availability?.reasons?.map(reason => reason.message || reason.code).join('\n'),
     mode: r.operatingMode, ...mapFields(r),
     robot: r, battery: r.lastStateAt ? r.battery : null,

@@ -73,6 +73,7 @@ test('Live Map shows reported loads independently of missions and updates diagno
   const onMission = page.getByRole('button', { name: 'AMR-12 · Busy', exact: true })
   const details = page.locator('#live-map-robot-details')
   await expect(offline.locator('.robot-load')).toBeVisible()
+  await expect(offline.locator('.load-count')).toHaveCount(0)
   await expect(offline.locator('.robot-hub')).toHaveCount(0)
   await expect(offline.locator('.robot-heading')).toHaveAttribute('fill', '#f7f8f9')
   await expect(onMission.locator('.robot-load')).toHaveCount(0)
@@ -109,17 +110,25 @@ test('Live Map shows reported loads independently of missions and updates diagno
 
   busy.status.driving = true
   busy.status.lastStateAt = new Date().toISOString()
-  busy.status.loads = [{ loadId: 'PAL-41', loadType: 'EUR' }, { loadId: 'BOX-12', loadType: '' }]
+  busy.status.loads = [{ loadId: 'PAL-41', loadType: 'EUR', massKg: 0, loadPosition: 'Right' }, { loadId: 'BOX-12', loadType: '' }]
   await expect(onMission.locator('.robot-load')).toBeVisible()
   await expect(onMission.locator('.robot-hub')).toHaveCount(0)
   await expect(onMission.locator('.robot-heading')).toHaveAttribute('fill', '#94e87d')
   await expect(report.getByText('ID · PAL-41')).toBeVisible()
   await expect(report.getByText('Type · EUR')).toBeVisible()
   await expect(report.getByText('ID · BOX-12')).toBeVisible()
+  await expect(onMission.locator('.load-count')).toHaveText('2')
+  await expect(report.getByText('Mass · 0 kg')).toBeVisible()
+  await expect(report.getByText('Position · Right')).toBeVisible()
+  await expect(report.getByText('Mass · Not reported')).toBeVisible()
+  await expect(report.getByText('Position · Not reported')).toBeVisible()
   busy.status.loads = []
   await expect(onMission.locator('.robot-load')).toHaveCount(0)
+  await expect(onMission.locator('.load-count')).toHaveCount(0)
   await expect(report.getByText('No load reported')).toBeVisible()
   await expect(onMission.locator('.robot-hub')).toBeVisible()
+  busy.status.loadsObserved = false
+  await expect(report.getByText('Load data not reported')).toBeVisible()
 })
 
 test('Live Map status counters filter the roster, map markers and routes as telemetry changes', async ({ page }) => {

@@ -11,6 +11,7 @@ import EventRow from '../EventRow.vue'
 import MissionTimeline from './MissionTimeline.vue'
 import MissionCargo from './MissionCargo.vue'
 import { loadFlow, loadLabel } from '../../lib/missionLoads'
+import { operationState } from '../../lib/cargoTracking'
 
 const props = defineProps({ mission: Object, now: Number, timeline: Object, error: String, following: String })
 const tab = ref('timeline')
@@ -19,8 +20,18 @@ const maps = useMapsStore()
 const related = computed(() => alarms.sorted.filter(a => a.missionId === props.mission.id))
 const timing = computed(() => timingOf(props.mission, props.now))
 const progress = computed(() => progressOf(props.mission))
-const steps = computed(() => executionSteps(props.mission, props.now))
 const loads = computed(() => loadFlow(props.mission.steps))
+const steps = computed(() => {
+  const finished = isFinished(props.mission)
+  return executionSteps(props.mission, props.now).map((step, i) => ({
+    ...step,
+    exchange: loads.value[i].some(row => row.exchange && row.kind === 'pick' && !row.issue),
+    actions: step.actions.map((action, j) => ({
+      ...action,
+      operation: loads.value[i][j].kind && operationState(step, action, finished, props.error),
+    })),
+  }))
+})
 const waiting = computed(() => !props.error && waitingForTraffic(props.mission))
 const published = computed(() => maps.saved(props.mission.mapId))
 const mapError = ref(false)
@@ -81,14 +92,22 @@ function onMap(nodeId) {
             <p v-if="step.current && waiting" class="wait">Waiting for traffic clearance</p>
             <p v-if="step.afterDropMissionId">After drop · <RouterLink :to="{ name:'missions', query:{ missionId:step.afterDropMissionId } }">{{ step.afterDropMissionId }}</RouterLink></p>
             <p v-if="step.inferredDropMissionId && step.inferredDropMissionId !== step.afterDropMissionId">Matched by FMS · <RouterLink :to="{ name:'missions', query:{ missionId:step.inferredDropMissionId } }">{{ step.inferredDropMissionId }}</RouterLink></p>
+            <p v-if="step.exchange" class="muted">Exchange · Drop → Pick</p>
             <details v-for="(a,j) in step.actions" :key="j" class="action">
-              <summary>{{ loadLabel(loads[i][j]) || a.actionType }} · {{ a.result?.status || '—' }}
+              <summary>
+                <template v-if="a.operation">
+                  {{ loads[i][j].kind === 'pick' ? 'Pick' : 'Drop' }} ·
+                  <template v-if="loads[i][j].id">{{ loads[i][j].id }} · </template>
+                  <span :class="a.operation.tone">{{ a.operation.label }}</span>
+                </template>
+                <template v-else>{{ a.actionType }} · {{ a.result?.status || '—' }}</template>
                 <span v-if="a.result?.actionId || a.actionId"> · {{ a.result?.actionId || a.actionId }}</span>
               </summary>
+              <p v-if="a.operation">Request · {{ loadLabel(loads[i][j]) }}</p>
               <p>Blocking · {{ a.blockingType || 'HARD' }}</p>
               <p v-for="(param,k) in a.actionParameters" :key="k">{{ param.key }} = {{ param.value }}</p>
             </details>
-            <div v-for="a in step.additional" :key="a.actionId" class="line action">Reported · {{ a.actionType }} · {{ a.actionId }}<span>{{ a.status }}</span></div>
+            <div v-for="(a,k) in step.additional" :key="k" class="line action">Reported · {{ a.actionType }} · {{ a.actionId }}<span>{{ a.status }}</span></div>
           </li>
         </ol>
       </NTabPane>
@@ -108,7 +127,7 @@ function onMap(nodeId) {
           <dt>Total</dt><dd>{{ formatDuration(timing.total) }}</dd>
         </dl>
         <p v-if="mission.error">{{ mission.error.code }} · {{ mission.error.message }}</p>
-        <MissionCargo :mission="mission" />
+        <MissionCargo :mission="mission" :stale="!!error" />
       </NTabPane>
       <NTabPane name="events" tab="Events">
         <h3>Open alarms</h3>
@@ -145,4 +164,7 @@ li.failed { border-color:#dc5454; }
 strong { font-weight:500; }
 p, .action { margin-top:5px; }
 .action { padding-left:12px; }
+.action .done { color: light-dark(#187552,#69cda6); }
+.action .failed { color: light-dark(#b43a36,#f88d89); }
+.action .active { background: var(--ui-primary); color: light-dark(white, #112539); border-radius: 3px; padding: 1px 5px; }
 </style>

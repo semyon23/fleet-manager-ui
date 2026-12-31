@@ -121,6 +121,111 @@ async function editVisit(page, node = 'p2') {
 
 const loadField = (action, label) => action.locator('label').filter({ hasText: label }).locator('input')
 
+function carryingLoad(data) {
+  assignedPair(data)
+  const { current, queued, responses } = data
+  const action = (actionType, value) => ({ actionType, blockingType: 'HARD', actionParameters: [{ key: 'loadId', value }] })
+  current.steps = [
+    { nodeId: 'p1', actions: [action('pick', 'PL-1')] },
+    { nodeId: 'N-02', actions: [] },
+    { nodeId: 'p2', actions: [action('drop', 'PL-1'), action('pick', 'PL-2')] },
+    { nodeId: 'p1', actions: [action('drop', 'PL-2')] },
+  ]
+  current.currentStep = 1
+  current.stepStates = [
+    { state: 'COMPLETED', startedAt: at, finishedAt: at, actions: [{ actionId: 'load', actionType: 'pick', status: 'FINISHED' }] },
+    { state: 'RUNNING', startedAt: at, finishedAt: null },
+  ]
+  queued[0].steps = [{ nodeId: 'p2', actions: [action('drop', 'PL-10')] }]
+  responses['/api/fms/routes'].items[0].stepIndex = 1
+  responses['/api/fms/robots'][0].status.loads = [
+    { loadId: 'PL-1', loadType: 'EUR', massKg: 0, loadPosition: 'L' }, { loadId: 'BOX-12', loadType: 'Box' },
+  ]
+}
+
+test('Cargo links preserve the exact load and selected mission across fleet, map and Back', async ({ page }) => {
+  const now = new Date()
+  await page.clock.setFixedTime(now)
+  const { commands } = await open(page, { count: 1, configure(data) {
+    carryingLoad(data)
+    data.responses['/api/fms/robots'][0].status.lastStateAt = now.toISOString()
+  } })
+  await button(page, 'M-2').click()
+  const card = page.getByRole('dialog', { name: 'Mission details' })
+  await card.getByText('Loads and equipment').click()
+  const trip = card.locator('.journey').first()
+  await expect(trip).toContainText('Pick · p1 (step 1) → N-02 → Drop · p2 (step 3)')
+  await trip.getByRole('link', { name: 'AMR-02' }).click()
+  const loads = page.getByRole('region', { name: 'Robot loads' })
+  await expect(loads).toContainText('Picked at p1 → Planned drop p2')
+  await expect(loads).toContainText('BOX-12')
+  await expect(loads.locator('.focused')).toContainText('PL-1')
+  await loads.locator('.focused').getByRole('link', { name: 'Map' }).click()
+  await expect(page.locator('.robot-marker[aria-pressed=true] .load-count')).toHaveText('2')
+  await expect(loads.locator('.focused')).toContainText('PL-1')
+  await loads.getByRole('link', { name: 'PL-1', exact: true }).click()
+  await expect(card.locator('.journey.focused')).toContainText('On board · AMR-02')
+  await expect(page.getByText('1 / 2 missions')).toBeVisible()
+  await page.goBack()
+  await expect(loads.locator('.focused')).toContainText('PL-1')
+  await page.goBack()
+  await expect(page).toHaveURL(/robots.*loadId=PL-1/)
+  await expect(loads.locator('.focused')).toContainText('PL-1')
+  await page.goBack()
+  await expect(card).toContainText('M-2')
+  expect(commands).toEqual([])
+})
+
+test('Cargo exchange shows reported Drop and Pick in request order and leaves the next operation planned', async ({ page }) => {
+  const { commands } = await open(page, { count: 1, configure(data) {
+    carryingLoad(data)
+    const { current } = data
+    current.currentStep = 2
+    current.stepStates[1] = { state: 'COMPLETED', startedAt: at, finishedAt: at }
+    current.stepStates.push({ state: 'RUNNING', startedAt: at, finishedAt: null, actions: [
+      { actionId: 'in', actionType: 'pick', status: 'RUNNING' },
+      { actionId: 'sensor', actionType: 'scan', status: 'FINISHED' },
+      { actionId: 'out', actionType: 'drop', status: 'FINISHED' },
+    ] })
+  } })
+  const execution = await openReport(page)
+  await execution.getByText('Steps', { exact: true }).click()
+  const step = execution.locator('li.current')
+  await expect(step).toContainText('Exchange · Drop → Pick')
+  await expect(step.locator('summary')).toHaveText([/Drop · PL-1.*Finished.*out/, /Pick · PL-2.*Running.*in/])
+  await expect(step).toContainText('Reported · scan · sensor')
+  await expect(execution.locator('li').last()).toContainText('Planned')
+  expect(commands).toEqual([])
+})
+
+test('Cargo search never assigns a stale report or a similar ID to a mission', async ({ page }) => {
+  const { commands } = await open(page, { count: 1, configure(data) {
+    carryingLoad(data)
+    const fleet = data.responses['/api/fms/robots']
+    fleet[0].status.lastStateAt = at
+    const other = structuredClone(fleet[0])
+    other.id = 'AMR-03'
+    other.status.loads = [{ loadId: 'PL-10', loadType: 'EUR' }]
+    fleet.push(other)
+  } })
+  await button(page, 'M-2').click()
+  const card = page.getByRole('dialog', { name: 'Mission details' })
+  await card.getByText('Loads and equipment').click()
+  await expect(card).not.toContainText('On board')
+  await card.getByRole('link', { name: 'Find in fleet' }).first().click()
+  await expect(page.locator('tbody tr')).toHaveCount(1)
+  await page.locator('tbody').getByText('AMR-02').click()
+  const loads = page.getByRole('region', { name: 'Robot loads' })
+  await expect(loads).toContainText('Last reported loads · 2')
+  await expect(loads).not.toContainText('Planned drop')
+  await loads.getByRole('link', { name: 'PL-1', exact: true }).click()
+  await expect(page).toHaveURL(/missions\?loadId=PL-1$/)
+  await expect(page.getByText('1 / 2 missions')).toBeVisible()
+  await button(page, 'Load · PL-1 ×').click()
+  await expect(page.getByText('2 / 2 missions')).toBeVisible()
+  expect(commands).toEqual([])
+})
+
 test('Load exchange keeps one station, checks the order and retries the identical request', async ({ page }) => {
   const { commands, published } = await open(page, { configure: loadSupport, loseResponse: true })
   const original = structuredClone(published)
@@ -277,7 +382,10 @@ test('Load details show only reported exclusions and copy constraints without as
   await expect(card).toContainText('Step 2 · p2 · drop · Mass not checked')
   await button(card, 'Execution').click()
   await page.locator('.execution').getByText('Steps', { exact: true }).click()
-  await expect(page.locator('.execution')).toContainText('Pick · PL-1 · 900 kg · Position L')
+  const pick = page.locator('.execution .action').first()
+  await expect(pick.locator('summary')).toContainText('Pick · PL-1 · Not reported')
+  await pick.locator('summary').click()
+  await expect(pick.getByText('Request · Pick · PL-1 · 900 kg · Position L')).toBeVisible()
   await page.keyboard.press('Escape')
   await button(page, 'Create from mission').click()
   await button(page, 'Review mission').click()
@@ -753,6 +861,9 @@ test('Destination map requires a new review when the published version changes',
 })
 
 test('Monitor filters 1000 missions without fetching individual jobs or routes', async ({ page }) => {
+  // Keep the queue past its two-minute limit and the running step below five,
+  // regardless of the duration of earlier scenarios in this worker.
+  await page.clock.setFixedTime(new Date(Date.parse(at) + 180_000))
   await page.addInitScript(() => localStorage.setItem('fm.missions.pollSeconds', '30'))
   const reads = []
   page.on('request', req => {

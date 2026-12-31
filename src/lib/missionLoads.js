@@ -154,7 +154,7 @@ export function loadErrors(form) {
   return errors
 }
 
-export function loadLabel(row) {
+export function loadDescription(row) {
   if (!row?.kind) return ''
   const { action, source } = row
   const own = action.loadRequirements
@@ -163,7 +163,7 @@ export function loadLabel(row) {
   const mass = own?.massKg ?? prior?.massKg
   const size = own?.dimensions ?? prior?.dimensions
   const position = own?.position || prior?.position
-  const parts = [row.kind === 'pick' ? 'Pick' : 'Drop', row.id, type]
+  const parts = [row.id, type]
   if (source) parts.push('From step ' + (source.step + 1))
   parts.push(Number.isFinite(mass) && mass >= 0 ? mass + ' kg' : 'Mass not checked')
   if (Number.isFinite(size?.lengthM) && Number.isFinite(size.widthM)) {
@@ -171,4 +171,9 @@ export function loadLabel(row) {
   }
   if (typeof position === 'string' && position) parts.push('Position ' + position)
   return parts.filter(Boolean).join(' · ')
+}
+
+export function loadLabel(row) {
+  if (!row?.kind) return ''
+  return (row.kind === 'pick' ? 'Pick' : 'Drop') + ' · ' + loadDescription(row)
 }

@@ -59,6 +59,14 @@ export const RobotErrorV2 = z.object({
   hint: z.string().default(''),
   references: z.record(z.string(), z.string()).default({}),
 })
+// Older State reports contain only ID and type. Optional measurements must
+// never invalidate the rest of the robot or turn an absent mass into zero.
+const ReportedLoad = z.object({
+  loadId: z.string(),
+  loadType: z.string(),
+  loadPosition: z.string().trim().min(1).optional().catch(undefined),
+  massKg: z.number().finite().nonnegative().optional().catch(undefined),
+})
 export const RobotStatusV2 = z.object({
   connection: z.string(),                  // UNKNOWN | ONLINE | OFFLINE | HIBERNATING | CONNECTION_BROKEN | STALE
   operatingMode: z.string(),
@@ -75,7 +83,8 @@ export const RobotStatusV2 = z.object({
   }).nullish(),
   safety: z.object({ emergencyStop: z.string(), fieldViolation: z.boolean() }),
   errors: z.array(RobotErrorV2).default([]),
-  loads: z.array(z.object({ loadId: z.string(), loadType: z.string() })).default([]),
+  loads: z.array(ReportedLoad).nullish(),
+  loadsObserved: z.boolean().nullish().catch(undefined),
   missionId: z.string().nullable(),
   factsheetReceivedAt: IsoDateTime.nullish(),
   lastStateAt: IsoDateTime.nullable(),
@@ -113,6 +122,7 @@ export const RegisterRobotRequest = z.object({
 export function toViewRobot(r) {
   const s = r.status
   const power = s?.lastStateAt ? s.power : null
+  const loadsReported = s?.loadsObserved !== false && Array.isArray(s?.loads)
   return {
     id: r.id,
     registrationId: r.registrationId,
@@ -146,7 +156,8 @@ export function toViewRobot(r) {
     safety: s?.safety ?? null,
     lastStateAt: s?.lastStateAt ?? null,
     errors: s?.errors ?? [],
-    loads: s?.loads ?? [],
+    loads: loadsReported ? s.loads : [],
+    loadsReported,
     mission: s?.missionId ?? null,
   }
 }

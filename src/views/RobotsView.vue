@@ -1,5 +1,6 @@
 <script setup>
 import { useListReturn } from '../composables/useListReturn'
+import { useLoadFilter } from '../composables/useLoadFilter'
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NButton, NInput, NSelect } from 'naive-ui'
@@ -29,11 +30,16 @@ const defaults = () => ({ search: '', states: [], map: null, mode: null, load: n
 const loadOptions = [
   { value: 'reported', label: 'Load reported' },
   { value: 'unreported', label: 'No load reported' },
+  { value: 'missing', label: 'Load data missing' },
   { value: 'unknown', label: 'No telemetry' },
 ]
 const searchHint = 'Search by ID, name, manufacturer, serial number, label or load ID'
 const filters = reactive(defaults())
-const filtered = computed(() => filterFleet(rows.value, filters))
+const { loadId, clearLoad } = useLoadFilter()
+const filtered = computed(() => {
+  const matches = filterFleet(rows.value, filters)
+  return loadId.value ? matches.filter(r => r.robot.loads.some(load => load.loadId === loadId.value)) : matches
+})
 const stateOptions = [...AVAILABILITY_OPTIONS, { label: 'Unknown', value: 'UNKNOWN' }]
 const mapOptions = computed(() => Array.from(new Map(rows.value.map(r => [r.mapId || '', r.map || 'No map'])),
   ([value, label]) => ({ value, label })))
@@ -44,6 +50,7 @@ const counter = computed(() => filters.withAlarms ? 'WITH_ALARMS'
 
 function resetFilters() {
   Object.assign(filters, defaults())
+  clearLoad()
 }
 
 function selectCounter(key) {
@@ -93,6 +100,7 @@ function registered(id) {
       <NButton size="small" @click="registering = true">+ Register robot</NButton>
     </div>
     <div class="filters">
+      <button v-if="loadId" class="reset" title="Clear load filter" @click="clearLoad">Load · {{ loadId }} ×</button>
       <NInput v-model:value="filters.search" class="search" :input-props="{ 'aria-label': searchHint, title: searchHint }" size="small" placeholder="Robot, serial, label or load ID" clearable />
       <NSelect v-model:value="filters.map" :options="mapOptions" size="small" aria-label="Map filter" placeholder="All maps" clearable />
       <NSelect v-model:value="filters.states" :options="stateOptions" size="small" aria-label="State filter" placeholder="All states"
@@ -152,7 +160,7 @@ function registered(id) {
 .result { border-left: 1px solid var(--ui-border); padding-left: 12px; }
 a, .reset { color: var(--ui-link); cursor: pointer; }
 a:hover, .reset:hover { text-decoration: underline; }
-.reset { padding: 4px; }
+.reset { max-width: 100%; padding: 4px; overflow-wrap: anywhere; }
 .notice { padding: 6px 14px; background: color-mix(in srgb, #f3a043 12%, var(--ui-surface)); }
 .workspace { display: flex; flex: 1; min-height: 0; position: relative; }
 aside { width: clamp(300px, 23vw, 355px); overflow: auto; overflow-wrap: anywhere; border-left: 1px solid var(--ui-border); background: var(--ui-surface); }

@@ -10,6 +10,7 @@ import { useAlarmsStore } from '../../stores/alarms'
 import { availabilityOf } from '../../lib/availability'
 import { attentionText } from '../../lib/robotAttention'
 import RobotBattery from '../robots/RobotBattery.vue'
+import RobotLoads from '../robots/RobotLoads.vue'
 import { severityOf } from '../../lib/alarms'
 import { formatEventTime } from '../../lib/journal'
 import FleetStatusTag from '../FleetStatusTag.vue'
@@ -129,6 +130,8 @@ const placing = ref(false)
       <div v-if="!map && step.target" class="line"><span>Destination</span><span>{{ step.target }}</span></div>
     </template>
   </section>
+
+  <RobotLoads :robot="robot" :mission="mission" :stale="stale" />
 
   <section v-if="map && robot.mission && !stale" aria-label="Traffic">
     <h3>Traffic</h3>

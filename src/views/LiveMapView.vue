@@ -153,7 +153,7 @@ function selectRobot(id) {
     query.value = ''
   }
   if (route.query.robotId === id) focusRobot(id)
-  else router.replace({ query: { ...route.query, robotId: id, mapId: undefined, nodeId: undefined } })
+  else router.replace({ query: { ...route.query, robotId: id, loadId: undefined, mapId: undefined, nodeId: undefined } })
 }
 
 function inFilteredList(id) {
@@ -182,7 +182,7 @@ watch(() => route.query.robotId, (id) => {
 
 function clearSelection() {
   if (route.name === 'live' && route.query.robotId) {
-    router.replace({ query: { ...route.query, robotId: undefined } })
+    router.replace({ query: { ...route.query, robotId: undefined, loadId: undefined } })
   }
   focusRobot(null)
   detailsOpen.value = false
@@ -235,7 +235,7 @@ function pickMap(id) {
   query.value = ''
   detailsOpen.value = false
   if (route.query.robotId || linkedPoint.value) {
-    router.replace({ query: { ...route.query, robotId: undefined, mapId: undefined, nodeId: undefined } })
+    router.replace({ query: { ...route.query, robotId: undefined, loadId: undefined, mapId: undefined, nodeId: undefined } })
   }
 }
 

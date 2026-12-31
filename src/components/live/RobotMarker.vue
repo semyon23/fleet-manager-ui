@@ -33,10 +33,14 @@ const alarmCount = computed(() => {
   return count > 99 ? '99+' : String(count)
 })
 const countWidth = computed(() => 8 + alarmCount.value.length * 7)
+const loadCount = computed(() => props.robot.loads.length > 99 ? '99+' : String(props.robot.loads.length))
+const loadDescription = computed(() => props.robot.loads.length
+  ? (props.stateStale ? 'Last reported loads · ' : 'Loads · ') + props.robot.loads.length : '')
+const description = computed(() => [alarmDescription.value, loadDescription.value].filter(Boolean).join(' · ') || undefined)
 const title = computed(() => {
   const { id, model, battery, mission } = props.robot
   const charge = battery == null ? '' : (props.stateStale ? 'Last battery ' : '') + percent(battery)
-  return [id, model, look.value.label, charge, mission, props.flag === 'Stale' && 'Stale position',
+  return [id, model, look.value.label, charge, loadDescription.value, mission, props.flag === 'Stale' && 'Stale position',
     alarmDescription.value].filter(Boolean).join(' · ')
 })
 const labelWidth = computed(() => 18 + props.robot.id.length * 7.3)
@@ -50,7 +54,8 @@ const missionWidth = computed(() => 14 + (mission.value?.length || 0) * 6.7)
 <template>
   <g class="robot-marker" :class="{stale}" role="button" tabindex="0"
      :style="{ transform: `translate(${x}px, ${y}px)`, '--route-color': routeColorFor(robot.id) }"
-     :aria-label="`${robot.id} · ${look.label}`" :aria-pressed="selected" :aria-description="alarmDescription"
+     :aria-label="`${robot.id} · ${look.label}`" :aria-pressed="selected" :aria-description="description"
+     :data-state-stale="stateStale"
      @click.stop="$emit('select', robot.id)" @keydown.enter.prevent="$emit('select', robot.id)"
      @keydown.space.prevent="$emit('select', robot.id)">
     <title>{{ title }}</title>
@@ -58,6 +63,12 @@ const missionWidth = computed(() => 14 + (mission.value?.length || 0) * 6.7)
     <MapRobotShape :length="length" :color="look.color" :rotate="worldAngleToSvgDeg(robot.theta)"
                    :selected="selected" :detailed="length / unit >= 44" :loaded="robot.loads.length > 0"
                    :driving="robot.driving && !stale" />
+    <g v-if="robot.loads.length > 1" class="load-count" :data-count="robot.loads.length"
+       :transform="`translate(${length * .39} ${length * .29}) scale(${unit})`">
+      <rect :x="-4 - loadCount.length * 3.5" y="-7" :width="8 + loadCount.length * 7" height="14" rx="4"
+            fill="#f3cd85" stroke="#674b23" />
+      <text y="4">{{ loadCount }}</text>
+    </g>
     <g v-if="flag === 'Waiting'" class="wait-indicator" :transform="`translate(${length * .45} ${-length * .4}) scale(${unit})`">
       <circle r="7" fill="#eab14c" stroke="var(--ui-surface)" />
       <path d="M0-4V0L3 2" stroke="#382706" stroke-width="1.6" fill="none" stroke-linecap="round" />
@@ -115,10 +126,12 @@ const missionWidth = computed(() => 14 + (mission.value?.length || 0) * 6.7)
 .robot-alarm[data-stale="true"] { opacity: .7; }
 .robot-alarm text { font-variant-numeric: tabular-nums; font-weight: 500; }
 text { text-anchor: middle; font: 11px var(--font-sans); fill: var(--ui-text); }
+.load-count text { fill: #352714; font-weight: 500; font-variant-numeric: tabular-nums; }
 .waiting text { fill: light-dark(#895300, #f3bf66); }
 .robot-name text { font-size: 12px; }
 .robot-mission text { fill: color-mix(in srgb, var(--route-color) 60%, var(--ui-text)); }
 .stale :deep(.robot-chassis), .stale :deep(.robot-heading) { opacity: .63; }
+[data-state-stale="true"] :deep(.robot-load), [data-state-stale="true"] .load-count { opacity: .6; }
 @media (prefers-reduced-motion: no-preference) {
   .robot-marker:not(.stale) { transition: transform 190ms linear; }
 }

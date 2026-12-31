@@ -7,6 +7,8 @@ import { useMapsStore } from '../stores/maps'
 import { listMissions } from '../api/missions'
 import { ACTIVE_STATES, PRIORITIES, MISSION_STATES, activeMissions, matchesText, isFinished } from '../lib/missions'
 import { useMissionMonitor } from '../composables/useMissionMonitor'
+import { useLoadFilter } from '../composables/useLoadFilter'
+import { requestsLoad } from '../lib/cargoTracking'
 import { monitorFilters } from '../lib/missionMonitor'
 import { useMissionPolling } from '../composables/useMissionPolling'
 import MissionTable from '../components/missions/MissionTable.vue'
@@ -51,6 +53,11 @@ const counters = computed(() => {
 })
 const defaults = () => ({ text: '', monitor: null, state: 'ALL', robot: null, map: null, priority: null })
 const filters = reactive(defaults())
+const { loadId, clearLoad } = useLoadFilter()
+function resetFilters() {
+  Object.assign(filters, defaults())
+  clearLoad()
+}
 useListReturn('missionFilters', filters)
 const priorities = Object.entries(PRIORITIES).map(([value, p]) => ({ value, label: p.label }))
 const robotOptions = computed(() => Array.from(new Set(active.value.map(m => m.robotId || m.requestedRobotId).filter(Boolean)),
@@ -58,6 +65,7 @@ const robotOptions = computed(() => Array.from(new Set(active.value.map(m => m.r
 const mapOptions = computed(() => Array.from(new Set(active.value.map(m => m.mapId)),
   value => ({ value, label: maps.get(value)?.name || value })))
 const matching = computed(() => active.value.filter(m =>
+  (!loadId.value || requestsLoad(m, loadId.value)) &&
   (filters.state === 'ALL' || filters.state === m.state) &&
   (!filters.robot || filters.robot === (m.robotId || m.requestedRobotId)) &&
   (!filters.map || filters.map === m.mapId) && (!filters.priority || filters.priority === m.priority) &&
@@ -100,12 +108,13 @@ function created(m) {
       <NButton size="small" style="margin-left:auto" :disabled="!maps.maps.length" @click="builder = {}">+ Create mission</NButton>
     </div>
     <div v-if="!history" class="filters">
+      <button v-if="loadId" class="reset" title="Clear load filter" @click="clearLoad">Load · {{ loadId }} ×</button>
       <NInput v-model:value="filters.text" size="small" clearable placeholder="Mission, robot, node, action, load"
               :input-props="{ title: 'Mission ID, name, robot, node, action or load ID', 'aria-label': 'Search missions by ID, name, robot, node, action or load ID' }" />
       <NSelect v-model:value="filters.map" :options="mapOptions" size="small" filterable clearable placeholder="All maps" />
       <NSelect v-model:value="filters.robot" :options="robotOptions" size="small" filterable clearable placeholder="All robots" />
       <NSelect v-model:value="filters.priority" :options="priorities" size="small" clearable placeholder="All priorities" />
-      <button class="reset" @click="Object.assign(filters, defaults())">Reset</button>
+      <button class="reset" @click="resetFilters">Reset</button>
       <span class="count">{{ filtered.length }} / {{ active.length }} missions</span>
     </div>
     <div v-if="!history" class="counters monitor" role="group" aria-label="Mission monitoring">
@@ -149,7 +158,7 @@ button { cursor: pointer; }
 .filters { flex-wrap: wrap; padding-block: 9px; }
 .filters .n-input { width: 265px; }
 .filters .n-select { width: 150px; }
-.reset { color: var(--ui-link); padding: 4px; }
+.reset { color: var(--ui-link); max-width: 100%; padding: 4px; overflow-wrap: anywhere; }
 .count { font-size: 12px; color: var(--ui-muted); padding-left: 12px; border-left: 1px solid var(--ui-border); }
 .notice { padding: 6px 12px; background: color-mix(in srgb, #f3a043 12%, var(--ui-surface)); }
 .workspace { display: flex; position: relative; flex: 1; min-height: 215px; }

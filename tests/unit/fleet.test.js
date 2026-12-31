@@ -58,6 +58,9 @@ describe('Fleet', () => {
     }
     expect(filterFleet(fleet, { ...all, load: 'unreported' })).toEqual([fleet[1]])
     expect(filterFleet(fleet, { ...all, load: 'unknown' })).toEqual([fleet[2]])
+    const missing = fleetRows([{ ...first, loads: [], loadsReported: false }], [], new Map())
+    expect(filterFleet(missing, { ...all, load: 'missing' })).toEqual(missing)
+    expect(filterFleet(missing, { ...all, load: 'unreported' })).toEqual([])
   })
   it('does not rebuild the fleet table on pose-only updates', () => {
     setActivePinia(createPinia())

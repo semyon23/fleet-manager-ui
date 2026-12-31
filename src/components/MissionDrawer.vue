@@ -117,7 +117,7 @@ async function cancel() {
           <dd>{{ mission.robotId || mission.requestedRobotId || (isFinished(mission) ? '—' : 'Automatic') }}</dd>
           <dt>Map</dt><dd>{{ maps.saved(mission.mapId)?.name || mission.mapId }}</dd>
         </dl>
-        <MissionCargo :mission="mission" />
+        <MissionCargo :mission="mission" :stale="stale" />
       </section>
       <section>
         <div class="state"><span>Completed steps</span>{{ progress.done }} / {{ progress.total }}</div>

@@ -94,11 +94,14 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
           </div>
         </section>
         <h3>{{ stale ? 'Last reported load' : 'Load' }}</h3>
-        <p v-if="!robot.loads.length">No load reported</p>
+        <p v-if="robot.loadsReported === false">Load data not reported</p>
+        <p v-else-if="!robot.loads.length">No load reported</p>
         <div v-for="(load,i) in robot.loads" :key="i" class="load">
           <span v-if="load.loadId">ID · {{ load.loadId }}</span>
           <span v-if="load.loadType">Type · {{ load.loadType }}</span>
           <span v-if="!load.loadId && !load.loadType">Load reported</span>
+          <span>Mass · {{ load.massKg == null ? 'Not reported' : measure(load.massKg, 'kg') }}</span>
+          <span>Position · {{ load.loadPosition || 'Not reported' }}</span>
         </div>
       </NTabPane>
       <NTabPane v-for="(title, name) in passportTabs" :key="name" :name="name" :tab="title">
@@ -197,7 +200,7 @@ dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap
 dt, h3 { color: var(--ui-muted); }
 dd { text-align: right; font-variant-numeric: tabular-nums; }
 h3 { border-top: 1px solid var(--ui-border); padding-top: 10px; margin: 12px 0 6px; font-size: 12px; }
-.load { display: flex; justify-content: space-between; gap: 10px; }
+.load { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 5px 10px; margin-top: 8px; overflow-wrap: anywhere; }
 .alarm { margin-top: 8px; padding-left: 9px; border-left: 2px solid; }
 a { display: inline-block; margin: 10px 0; color: var(--ui-link); }
 </style>

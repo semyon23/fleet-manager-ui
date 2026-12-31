@@ -129,6 +129,21 @@ describe('Robot v2 (контракт, раздел 5.1) → внутренний
       .toMatchObject({ battery: null, charging: null, voltage: null, range: null })
   })
 
+  it('keeps optional load measurements separate from missing and empty lists', () => {
+    const read = (loads, loadsObserved) => S.toViewRobot(S.RobotV2.parse({ ...robot, status: { ...robot.status, loads, loadsObserved } }))
+    const base = { loadId: '001', loadType: 'Box' }
+    expect(read(undefined)).toMatchObject({ loadsReported: false, loads: [] })
+    expect(read(null)).toMatchObject({ loadsReported: false, loads: [] })
+    expect(read([])).toMatchObject({ loadsReported: true, loads: [] })
+    expect(read([], true)).toMatchObject({ loadsReported: true, loads: [] })
+    expect(read([], false)).toMatchObject({ loadsReported: false, loads: [] })
+    expect(read([base], false)).toMatchObject({ loadsReported: false, loads: [] })
+    const measured = { ...base, massKg: 0, loadPosition: 'L' }
+    expect(read([measured]).loads).toEqual([measured])
+    expect(read([{ ...base, massKg: -1, loadPosition: ' ' }]).loads).toEqual([base])
+    expect(read([{ ...base, massKg: '12', loadPosition: null }]).loads).toEqual([base])
+  })
+
   it('preserves every reported load even when the robot supplies no identifiers', () => {
     const loads = [{ loadId: 'p-42', loadType: 'pallet' }, { loadId: '', loadType: '' }]
     const source = { ...robot, status: { ...robot.status, loads, missionId: null } }

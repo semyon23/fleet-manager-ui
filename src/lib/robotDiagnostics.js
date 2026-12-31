@@ -1,3 +1,5 @@
+import { actionResults } from './actionResults'
+
 // Only the running step of this robot's current mission can explain its present stop.
 function missionStop(robot, mission) {
   if (!robot.mission || mission?.id !== robot.mission || mission.robotId !== robot.id) return null
@@ -12,12 +14,10 @@ function missionStop(robot, mission) {
   if (state.waitingForTraffic === true) return { title: 'Waiting for traffic clearance', waitingForTraffic: true, detail }
 
   // The order can also contain actions attached to map nodes or edges.
-  if (!state.actions?.length || state.actions.length !== step.actions?.length) return null
-  const action = state.actions.find((reported, i) => {
-    const definition = step.actions[i]
-    return reported.status === 'RUNNING' && definition?.actionType === reported.actionType
-      && ['SOFT', 'HARD'].includes(definition.blockingType ?? 'HARD')
-  })
+  if (!state.actions?.length || !step.actions?.length) return null
+  const { results } = actionResults(step.actions, state.actions)
+  const action = step.actions.find((definition, i) =>
+    results[i]?.status === 'RUNNING' && ['SOFT', 'HARD'].includes(definition.blockingType ?? 'HARD'))
   return action ? { title: 'Executing a blocking action', detail: `${detail} · ${action.actionType}` } : null
 }
 
