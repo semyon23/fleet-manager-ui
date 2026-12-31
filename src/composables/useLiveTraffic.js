@@ -11,8 +11,8 @@ import { useMissionPolling, missionSeconds } from './useMissionPolling'
 import { usePositionStatus } from './usePositionStatus'
 import { useSelectedRobotMission } from './useSelectedRobotMission'
 
-// One paged list for the fleet. Queued work cannot explain a robot's current stop.
-export function useLiveTraffic({ fleet, mapFleet, map, selected, inspectingStation }) {
+// One paged list for the selected map. Queued work cannot explain a robot's current stop.
+export function useLiveTraffic({ fleet, mapFleet, map, selected, needsStationVisits }) {
   const { now, staleStates } = usePositionStatus()
   const visible = useDocumentVisibility()
   // Use one poller even when the station has assigned visits but no running robot.
@@ -21,7 +21,7 @@ export function useLiveTraffic({ fleet, mapFleet, map, selected, inspectingStati
     // Capture robot registrations only after the initial fleet snapshot.
     if (visible.value !== 'visible' || !fleet.lastPollAt || fleet.lastPollError || !map.value) return null
     const active = mapFleet.value.some(r => r.mission && !staleStates.value.has(r.id))
-    return active || inspectingStation() ? map.value : null
+    return active || needsStationVisits.value ? map.value : null
   })
   const list = shallowRef(null)
   const missions = computed(() => list.value && enabled.value === list.value.map &&
@@ -44,7 +44,7 @@ export function useLiveTraffic({ fleet, mapFleet, map, selected, inspectingStati
       const publication = enabled.value
       const at = Date.now()
       const current = await activeMissions(query =>
-        listMissions({ ...query, state: 'RUNNING,PAUSED,ASSIGNED,CANCELING' }), stopped)
+        listMissions({ ...query, mapId: publication.id, state: 'RUNNING,PAUSED,ASSIGNED,CANCELING' }), stopped)
       if (stopped()) return
       list.value = { at, map: publication, byId: new Map(current.map(m => [m.id, { ...m, track: before.get(m.robotId) }])) }
       failed.value = false

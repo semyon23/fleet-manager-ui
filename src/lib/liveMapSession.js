@@ -1,6 +1,7 @@
 import { AVAILABILITY } from './availability'
 import { liveMapId, registrationOf, sameRegistration } from './fleet'
 import { differentInstance, mapFrame, sameMapFrame, ZOOM_MIN, ZOOM_MAX } from './liveMap'
+import { stationFilters } from './stationOverview'
 
 const groups = new Set(['ALL', 'MOVING', 'WAITING', 'WITH_ALARMS', 'UNKNOWN', ...Object.keys(AVAILABILITY)])
 const activities = new Set(['all', 'attention', 'loaded', 'unreported', 'mission', 'idle', 'charging', 'manual'])
@@ -36,7 +37,7 @@ export function sameViewRobot(saved, robot) {
 export function viewSnapshot(map, view, entry) {
   return {
     entry, map: mapFrame(map), robot: registration(view.robot), following: view.following,
-    stationId: view.stationId,
+    stationId: view.stationId, stationFilters: stationFilters(view.stationFilters),
     listOpen: view.listOpen, detailsOpen: view.detailsOpen,
     group: view.group, activity: view.activity, query: view.query,
   }
@@ -46,9 +47,11 @@ export function resumeView(saved, link, entry) {
   if (!saved?.map?.id || typeof saved.map.id !== 'string' || link.nodeId || link.mapId) return null
   // Reload / Back can carry our own robotId. A new Show on map link always wins.
   if (link.robotId && (entry == null || saved.entry !== entry || saved.robot?.id !== link.robotId)) return null
+  const sameEntry = entry != null && saved.entry === entry
   return {
     map: saved.map,
-    stationId: entry != null && saved.entry === entry && typeof saved.stationId === 'string' ? saved.stationId : null,
+    stationId: sameEntry && typeof saved.stationId === 'string' ? saved.stationId : null,
+    stationFilters: stationFilters(sameEntry ? saved.stationFilters : null),
     robot: typeof saved.robot?.id === 'string' ? saved.robot : null,
     following: saved.following === true,
     listOpen: saved.listOpen === true,

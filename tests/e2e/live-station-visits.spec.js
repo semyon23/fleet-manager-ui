@@ -162,3 +162,200 @@ test('A station with the same ID on a different map has no visits from the previ
   await find(page, 'Dock 2')
   await expect(visits(page)).toContainText('No assigned visits reported')
 })
+
+const lookup = page => page.getByRole('button', { name: 'Search map', exact: true })
+const stationsTab = page => page.getByRole('tab', { name: 'Stations' })
+const overview = page => page.getByRole('region', { name: 'Station overview' })
+
+async function showStations(page) {
+  await lookup(page).click()
+  await stationsTab(page).click()
+  return overview(page)
+}
+
+test('Stations tab counts distinct targets and restores the filtered search and centered map on Back', async ({ page }) => {
+  const data = stationFixture()
+  data.stations.push({ id: 'Belt', kind: 'custom', u: 60, v: 50, compassStation: { version: 1, type: 'conveyor' } })
+  data.missions[1].steps.push({ nodeId: 'Belt' })
+  const writes = []
+  page.on('request', r => { if (r.method() !== 'GET') writes.push(r.url()) })
+  await open(page, data)
+  const panel = await showStations(page)
+  const rows = panel.getByRole('listitem')
+  const field = panel.getByRole('searchbox')
+  const type = panel.getByLabel('Station type')
+  const activity = panel.getByLabel('Station activity')
+  await expect(panel.getByRole('button', { name: 'All 3' })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Current 1' })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Upcoming 2' })).toBeVisible()
+  await panel.getByRole('button', { name: 'No visits 1' }).click()
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('Legacy')
+  await panel.getByRole('button', { name: 'All 3' }).click()
+  await type.selectOption('conveyor')
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('Belt')
+  await panel.getByRole('button', { name: 'Reset' }).click()
+  await field.fill('m1')
+  await expect(rows).toHaveCount(2)
+  await field.fill('R1')
+  await expect(rows).toHaveCount(1)
+  await type.selectOption('loading')
+  await activity.selectOption('pick')
+  await field.fill('PL-001')
+  await expect(panel).toContainText('No matching stations')
+  await field.fill('pl-002')
+  await activity.selectOption('exchange')
+  await panel.getByRole('button', { name: 'Current 1' }).click()
+  await expect(rows).toContainText('Upcoming · 2')
+  await expect(rows).toContainText(/Drop Finished.*Pick Running/)
+  await field.press('Enter')
+  await expect(visits(page)).toContainText('Exchange')
+  const centered = await page.locator('svg.map').evaluate(svg => {
+    const canvas = svg.getBoundingClientRect()
+    const point = svg.querySelector('.object-focus circle').getBoundingClientRect()
+    return Math.hypot(point.x + point.width / 2 - canvas.x - canvas.width / 2,
+      point.y + point.height / 2 - canvas.y - canvas.height / 2)
+  })
+  expect(centered).toBeLessThan(2)
+  await visits(page).getByRole('link', { name: 'M0' }).first().click()
+  await expect(page).toHaveURL(/missions\?missionId=M0/)
+  await page.goBack()
+  await expect(visits(page)).toContainText('Exchange')
+  await lookup(page).click()
+  await expect(stationsTab(page)).toHaveAttribute('aria-selected', 'true')
+  await expect(field).toHaveValue('pl-002')
+  await expect(type).toHaveValue('loading')
+  await expect(activity).toHaveValue('exchange')
+  await expect(panel.getByRole('button', { name: 'Current 1' })).toHaveAttribute('aria-pressed', 'true')
+  await field.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(visits(page)).toContainText('Exchange')
+  await lookup(page).click()
+  await expect(field).toHaveValue('pl-002')
+  expect(writes).toEqual([])
+})
+
+test('Stations tab shares the bulk read with Inspect and never polls per station', async ({ page }) => {
+  const data = stationFixture()
+  data.fleet.shift()
+  data.missions.shift()
+  for (let i = 0; i < 80; i++) data.stations.push({ id: 'Park-' + i, u: i, v: 65, kind: 'parking' })
+  const reads = []
+  page.on('request', r => {
+    const path = new URL(r.url()).pathname
+    if (path.startsWith('/api/fms/missions')) reads.push(path)
+  })
+  await open(page, data)
+  await lookup(page).click()
+  const objects = page.getByRole('tab', { name: 'Objects' })
+  await expect(objects).toHaveAttribute('aria-selected', 'true')
+  expect(reads).toEqual([])
+  await objects.press('ArrowRight')
+  const panel = overview(page)
+  await expect(panel.getByRole('button', { name: 'Upcoming 1' })).toBeVisible()
+  await expect(panel.getByRole('listitem')).toHaveCount(30)
+  await panel.getByRole('button', { name: 'Show more stations' }).click()
+  await expect(panel.getByRole('listitem')).toHaveCount(60)
+  await panel.getByRole('searchbox').fill('park-79')
+  await expect(panel.getByRole('listitem')).toHaveCount(1)
+  await panel.getByRole('button', { name: 'Reset' }).click()
+  await panel.getByRole('button', { name: 'Upcoming 1' }).click()
+  await panel.getByRole('listitem').getByRole('button').click()
+  await expect(visits(page)).toContainText('Upcoming visits · 1')
+  await lookup(page).click()
+  await expect(panel.getByRole('listitem')).toHaveCount(1)
+  await stationsTab(page).press('ArrowLeft')
+  await expect(page.getByRole('searchbox', { name: 'Find map object' })).toBeVisible()
+  expect(reads).toEqual(['/api/fms/missions'])
+})
+
+test('Stations tab scopes every page to the map and discards an incomplete list', async ({ page }) => {
+  const data = stationFixture()
+  data.fleet.shift()
+  const assigned = data.missions[1]
+  const other = { ...assigned, id: 'M2', steps: [{ nodeId: 'S2' }] }
+  const cursor = '1700000000000:M1'
+  const reads = []
+  await open(page, data, 1)
+  let broken = false
+  await page.route('**/api/fms/missions?**', route => {
+    const query = new URL(route.request().url()).searchParams
+    const before = query.get('before')
+    reads.push([query.get('mapId'), before])
+    if (!before) return route.fulfill({ json: { items: [assigned], nextCursor: cursor } })
+    return route.fulfill({ json: { items: [assigned, other], nextCursor: broken ? cursor : null } })
+  })
+  const panel = await showStations(page)
+  await expect(panel.getByRole('button', { name: 'Upcoming 2' })).toBeVisible()
+  await expect(panel.getByRole('listitem').filter({ hasText: 'Upcoming · 1' })).toHaveCount(2)
+  expect(reads.slice(0, 2)).toEqual([[map.id, null], [map.id, cursor]])
+  broken = true
+  await expect(panel).toContainText('Station visits unavailable')
+  await expect(panel.getByRole('button', { name: 'Upcoming —' })).toBeVisible()
+  await expect(panel).not.toContainText('No assigned visits')
+})
+
+test('Stations tab distinguishes traffic waits, pauses and failures and clears unavailable assignments', async ({ page }) => {
+  const data = stationFixture()
+  const step = data.missions[0].stepStates[1]
+  step.waitingForTraffic = true
+  await open(page, data, 1)
+  const panel = await showStations(page)
+  const rows = panel.getByRole('listitem')
+  const activity = panel.getByLabel('Station activity')
+  await activity.selectOption('waiting')
+  await expect(rows).toContainText('Waiting for traffic')
+  step.waitingForTraffic = false
+  data.missions[0].state = 'PAUSED'
+  await activity.selectOption('paused')
+  await expect(rows).toContainText('Paused')
+  data.missions[0].state = 'RUNNING'
+  step.actions[0].status = 'FAILED'
+  await activity.selectOption('failed')
+  await expect(rows).toContainText('Pick Failed')
+  const endpoint = '**/api/fms/missions?**'
+  await page.route(endpoint, route => route.fulfill({ status: 503 }))
+  await expect(panel).toContainText('Station visits unavailable')
+  await expect(rows).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Current —' })).toBeVisible()
+  await activity.selectOption('')
+  await expect(rows).toHaveCount(2)
+  await expect(panel).not.toContainText('No assigned visits')
+  await page.unroute(endpoint)
+  await expect(panel).toContainText('Pick Failed')
+  await page.clock.setFixedTime(new Date(Date.now() + 60_000))
+  await expect(panel).toContainText('Some visits could not be verified')
+  await expect(panel).not.toContainText('Pick Failed')
+  await expect(rows.filter({ hasText: 'Dock 2' })).toContainText('Incomplete data')
+})
+
+test('Stations tab clears filters on a different map and ignores a late mission list', async ({ page }) => {
+  const data = stationFixture()
+  data.fleet.shift()
+  data.missions.shift()
+  data.extraMaps = [{ ...map, id: 'other', name: 'Other hall' }]
+  await open(page, data)
+  let release
+  const delayed = new Promise(resolve => { release = resolve })
+  await page.route('**/api/fms/missions?**', async route => {
+    await delayed
+    await route.fallback()
+  }, { times: 1 })
+  const panel = await showStations(page)
+  await expect(panel).toContainText('Loading station visits')
+  await panel.getByRole('searchbox').fill('Dock')
+  await page.locator('.map-picker').click()
+  await page.locator('.n-base-select-option:visible').filter({ hasText: 'Other hall' }).click()
+  await expect(page.locator('.map-picker')).toContainText('Other hall')
+  await lookup(page).click()
+  await expect(page.getByRole('searchbox', { name: 'Find map object' })).toBeVisible()
+  await stationsTab(page).click()
+  await expect(panel.getByRole('searchbox')).toHaveValue('')
+  await expect(panel.getByRole('button', { name: 'No visits 2' })).toBeVisible()
+  const response = page.waitForResponse('**/api/fms/missions?**')
+  release()
+  await response
+  await expect(panel.getByRole('button', { name: 'No visits 2' })).toBeVisible()
+  await expect(panel).not.toContainText('M1')
+})

@@ -16,53 +16,57 @@ function operations(rows, report, paused) {
     const result = results[i]
     const lastKnown = !!result && (paused || report?.waitingForTraffic === true)
     return [{
-      label: row.kind === 'pick' ? 'Pick' : 'Drop',
+      kind: row.kind, label: row.kind === 'pick' ? 'Pick' : 'Drop',
       loadId: requestedLoadId(row.action),
       loadType: requestedType(row),
       exchange: row.kind === 'pick' && row.exchange && !row.issue,
+      result: result?.status,
       state: operationState(step, { result }, false, lastKnown),
     }]
   })
 }
 
-function visit(mission, index, current, rows) {
+function visit(mission, robot, index, current, rows) {
   const report = current ? mission.stepStates[index] : { state: 'PENDING' }
   const paused = mission.state === 'PAUSED'
   const actions = operations(rows, report, paused)
+  const failed = report?.state === 'FAILED' || report?.actions?.some(a => a.status === 'FAILED') === true
   return {
-    missionId: mission.id, robotId: mission.robotId, step: index + 1, actions,
+    missionId: mission.id, missionName: mission.name, robotId: robot.id, robotName: robot.name,
+    step: index + 1, actions,
     exchange: actions.some(action => action.exchange),
+    failed, failureNote: failed && !actions.some(action => action.result === 'FAILED'),
     paused, waiting: current && !paused && report?.waitingForTraffic === true,
   }
 }
 
 // Only an explicit station target counts. Interaction points can serve several
 // stations and a route can cross them without a visit.
-export function stationVisits({ map, stationId, missions, robots, staleStates }) {
-  const current = []
-  const upcoming = []
-  let incomplete = false
+export function visitsByStation({ map, missions, robots, staleStates }) {
+  const stations = new Map(map.stations.map(s => [s.id, { current: [], upcoming: [], incomplete: false }]))
   for (const mission of missions) {
     if (mission.mapId !== map.id || !['RUNNING', 'PAUSED', 'ASSIGNED'].includes(mission.state)) continue
     const assigned = mission.state === 'ASSIGNED'
     const first = assigned ? 0 : mission.currentStep
+    const knownStep = Number.isInteger(first) && !!mission.steps[first]
     let flow
     const robot = robots.get(mission.robotId)
     const valid = matchesMapPublication(mission, map) && matchesAssignment(robot, mission) &&
       robot.track === mission.track && !staleStates.has(robot.id)
     mission.steps.forEach((step, index) => {
-      if (step.nodeId !== stationId || index < first) return
+      const station = stations.get(step.nodeId)
+      if (!station || (knownStep && index < first)) return
+      const active = !assigned && index === first
       const state = mission.stepStates[index]?.state
-      if (['COMPLETED', 'FAILED', 'CANCELED', 'SKIPPED'].includes(state)) return
+      if (['COMPLETED', 'CANCELED', 'SKIPPED'].includes(state) || (state === 'FAILED' && !active)) return
       if (!valid) {
-        incomplete = true
+        station.incomplete = true
         return
       }
-      const active = !assigned && index === first
-      const visits = active ? current : upcoming
+      const visits = active ? station.current : station.upcoming
       flow ??= loadFlow(mission.steps)
-      visits.push(visit(mission, index, active, flow[index]))
+      visits.push(visit(mission, robot, index, active, flow[index]))
     })
   }
-  return { current, upcoming, incomplete }
+  return stations
 }

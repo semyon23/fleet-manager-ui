@@ -1,14 +1,9 @@
 <script setup>
 import { computed, ref } from 'vue'
+import StationVisitNotice from './StationVisitNotice.vue'
 
 const props = defineProps({ visits: { type: Object, required: true } })
 const limit = ref(3)
-const messages = {
-  loading: 'Loading station visits…',
-  unavailable: 'Station visits unavailable',
-  stale: 'Station visits out of date',
-  map: 'Reload the published map to see visits.',
-}
 const groups = computed(() => [
   { title: 'Current step', rows: props.visits.current },
   { title: 'Upcoming visits', rows: props.visits.upcoming.slice(0, limit.value), total: props.visits.upcoming.length },
@@ -17,10 +12,9 @@ const groups = computed(() => [
 
 <template>
   <section class="activity" aria-label="Station visits">
-    <p v-if="visits.status" role="status">{{ messages[visits.status] }}</p>
-    <template v-else>
-      <p v-if="visits.incomplete" role="status">Some visits could not be verified.</p>
-      <p v-else-if="!groups.length">No assigned visits reported</p>
+    <StationVisitNotice :status="visits.status" :incomplete="visits.incomplete" />
+    <template v-if="!visits.status">
+      <p v-if="!visits.incomplete && !groups.length">No assigned visits reported</p>
       <div v-for="group in groups" :key="group.title" class="group">
         <h3>{{ group.title }}<template v-if="group.total"> · {{ group.total }}</template></h3>
         <p v-if="group.total > 1">Service order not reported</p>
@@ -30,6 +24,7 @@ const groups = computed(() => [
             <RouterLink title="Open mission" :to="{ name: 'missions', query: { missionId: row.missionId } }">{{ row.missionId }}</RouterLink>
             <span>Step {{ row.step }}</span>
           </div>
+          <p v-if="row.failureNote" class="failed">Step or action failed</p>
           <p v-if="row.paused">Mission paused</p>
           <p v-else-if="row.waiting">Waiting for traffic clearance</p>
           <p v-if="row.exchange">Exchange · Drop → Pick</p>

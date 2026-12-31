@@ -13,6 +13,16 @@ const view = { robot, group: 'WAITING', activity: 'mission', query: 'R1', listOp
 const center = { x: 100, y: 210 }
 
 describe('Live Map session policy', () => {
+  it('restores validated station filters only for the same entry and never stores visit data', () => {
+    const filters = { tab: 'stations', query: 'dock', scope: 'current', type: 'loading', activity: 'pick' }
+    const saved = viewSnapshot(map, { ...view, stationFilters: { ...filters, visits: ['M-42'] } }, 5)
+    expect(saved.stationFilters).toEqual(filters)
+    expect(resumeView(saved, {}, 5).stationFilters).toEqual(filters)
+    const defaults = { tab: 'objects', query: '', scope: 'all', type: '', activity: '' }
+    expect(resumeView(saved, {}, 6).stationFilters).toEqual(defaults)
+    saved.stationFilters = { tab: 'other', query: 42, scope: 'bad', activity: '__proto__', type: 'unknown' }
+    expect(resumeView(saved, {}, 5).stationFilters).toEqual(defaults)
+  })
   it('restores only the station ID on return to the same entry, without saving operations', () => {
     const saved = viewSnapshot(map, { ...view, stationId: 'ST-01', visits: [{ missionId: 'sensitive' }] }, 5)
     expect(saved).not.toHaveProperty('visits')

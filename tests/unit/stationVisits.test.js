@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { stationVisits } from '../../src/lib/stationVisits'
+import { visitsByStation } from '../../src/lib/stationVisits'
 
-const map = { id: 'Floor', version: 3, mapInstanceId: 'original' }
+const map = { id: 'Floor', version: 3, mapInstanceId: 'original', stations: [{ id: 'S' }] }
 const robot = {
   id: 'R', mapId: map.id, mission: 'M', registrationId: 'reg', track: 9,
   createdAt: '2026-12-01T10:00:00Z', lastStateAt: '2026-12-01T12:00:00Z',
@@ -19,8 +19,8 @@ const mission = {
   ] }],
 }
 function visits(changes = {}, r = robot, staleStates = new Set()) {
-  return stationVisits({ map, stationId: 'S', missions: [{ ...mission, ...changes }],
-    robots: new Map([['R', r]]), staleStates })
+  return visitsByStation({ map, missions: [{ ...mission, ...changes }],
+    robots: new Map([['R', r]]), staleStates }).get('S')
 }
 
 describe('Live Map station visits', () => {
@@ -95,7 +95,7 @@ describe('Live Map station visits', () => {
       { createdAt: robot.lastStateAt }, { track: 10 }, { lastStateAt: null }]) {
       expect(visits({}, { ...robot, ...changes })).toEqual(unknown)
     }
-    for (const changes of [{ currentStep: null }, { robotRegistrationId: 'old' }, { mapVersion: 4 }, { mapInstanceId: 'new' }]) {
+    for (const changes of [{ currentStep: null }, { currentStep: 42 }, { robotRegistrationId: 'old' }, { mapVersion: 4 }, { mapInstanceId: 'new' }]) {
       expect(visits(changes)).toEqual(unknown)
     }
   })

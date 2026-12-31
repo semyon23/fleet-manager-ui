@@ -25,7 +25,8 @@ import { useLiveMapSession } from '../composables/useLiveMapSession'
 import { useMapInspection } from '../composables/useMapInspection'
 import { usePositionStatus } from '../composables/usePositionStatus'
 import { routeReferences } from '../lib/mapInspection'
-import { stationVisits } from '../lib/stationVisits'
+import { visitsByStation } from '../lib/stationVisits'
+import { stationFilters } from '../lib/stationOverview'
 import MapLookup from '../components/live/MapLookup.vue'
 import MapInspector from '../components/live/MapInspector.vue'
 import { useMapLayers } from '../composables/useMapLayers'
@@ -56,6 +57,8 @@ const rosterToggle = ref(null)
 const listOpen = ref(false)
 const fleetFilter = ref('ALL')
 const activity = ref('all')
+const lookupOpen = ref(false)
+const filters = ref(stationFilters())
 const session = useLiveMapSession(currentView)
 const resume = shallowRef(session.initial)
 
@@ -63,6 +66,7 @@ function currentView() {
   if (resume.value || version.value.replaced) return null
   return {
     map: activeMap.value, zoom: zoom.value, center: cameraCenter.value, stationId: station.value?.id,
+    stationFilters: filters.value,
     robot: selected.value, following: following.value, listOpen: listOpen.value, detailsOpen: detailsOpen.value,
     group: fleetFilter.value, activity: activity.value, query: query.value,
   }
@@ -97,23 +101,27 @@ const { inspecting, item, hits, highlight, index, mode, locate, pick, inspectAt,
   })
 
 const station = computed(() => item.value?.kind === 'station' ? item.value : null)
+const needsStationVisits = computed(() => routesAllowed.value && (station.value != null ||
+  (lookupOpen.value && filters.value.tab === 'stations' && activeMap.value.stations.length > 0)))
 const selectedForTraffic = () => {
   const robot = selected.value
   return robot?.lastStateAt && !lastReported.value && (detailsOpen.value || !robot.driving) ? robot : null
 }
 const { waiting, missionFor, snapshot: diagnosticMission, failed: trafficFailed, nextFor, missions, missionStatus } =
   useLiveTraffic({ fleet: robots, mapFleet, map: activeMap, selected: selectedForTraffic,
-    inspectingStation: () => station.value && routesAllowed.value })
+    needsStationVisits })
 
-const visits = computed(() => {
-  if (!station.value) return null
-  if (!routesAllowed.value) return { status: 'map' }
-  if (!missions.value) return { status: missionStatus.value }
-  return stationVisits({
-    map: activeMap.value, stationId: station.value.id, missions: missions.value.values(),
+const stationStatus = computed(() => routesAllowed.value ? missionStatus.value : 'map')
+const stationVisits = computed(() => {
+  if (!needsStationVisits.value || !missions.value) return null
+  return visitsByStation({
+    map: activeMap.value, missions: missions.value.values(),
     robots: robots.byId, staleStates: staleStates.value,
   })
 })
+const visits = computed(() => station.value
+  ? stationVisits.value?.get(station.value.id) ?? { status: stationStatus.value }
+  : null)
 
 const diagnosis = computed(() => diagnoseRobot(selected.value, diagnosticMission.value.mission,
   { pollError: !!robots.lastPollError, stale: lastReported.value }))
@@ -404,12 +412,18 @@ function zoomReset() {
 
 function resetView() {
   pickMap(selectedMapId.value)
+  resetLookup()
   mode(false)
   zoomReset()
   fleetFilter.value = 'ALL'
   activity.value = 'all'
   listOpen.value = false
   session.forget(selectedMapId.value)
+}
+
+function resetLookup() {
+  lookupOpen.value = false
+  filters.value = stationFilters()
 }
 
 watch(() => version.value.replaced, replaced => {
@@ -421,6 +435,7 @@ watch(() => version.value.replaced, replaced => {
 })
 
 watch(activeMap, (map, previous) => {
+  if (previous) resetLookup()
   if (previous && map?.id === previous.id) return
   stopWheel()
   if (previous) session.rememberCamera(previous, zoom.value, following.value ? null : cameraCenter.value)
@@ -570,7 +585,10 @@ watchEffect(() => {
   query.value = saved.query
   listOpen.value = saved.listOpen
   detailsOpen.value = saved.detailsOpen
-  if (saved.stationId && saved.map.version === map.version) restoreStation(saved.stationId)
+  if (saved.map.version === map.version) {
+    filters.value = saved.stationFilters
+    if (saved.stationId) restoreStation(saved.stationId)
+  }
   if (!saved.robot) return
   const robot = robots.byId.get(saved.robot.id)
   if (!sameViewRobot(saved.robot, robot)) return clearSelection()
@@ -818,7 +836,9 @@ const routeLines = computed(() => {
           <span v-if="search && !listOpen">Robot search applied</span>
           <span v-if="inspecting && !item">Select a point, station, road or zone</span>
         </div>
-        <MapLookup v-if="index" :key="activeMap.id" :index="index" :inspecting="inspecting" @mode="mode" @pick="pick" />
+        <MapLookup v-if="index" :key="activeMap.id" v-model:open="lookupOpen" v-model:filters="filters"
+                   :index="index" :inspecting="inspecting" :stations="activeMap.stations"
+                   :visits="stationVisits" :status="stationStatus" @mode="mode" @pick="pick" />
         <MapTools v-if="activeMap" :grid="layers.grid ? grid : null"
                   :plane="mapPlane" :map="activeMap" :padding="PADDING" :viewport="viewport"
                   :following="following && !!selectedMarker && !selectedPositionStale" :can-follow="!!selectedMarker && !selectedPositionStale"
