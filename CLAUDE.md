@@ -73,7 +73,7 @@ api/
 stores/           robots.js (polling + applyTelemetry), maps.js (карты в fms: load/open/save с версией, черновики)
 composables/      useBackendHealth, useRobotMqtt, useTheme
 views/            Dashboard, LiveMap, MapsList, MapEditor, Robots, Missions, Alarms, Settings
-components/       AppSidebar, AppTopbar
+components/       AppTopbar, AppStatusbar
 lib/              exportLif*/importLif/exportGeoJson (LIF, Nav2 GeoJSON), graphConfig, robotSprite, theme
 ```
 

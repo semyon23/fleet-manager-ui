@@ -7,6 +7,10 @@ dist-ssr
 .env.local
 .vite
 
+# Playwright
+/test-results/
+/playwright-report/
+
 # Рабочие материалы, не для деплоя
 Референсы/
 references/
