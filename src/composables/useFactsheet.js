@@ -42,8 +42,8 @@ export function useFactsheet(getRobot, tab) {
     state.missing = false
     try {
       const data = await getRobotFactsheet(id)
-      if (!data || (data.manufacturer && data.manufacturer !== manufacturer) ||
-          (data.serialNumber && data.serialNumber !== serialNumber)) {
+      if (!data || (data.manufacturer !== undefined && data.manufacturer !== manufacturer) ||
+          (data.serialNumber !== undefined && data.serialNumber !== serialNumber)) {
         state.data = null
         state.error = 'Factsheet does not match this robot.'
       } else {

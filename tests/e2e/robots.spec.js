@@ -216,11 +216,17 @@ const passport = {
   },
   physicalParameters: {
     length: 1.24, width: 0.84, minimumHeight: 0.28, maximumHeight: 0.51,
-    minimumSpeed: 0, maximumSpeed: 1.6, maximumAngularSpeed: 1.2, maximumAcceleration: 0.9, maximumDeceleration: 1.1,
+    minimumSpeed: 0, maximumSpeed: 1.6, minimumAngularSpeed: 0, maximumAngularSpeed: 1.2,
+    maximumAcceleration: 0.9, maximumDeceleration: 1.1,
   },
   loadSpecification: { loadPositions: ['deck'], loadSets: [{
     setName: 'DEFAULT', loadType: 'Euro pallet', maximumWeight: 720, pickTime: 6, dropTime: 4,
+    minimumLoadhandlingHeight: 0.1, maximumLoadhandlingHeight: 0.8,
+    minimumLoadhandlingDepth: 0.2, maximumLoadhandlingDepth: 0.6,
+    minimumLoadhandlingTilt: -0.15, maximumLoadhandlingTilt: 0.25,
+    maximumSpeed: 1.2, maximumAcceleration: 0.6, maximumDeceleration: 0.8,
     loadDimensions: { length: 1.2, width: 0.8, height: 1.1 },
+    boundingBoxReference: { x: -0.1, y: 0, z: 0.35, theta: 0 },
   }] },
   mobileRobotGeometry: { envelopes2d: [{ envelope2dId: 'mechanical', description: 'Unloaded chassis',
     vertices: [{ x: -0.5, y: -0.42 }, { x: 0.64, y: -0.42 }, { x: 0.74, y: -0.32 },
@@ -229,11 +235,17 @@ const passport = {
     versions: [{ key: 'softwareVersion', value: '1.4.2' }],
     batteryCharging: { criticalLowChargingLevel: 10, minimumDesiredChargingLevel: 25.2, maximumDesiredChargingLevel: 89.9 },
   },
-  protocolFeatures: { mobileRobotActions: [{
-    actionType: 'pick', actionDescription: 'Pick a pallet', actionScopes: ['NODE'], blockingTypes: ['HARD'],
-    pauseAllowed: true, cancelAllowed: false, actionResult: 'Picked load ID',
-    actionParameters: [{ key: 'loadId', valueDataType: 'STRING', isOptional: false }],
-  }, { actionType: 'startCharging', actionScopes: ['INSTANT', 'NODE'] }] },
+  protocolFeatures: {
+    optionalParameters: [
+      { parameter: 'order.edges.maximumSpeed', support: 'SUPPORTED' },
+      { parameter: 'order.nodes.nodePosition', support: 'REQUIRED' },
+    ],
+    mobileRobotActions: [{
+      actionType: 'pick', actionDescription: 'Pick a pallet', actionScopes: ['NODE'], blockingTypes: ['HARD'],
+      pauseAllowed: true, cancelAllowed: false, actionResult: 'Picked load ID',
+      actionParameters: [{ key: 'loadId', valueDataType: 'STRING', isOptional: false }],
+    }, { actionType: 'startCharging', actionScopes: ['INSTANT', 'NODE'] }],
+  },
 }
 
 for (const theme of ['light', 'dark']) {
@@ -264,12 +276,24 @@ for (const theme of ['light', 'dark']) {
     await tab('Specifications')
     await expect(dialog).toContainText('Carrier 800')
     await expect(dialog).toContainText('1.4.2')
-    await expect(dialog).toContainText('720 kg')
+    const handling = dialog.getByRole('region', { name: 'Load handling' })
+    await expect(handling).toContainText('800 kg')
+    await expect(handling.locator('summary')).toContainText('720 kg')
+    await expect(handling).toContainText('0.1 – 0.8 m')
+    await expect(handling).toContainText('0.2 – 0.6 m')
+    await expect(handling).toContainText('-0.15 – 0.25 rad')
+    await expect(handling).toContainText('1.2 m/s')
+    await expect(handling).toContainText('1.2 × 0.8 × 1.1 m')
+    await expect(handling).toContainText('-0.1 / 0 / 0.35 m')
+    await expect(dialog).toContainText('0 – 1.2 rad/s')
     await expect(dialog.getByRole('img', { name: /Top view/ })).toHaveAccessibleName(/1.24 × 0.84 m/)
     await expect(dialog).toContainText('6 s / 4 s')
     expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().bottom <= innerHeight)).toBe(true)
     await tab('Capabilities')
     await expect(dialog).toContainText('SPEED_LIMIT')
+    const motion = dialog.getByRole('region', { name: 'Motion parameters' })
+    await expect(motion).toContainText(/Edge speed limit\s*Supported/)
+    await expect(motion).toContainText(/Node coordinates\s*Required/)
     await dialog.locator('summary').filter({ hasText: 'pick' }).click()
     await expect(dialog).toContainText('Picked load ID')
     await expect(dialog).toContainText('STRING · Required')
@@ -285,14 +309,56 @@ for (const theme of ['light', 'dark']) {
     await expect(dialog).toContainText('Carrier 800')
     expect(count).toBe(1)
     data.typeSpecification.seriesName = 'Updated series'
+    data.loadSpecification.loadSets[0].maximumWeight = 0
     fleet[0].status.factsheetReceivedAt = '2026-01-01T10:42:00Z'
     await expect(dialog).toContainText('Updated series')
+    await expect(handling.locator('summary strong')).toHaveText('0 kg')
+    await expect(handling).not.toContainText('720 kg')
     expect(count).toBe(2)
     await dialog.getByRole('button', { name: 'Refresh' }).click()
     await expect.poll(() => count).toBe(3)
     expect(commands).toEqual([])
   })
 }
+
+test('Load sets stay separate and read-only with partial or invalid data on a narrow screen', async ({ page }) => {
+  const { commands } = await open(page)
+  const data = structuredClone(passport)
+  data.loadSpecification = {
+    loadPositions: ['front', 'rear'],
+    loadSets: [
+      { ...passport.loadSpecification.loadSets[0], loadPositions: ['rear'] },
+      { setName: 'BIN-2', loadType: 'Bin', loadPositions: [], minimumLoadhandlingHeight: 0, maximumLoadhandlingDepth: 0.35 },
+      { setName: 'RACK', loadType: 'Rack', maximumWeight: -10, minimumLoadhandlingTilt: 1, maximumLoadhandlingTilt: 0 },
+    ],
+  }
+  await page.route('**/robots/AMR-02/factsheet', route => route.fulfill({ json: data }))
+  await page.locator('tbody').getByText('AMR-02').click()
+  await page.getByRole('button', { name: 'Diagnostics' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('Specifications', { exact: true }).click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  const handling = dialog.getByRole('region', { name: 'Load handling' })
+  await expect(handling.locator('summary strong')).toHaveText(['720 kg', 'Not reported', 'Invalid value'])
+  const sets = handling.locator('details')
+  await expect(handling.locator('details[open]')).toHaveCount(0)
+  await sets.first().locator('summary').click()
+  await expect(sets.first().getByText('rear', { exact: true })).toBeVisible()
+  await sets.nth(1).locator('summary').click()
+  await expect(sets.nth(1)).toContainText('All · front, rear')
+  await expect(sets.nth(1)).toContainText('Min 0 m')
+  await expect(sets.nth(1)).toContainText('Max 0.35 m')
+  await sets.last().locator('summary').click()
+  await expect(sets.last().getByText('Invalid range')).toBeVisible()
+  await expect(handling.locator('input, textarea, select')).toHaveCount(0)
+  await expect(dialog).not.toContainText(/undefined|NaN/)
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true)
+  data.loadSpecification = { loadPositions: [] }
+  await dialog.getByRole('button', { name: 'Refresh' }).click()
+  await expect(handling).toContainText('No handling device')
+  await expect(sets).toHaveCount(0)
+  expect(commands).toEqual([])
+})
 
 test('Charging limits are per registration, update on demand and never activate stale telemetry', async ({ page }) => {
   const time = Date.now()

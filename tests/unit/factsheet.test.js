@@ -3,7 +3,10 @@ import { computed, effectScope, nextTick, ref } from 'vue'
 import { RobotFactsheet } from '../../src/api/factsheet'
 import { getRobotFactsheet } from '../../src/api/robots'
 import { cachedChargingLimits, useFactsheet } from '../../src/composables/useFactsheet'
-import { batteryBand, drawing, names, outlines, percent, measure } from '../../src/lib/factsheet'
+import {
+  batteryBand, drawing, duplicateSetNames, loadPositions, loadReference, loadSize, measure,
+  motionParameters, names, outlines, pair, percent, positionSummary, range,
+} from '../../src/lib/factsheet'
 
 vi.mock('../../src/api/robots', () => ({ getRobotFactsheet: vi.fn() }))
 vi.mock('../../src/api/client', () => ({ getBaseUrl: () => '/api', getMockMode: () => false }))
@@ -44,9 +47,9 @@ describe('VDA factsheet', () => {
     expect(data.mobileRobotGeometry.envelopes3d).toBeUndefined()
     expect(data.protocolFeatures.mobileRobotActions[0].cancelAllowed).toBe(false)
     expect(measure(data.physicalParameters.minimumSpeed, 'm/s')).toBe('0 m/s')
-    expect(measure(data.physicalParameters.maximumSpeed, 'm/s')).toBe('—')
+    expect(measure(data.physicalParameters.maximumSpeed, 'm/s')).toBe('Invalid value')
     expect(names(data.typeSpecification.supportedZones)).toBe('None')
-    expect(names(data.typeSpecification.navigationTypes)).toBe('—')
+    expect(names(data.typeSpecification.navigationTypes)).toBe('Not reported')
     expect(percent(0)).toBe('0%')
     expect(percent(79.8)).toBe('80%')
     expect(percent(null)).toBe('—')
@@ -79,6 +82,111 @@ describe('VDA factsheet', () => {
   })
 })
 
+describe('load handling and motion from the robot factsheet', () => {
+  const load = fields => RobotFactsheet.parse({
+    loadSpecification: { loadSets: [{ setName: 'SET1', loadType: 'EPAL', ...fields }] },
+  }).loadSpecification.loadSets[0]
+
+  it('keeps global payload and each load set independent, including zero and missing limits', () => {
+    const data = RobotFactsheet.parse({
+      typeSpecification: { maximumLoadMass: 1000 },
+      loadSpecification: { loadSets: [
+        { maximumWeight: 800 }, {}, { maximumWeight: 0 }, { maximumWeight: null },
+        { maximumWeight: '800' }, { maximumWeight: -1 }, null,
+      ] },
+    })
+    expect(data.typeSpecification.maximumLoadMass).toBe(1000)
+    const sets = data.loadSpecification.loadSets
+    expect(sets.slice(0, 6).map(set => measure(set.maximumWeight, 'kg'))).toEqual([
+      '800 kg', 'Not reported', '0 kg', 'Not reported', 'Invalid value', 'Invalid value',
+    ])
+    expect(sets[6]).toBeNull()
+    expect(RobotFactsheet.parse({ typeSpecification: { maximumLoadMass: 0 } }).typeSpecification.maximumLoadMass).toBe(0)
+  })
+
+  it('accepts signed tilt and retains valid fields next to a malformed limit', () => {
+    const set = load({
+      minimumLoadhandlingTilt: -0.3, maximumLoadhandlingTilt: 0,
+      minimumLoadhandlingHeight: -1, maximumLoadhandlingHeight: 0.8,
+      minimumLoadhandlingDepth: 0.2, maximumLoadhandlingDepth: 0.6,
+      maximumSpeed: 0, maximumAcceleration: 0.5, maximumDeceleration: -1, pickTime: 0,
+    })
+    expect(range(set.minimumLoadhandlingTilt, set.maximumLoadhandlingTilt, 'rad')).toBe('-0.3 – 0 rad')
+    expect(range(set.minimumLoadhandlingHeight, set.maximumLoadhandlingHeight, 'm')).toBe('Invalid range')
+    expect(range(set.minimumLoadhandlingDepth, set.maximumLoadhandlingDepth, 'm')).toBe('0.2 – 0.6 m')
+    expect(set).toMatchObject({ maximumSpeed: 0, maximumAcceleration: 0.5, maximumDeceleration: null, pickTime: 0 })
+    expect(pair(set.pickTime, set.dropTime, 's')).toBe('0 s / Not reported')
+    expect(pair(undefined, undefined, 's')).toBe('Not reported')
+  })
+
+  it.each([
+    [undefined, undefined, 'Not reported'], [undefined, 0, 'Max 0 m'], [0, undefined, 'Min 0 m'],
+    [0, 0, '0 m'], [0.8, 0.2, 'Invalid range'], [1, null, 'Invalid range'],
+  ])('represents limits %s to %s without filling in a missing end', (low, high, expected) => {
+    expect(range(low, high, 'm')).toBe(expected)
+  })
+
+  it('distinguishes all reported positions from an explicit list or a bad reference', () => {
+    const all = ['front', 'rear']
+    expect(loadPositions(load({}).loadPositions, all)).toBe('All · front, rear')
+    expect(loadPositions(['rear'], all)).toBe('rear')
+    expect(loadPositions([], all)).toBe('All · front, rear')
+    expect(loadPositions(['deck'], all)).toBe('Invalid position · deck')
+    expect(loadPositions(undefined, undefined)).toBe('None')
+    expect(loadPositions(['deck'], undefined)).toBe('Invalid position · deck')
+    expect(loadPositions(load({ loadPositions: ['front', 'front'] }).loadPositions, all)).toBe('Invalid value')
+  })
+
+  it('distinguishes a partial passport from an explicitly empty or absent global slot list', () => {
+    expect(positionSummary(undefined)).toBe('Not reported')
+    expect(positionSummary({})).toBe('No handling device')
+    expect(positionSummary({ loadPositions: [] })).toBe('No handling device')
+    expect(positionSummary({ loadPositions: ['front', 'rear'] })).toBe('2 · front, rear')
+    expect(positionSummary({ loadPositions: null })).toBe('Invalid value')
+  })
+
+  it('flags repeated set names without merging load profiles or rejecting siblings', () => {
+    const sets = [load({}), null, load({ loadType: 'Bin' }), load({ setName: 'SET2' })]
+    expect([...duplicateSetNames(sets)]).toEqual(['SET1'])
+    expect(sets[0].loadType).toBe('EPAL')
+    expect(sets[2].loadType).toBe('Bin')
+  })
+
+  it('preserves signed reference coordinates and never assumes an origin or a height', () => {
+    const set = load({
+      loadDimensions: { length: 1.2, width: 0.8 },
+      boundingBoxReference: { x: -0.1, y: 0, z: 0.35, theta: -1.57 },
+    })
+    expect(loadSize(set.loadDimensions)).toBe('1.2 × 0.8 m · H not reported')
+    expect(loadReference(set.boundingBoxReference)).toBe('-0.1 / 0 / 0.35 m')
+    expect(set.boundingBoxReference.theta).toBe(-1.57)
+    expect(loadReference(load({}).boundingBoxReference)).toBe('Not reported')
+    expect(loadReference(load({ boundingBoxReference: { x: 0, y: 0 } }).boundingBoxReference)).toBe('Incomplete reference')
+    expect(loadReference(load({ boundingBoxReference: { x: 0, y: 0, z: -1 } }).boundingBoxReference)).toBe('Invalid reference')
+    expect(loadSize(load({ loadDimensions: { length: 0, width: 1 } }).loadDimensions)).toBe('Invalid dimensions')
+  })
+
+  it('shows motion declarations without inferring support from the robot speed or actions', () => {
+    const data = RobotFactsheet.parse({
+      physicalParameters: { minimumAngularSpeed: 0, maximumAngularSpeed: 1 },
+      protocolFeatures: { optionalParameters: [
+        { parameter: 'order.edges.maximumSpeed', support: 'SUPPORTED' },
+        { parameter: 'order.nodes.nodePosition', support: 'REQUIRED' },
+        { parameter: 'order.nodes.extension', support: 'UNKNOWN' },
+        { parameter: 'state.loads', support: 'SUPPORTED' },
+      ] },
+    })
+    expect(data.physicalParameters.minimumAngularSpeed).toBe(0)
+    expect(motionParameters(data.protocolFeatures.optionalParameters)).toMatchObject([
+      { label: 'Edge speed limit', support: 'Supported' },
+      { label: 'Node coordinates', support: 'Required' },
+      { label: 'order.nodes.extension', support: 'Invalid value' },
+    ])
+    expect(motionParameters(undefined)).toBeUndefined()
+    expect(motionParameters([])).toEqual([])
+  })
+})
+
 describe('on-demand passport', () => {
   let scope
   const open = (robot, tab) => scope.run(() => useFactsheet(() => robot.value, tab))
@@ -87,6 +195,30 @@ describe('on-demand passport', () => {
     getRobotFactsheet.mockReset()
   })
   afterEach(() => scope.stop())
+
+  it('does not present a malformed identity as an anonymous legacy passport', async () => {
+    const robot = ref({ id: 'mismatch', serialNumber: '02', manufacturer: 'KTC' })
+    const data = RobotFactsheet.parse({ manufacturer: 'KTC', serialNumber: 2, typeSpecification: { maximumLoadMass: 900 } })
+    getRobotFactsheet.mockResolvedValueOnce(data)
+    const { sheet, refresh } = open(robot, ref('overview'))
+    await refresh()
+    expect(sheet.value.data).toBeNull()
+    expect(sheet.value.error).toContain('does not match')
+  })
+
+  it('isolates load limits when the registration changes with the same ID, serial and passport time', async () => {
+    const robot = ref({ id: 'carrier', registrationId: 'old', serialNumber: '02', factsheetReceivedAt: 'A' })
+    let finish
+    getRobotFactsheet.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ serialNumber: '02', typeSpecification: { maximumLoadMass: 0 } })
+    const { sheet } = open(robot, ref('specifications'))
+    robot.value.registrationId = 'new'
+    await nextTick()
+    finish({ serialNumber: '02', typeSpecification: { maximumLoadMass: 900 } })
+    await Promise.resolve()
+    expect(sheet.value.data.typeSpecification.maximumLoadMass).toBe(0)
+    expect(getRobotFactsheet).toHaveBeenCalledTimes(2)
+  })
 
   it('shares limits with passive fleet rows without fetching or evicting any passport', async () => {
     const robot = ref({ id: 'cache', createdAt: 'A', factsheetReceivedAt: '1' })

@@ -103,7 +103,8 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
       </NTabPane>
       <NTabPane v-for="(title, name) in passportTabs" :key="name" :name="name" :tab="title">
         <div class="passport-bar">
-          <span>Factsheet received · {{ robot.factsheetReceivedAt ? formatEventTime(robot.factsheetReceivedAt) : '—' }}</span>
+          <span v-if="robot.factsheetReceivedAt">Factsheet received · {{ formatEventTime(robot.factsheetReceivedAt) }}</span>
+          <span v-else>{{ sheet.data ? 'Factsheet time · Not reported' : 'Robot factsheet' }}</span>
           <NButton size="small" :loading="sheet.loading" @click="refresh">Refresh</NButton>
         </div>
         <p v-if="sheet.loading" role="status">Reading factsheet…</p>

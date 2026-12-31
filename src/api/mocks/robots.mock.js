@@ -73,7 +73,14 @@ export function getRobotFactsheet(id) {
     mobileRobotGeometry: { envelopes2d: [{ envelope2dId: 'mechanical',
       vertices: [{ x: -0.6, y: -0.4 }, { x: 0.6, y: -0.4 }, { x: 0.6, y: 0.4 }, { x: -0.6, y: 0.4 }] }] },
     loadSpecification: { loadPositions: ['deck'], loadSets: [
-      { setName: 'DEFAULT', loadType: 'Pallet', maximumWeight: 500, pickTime: 5, dropTime: 4 },
+      {
+        setName: 'DEFAULT', loadType: 'Pallet', maximumWeight: 400, pickTime: 5, dropTime: 4,
+        minimumLoadhandlingHeight: 0.1, maximumLoadhandlingHeight: 0.8,
+        minimumLoadhandlingDepth: 0.2, maximumLoadhandlingDepth: 0.6,
+        maximumSpeed: 1.2, maximumAcceleration: 0.5, maximumDeceleration: 0.7,
+        loadDimensions: { length: 1.2, width: 0.8, height: 1 },
+        boundingBoxReference: { x: 0, y: 0, z: 0.45, theta: 0 },
+      },
     ] },
     mobileRobotConfiguration: {
       versions: [{ key: 'softwareVersion', value: 'Demo' }],
@@ -82,10 +89,16 @@ export function getRobotFactsheet(id) {
         minimumChargingTime: 300,
       },
     },
-    protocolFeatures: { mobileRobotActions: ['pick', 'drop'].map(actionType => ({
-      actionType, actionScopes: ['NODE'], blockingTypes: ['HARD'], pauseAllowed: true, cancelAllowed: false,
-      actionParameters: [{ key: 'loadId', valueDataType: 'STRING', isOptional: true }],
-    })) },
+    protocolFeatures: {
+      optionalParameters: [
+        { parameter: 'order.edges.maximumSpeed', support: 'SUPPORTED' },
+        { parameter: 'order.nodes.nodePosition', support: 'REQUIRED' },
+      ],
+      mobileRobotActions: ['pick', 'drop'].map(actionType => ({
+        actionType, actionScopes: ['NODE'], blockingTypes: ['HARD'], pauseAllowed: true, cancelAllowed: false,
+        actionParameters: [{ key: 'loadId', valueDataType: 'STRING', isOptional: true }],
+      })),
+    },
   }
 }
 

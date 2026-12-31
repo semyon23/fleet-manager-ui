@@ -1,14 +1,31 @@
 import { z } from 'zod'
 
 // Keep usable sections of a partial factsheet. Discard unused data such as 3D files.
-const text = z.string().trim().min(1).catch(null)
-const number = z.number().finite().nonnegative().catch(null)
-const flag = z.boolean().catch(null)
-const list = item => z.array(item).catch(null)
-const names = list(z.string().trim().min(1))
+// Missing (including JSON null) becomes undefined. A supplied but invalid field becomes null.
+const reported = schema => schema.nullish().transform(value => value ?? undefined).catch(null)
+const identifier = z.string().trim().min(1)
+const text = reported(identifier)
+const number = reported(z.number().nonnegative())
+const positive = reported(z.number().positive())
+const signed = reported(z.number().finite())
+const flag = reported(z.boolean())
+const list = item => reported(z.array(item))
+const names = list(identifier)
+const positions = reported(z.array(identifier).refine(items => new Set(items).size === items.length))
 const section = fields => z.object(fields).catch({})
 const percent = z.number().min(0).max(100).catch(null)
 const vertex = z.object({ x: z.number().finite(), y: z.number().finite() })
+
+const loadSet = z.object({
+  setName: text, loadType: text, description: text, loadPositions: positions,
+  maximumWeight: number, pickTime: number, dropTime: number,
+  minimumLoadhandlingHeight: number, maximumLoadhandlingHeight: number,
+  minimumLoadhandlingDepth: number, maximumLoadhandlingDepth: number,
+  minimumLoadhandlingTilt: signed, maximumLoadhandlingTilt: signed,
+  maximumSpeed: number, maximumAcceleration: number, maximumDeceleration: number,
+  loadDimensions: reported(z.object({ length: positive, width: positive, height: positive })),
+  boundingBoxReference: reported(z.object({ x: signed, y: signed, z: number, theta: signed })),
+}).catch(null)
 
 export const RobotFactsheet = z.object({
   manufacturer: text, serialNumber: text, version: text,
@@ -17,21 +34,15 @@ export const RobotFactsheet = z.object({
     maximumLoadMass: number, localizationTypes: names, navigationTypes: names, supportedZones: names,
   }),
   physicalParameters: section({
-    length: number, width: number, minimumHeight: number, maximumHeight: number,
-    minimumSpeed: number, maximumSpeed: number, maximumAngularSpeed: number,
+    length: positive, width: positive, minimumHeight: number, maximumHeight: positive,
+    minimumSpeed: number, maximumSpeed: positive,
+    minimumAngularSpeed: number, maximumAngularSpeed: number,
     maximumAcceleration: number, maximumDeceleration: number,
   }),
   mobileRobotGeometry: section({
     envelopes2d: list(section({ envelope2dId: text, vertices: list(vertex), description: text })),
   }),
-  loadSpecification: section({
-    loadPositions: names,
-    loadSets: list(section({
-      setName: text, loadType: text, loadPositions: names, maximumWeight: number,
-      pickTime: number, dropTime: number,
-      loadDimensions: section({ length: number, width: number, height: number }),
-    })),
-  }),
+  loadSpecification: reported(z.object({ loadPositions: positions, loadSets: list(loadSet) })),
   mobileRobotConfiguration: section({
     versions: list(section({ key: text, value: text })),
     batteryCharging: section({
@@ -40,6 +51,7 @@ export const RobotFactsheet = z.object({
     }),
   }),
   protocolFeatures: section({
+    optionalParameters: list(section({ parameter: text, support: reported(z.enum(['SUPPORTED', 'REQUIRED'])), description: text })),
     mobileRobotActions: list(section({
       actionType: text, actionDescription: text, actionScopes: names, actionResult: text,
       blockingTypes: names, pauseAllowed: flag, cancelAllowed: flag,
