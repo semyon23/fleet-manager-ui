@@ -23,6 +23,13 @@ function missionStop(robot, mission) {
 
 const nonDispatchModes = ['STARTUP', 'MANUAL', 'SERVICE', 'TEACH_IN', 'INTERVENED']
 
+export const dispatchUnavailable = robot =>
+  robot.availability?.reasons?.some(reason => reason.code === 'DISPATCH_UNAVAILABLE')
+export const connectionLost = robot =>
+  ['OFFLINE', 'CONNECTION_BROKEN'].includes(robot.connection) || robot.availability?.state === 'OFFLINE'
+export const emergencyStop = robot => ['MANUAL', 'REMOTE'].includes(robot.safety?.emergencyStop)
+export const criticalError = robot => robot.errors?.some(error => ['CRITICAL', 'FATAL'].includes(error.level))
+
 export function diagnoseRobot(robot, mission = null, { pollError = false, stale = false } = {}) {
   const at = robot?.lastStateAt ?? null
   let errors = []
@@ -33,31 +40,31 @@ export function diagnoseRobot(robot, mission = null, { pollError = false, stale 
   const availability = robot.availability?.state
   const reasons = robot.availability?.reasons || []
   const reasonText = reasons.map(reason => reason.message || reason.code).join(' · ')
-  if (robot.connection === 'STALE') return report('Robot telemetry is stale', 'FMS connection')
-  if (reasons.some(reason => reason.code === 'DISPATCH_UNAVAILABLE')) {
+  if (dispatchUnavailable(robot)) {
     return report('Robot updates unavailable', 'FMS connection', reasonText)
   }
+  if (robot.connection === 'STALE') return report('Robot telemetry is stale', 'FMS connection')
   if (robot.connection === 'HIBERNATING') return report('Robot is hibernating', 'FMS connection')
-  if (['OFFLINE', 'CONNECTION_BROKEN'].includes(robot.connection) || availability === 'OFFLINE') {
+  if (connectionLost(robot)) {
     return report('Robot connection lost', 'FMS connection', reasonText)
   }
   if (robot.connection !== 'ONLINE') return report('Current robot connection unknown', 'FMS connection')
   if (stale) return report('Robot telemetry is stale', 'Robot telemetry', 'Waiting for a new robot state.')
 
   errors = robot.errors || []
-  if (['MANUAL', 'REMOTE'].includes(robot.safety?.emergencyStop)) {
+  if (emergencyStop(robot)) {
     const detail = robot.driving ? `${robot.safety.emergencyStop} · Robot also reports motion.` : robot.safety.emergencyStop
     return report('Emergency stop active', 'Robot telemetry', detail)
   }
   if (reasons.some(reason => reason.code === 'EMERGENCY_STOP')) {
     return report('Emergency stop active', 'FMS availability', reasonText)
   }
-  if (robot.driving) return report('Robot is moving', 'Robot telemetry')
-  if (robot.safety?.fieldViolation) return report('Protective field violation reported', 'Robot telemetry')
-  if (errors.some(error => ['CRITICAL', 'FATAL'].includes(error.level))) {
+  if (criticalError(robot)) {
     return report('Robot reported an error', 'Robot telemetry')
   }
   if (availability === 'ERROR') return report('Robot reported an error', 'FMS availability', reasonText)
+  if (robot.safety?.fieldViolation) return report('Protective field violation reported', 'Robot telemetry')
+  if (robot.driving) return report('Robot is moving', 'Robot telemetry')
   if (robot.paused) return report('Robot paused', 'Robot telemetry')
   if (availability === 'PAUSED') return report('Robot paused', 'FMS availability', reasonText)
   if (robot.localized === false) return report('Robot is not localized', 'Robot telemetry')

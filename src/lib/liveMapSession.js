@@ -3,7 +3,7 @@ import { liveMapId, registrationOf, sameRegistration } from './fleet'
 import { differentInstance, mapFrame, sameMapFrame, ZOOM_MIN, ZOOM_MAX } from './liveMap'
 
 const groups = new Set(['ALL', 'MOVING', 'WAITING', 'WITH_ALARMS', 'UNKNOWN', ...Object.keys(AVAILABILITY)])
-const activities = new Set(['all', 'loaded', 'unreported', 'mission', 'idle', 'charging', 'manual'])
+const activities = new Set(['all', 'attention', 'loaded', 'unreported', 'mission', 'idle', 'charging', 'manual'])
 
 export function compatibleFrame(saved, map) {
   const origin = saved?.meta?.origin

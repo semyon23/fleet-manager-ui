@@ -8,6 +8,7 @@ import { NButton, NModal } from 'naive-ui'
 import { nextRoutePoint, releasedEnd, remainingStops } from '../../lib/robotRoutes'
 import { useAlarmsStore } from '../../stores/alarms'
 import { availabilityOf } from '../../lib/availability'
+import { attentionText } from '../../lib/robotAttention'
 import RobotBattery from '../robots/RobotBattery.vue'
 import { severityOf } from '../../lib/alarms'
 import { formatEventTime } from '../../lib/journal'
@@ -25,6 +26,7 @@ const props = defineProps({
   nextMission: String,
   map: Object,
   diagnosis: { type: Object, required: true },
+  attention: Object,
   snapshot: { type: Object, required: true },
   positioned: Boolean,
   stale: Boolean,
@@ -73,6 +75,7 @@ const traffic = computed(() => {
   }
 })
 const reason = computed(() => {
+  if (props.attention) return attentionText(props.attention)
   if (props.diagnosis.kind !== 'unexplained') return props.diagnosis.title
   if (props.snapshot.status === 'loading') return 'Checking the current mission step…'
   if (props.snapshot.status === 'unavailable') return 'Current mission details unavailable'
@@ -89,6 +92,9 @@ const placing = ref(false)
       <RobotBattery :robot="robot" :stale="stale" />
     </div>
     <p class="reason" aria-live="polite">{{ reason }}</p>
+    <RouterLink v-if="attention?.alarmId" class="jump"
+                :to="{ name: 'events', query: { alarmId: attention.alarmId, robotId: robot.id } }">Open alarm</RouterLink>
+    <button v-else-if="attention" class="jump" @click="diagnostics = 'overview'">Open diagnostics</button>
     <time v-if="robot.lastStateAt" :datetime="robot.lastStateAt">{{ stale ? 'Last report' : 'Updated' }} · {{ formatEventTime(robot.lastStateAt) }}</time>
     <div v-for="(item, i) in robot.availability?.reasons" :key="i" class="muted">{{ item.message || item.code }}</div>
   </div>
@@ -179,7 +185,7 @@ const placing = ref(false)
   </section>
 
   <div class="actions">
-    <NButton size="small" @click="diagnostics = 'overview'">Diagnostics</NButton>
+    <NButton v-if="!attention || attention.alarmId" size="small" @click="diagnostics = 'overview'">Diagnostics</NButton>
     <slot name="actions" />
     <NButton size="small" :disabled="stale || assignmentLocked(robot) || robot.lifecycle !== 'ACTIVE' || commands.blocked(robot, 'position')" @click="placing = true">Place on node</NButton>
   </div>
@@ -205,6 +211,8 @@ const placing = ref(false)
 h3 { font-size: 12px; margin-bottom: 5px; font-weight: 400; }
 .mismatch { color: light-dark(#995405, #ffbe6a); }
 .reason { margin-top: 9px; }
+.jump { display: block; padding-block: 4px; font-size: 12px; }
+.jump:hover { text-decoration: underline; }
 time { font-size: 11px; }
 a, button { color: var(--ui-link); white-space: nowrap; cursor: pointer; }
 a:hover { text-decoration: underline; }
