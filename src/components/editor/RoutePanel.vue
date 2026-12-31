@@ -75,7 +75,7 @@ const stopLabel = i => !i ? 'A' : i === props.check.ids.length - 1 ? 'B' : 'Via 
       <button :disabled="!check.markers.length" @click="$emit('fit')">Fit route</button>
       <button @click="check.clear()">Clear route</button>
     </div>
-    <p class="note">Static route only · Traffic rules not verified by Control. Excludes reservations, actions and robot constraints. Fastest includes road costs.</p>
+    <p class="note">Static route only · Traffic rules not verified by Control. Excludes reservations, actions, station requirements and robot constraints. Fastest includes road costs.</p>
   </div>
 </template>
 

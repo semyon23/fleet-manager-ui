@@ -1,6 +1,11 @@
+import { hasRequirements } from '../stationRequirements'
+
 // Do not present interchange as an archive. Other readers need not support COMPASS extensions.
 export function lifLimitations(maps) {
   const notes = []
+  if (maps.some(hasRequirements)) {
+    notes.push('LIF omits station and approach requirements. Use COMPASS JSON to keep them.')
+  }
   if (maps.some(map => map.waypoints.some(p => Object.hasOwn(p, 'compassNode')) ||
       map.stations.some(s => Object.hasOwn(s, 'compassStation')))) {
     notes.push('Traffic rules, station geometry and the Waiting/Parking distinction are omitted.')

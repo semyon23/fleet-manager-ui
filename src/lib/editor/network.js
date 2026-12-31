@@ -1,5 +1,6 @@
 // Roads are a view over the existing directed edges. Never persist an editor-only road ID.
 import { sampledTurn } from './turn'
+import { remapApproaches } from './stationLinks'
 import { reserveEdgeId, isPlainPoint } from '../roadEdit'
 
 const nodePairs = (edges, id) => edges.filter(e => e.from === id || e.to === id)
@@ -143,6 +144,6 @@ export function renameNode(map, oldId, id) {
   return {
     waypoints: map.waypoints.map(w => w.id === oldId ? { ...w, id } : w),
     edges: map.edges.map(e => ({ ...e, from: replace(e.from), to: replace(e.to) })),
-    stations: map.stations.map(s => ({ ...s, interactionNodeIds: s.interactionNodeIds.map(replace) })),
+    stations: map.stations.map(s => remapApproaches(s, replace)),
   }
 }

@@ -114,3 +114,28 @@ export function parseLif(lif, map, layoutIdx = 0) {
   checkMapReferences(graph)
   return { ...graph, layoutName: layout.layoutName }
 }
+
+// LIF has no station requirements. Keep overrides on matching stations, including
+// unlinked ones so the engineer can review them before publishing the replacement.
+export function restoreCompassSettings(map, layout) {
+  const points = new Map(map.waypoints.map(p => [p.id, p]))
+  const stations = new Map(map.stations.map(s => [s.id, s]))
+  return {
+    edges: layout.edges,
+    waypoints: layout.waypoints.map(point => {
+      const old = points.get(point.id)
+      return old && Object.hasOwn(old, 'compassNode') ? { ...point, compassNode: old.compassNode } : point
+    }),
+    stations: layout.stations.map(station => {
+      const old = stations.get(station.id)
+      if (!old) return station
+      const next = { ...station }
+      if (Object.hasOwn(old, 'compassStation')) {
+        next.kind = old.kind
+        next.compassStation = old.compassStation
+      }
+      if (Object.hasOwn(old, 'compassRequirements')) next.compassRequirements = old.compassRequirements
+      return next
+    }),
+  }
+}

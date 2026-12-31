@@ -36,12 +36,15 @@ import { exportNav2GeoJson } from '../lib/exportGeoJson'
 import { exportLif } from '../lib/exportLif'
 import { exportLifMulti } from '../lib/exportLifMulti'
 import { lifLimitations } from '../lib/editor/lifLimitations'
-import { parseLif } from '../lib/importLif'
+import { parseLif, restoreCompassSettings } from '../lib/importLif'
 import { validateMap } from '../lib/validateMap'
 import { graphConfigs } from '../lib/graphConfig'
 import StationSymbol from '../components/StationSymbol.vue'
 import StationGeometry from '../components/StationGeometry.vue'
 import StationPanel from '../components/editor/StationPanel.vue'
+import StationRequirements from '../components/editor/StationRequirements.vue'
+import { approachRules, hasRequirements } from '../lib/stationRequirements'
+import { remapApproaches } from '../lib/editor/stationLinks'
 import { stationTypes, stationMeta, stationSpec, stationLabels } from '../lib/stations'
 import { approachHeading } from '../lib/editor/stations'
 import { useStationEditor } from '../composables/useStationEditor'
@@ -672,8 +675,11 @@ function deleteSelected() {
   const remaining = map.value.stations.filter(s => !nIds.has(s.id))
   const linked = remaining.filter(s => s.interactionNodeIds.some(id => nIds.has(id)))
   const affected = linked.map(s => s.id + (s.interactionNodeIds.every(id => nIds.has(id)) ? ' (last approach)' : ''))
-  if (linked.length && !confirm('Also remove approach links from ' + affected.join(', ') + '?')) return
-  const sts = remaining.map(s => linked.includes(s) ? { ...s, interactionNodeIds: s.interactionNodeIds.filter(id => !nIds.has(id)) } : s)
+  if (linked.length && !confirm('Also remove approach links and their requirements from ' + affected.join(', ') + '?')) return
+  let sts
+  try {
+    sts = remaining.map(s => remapApproaches(s, id => nIds.has(id) ? null : id))
+  } catch (e) { return msg.warning(e.message) }
   const es = map.value.edges.filter((e) => !eIds.has(e.id) && !nIds.has(e.from) && !nIds.has(e.to))
   store.update(map.value.id, { waypoints: wps, edges: es, stations: sts })
   selectedNodes.value = []
@@ -935,25 +941,11 @@ function doImportLif() {
       const parsed = parseLif(lif, map.value, layoutIdx)
       const total = parsed.waypoints.length + parsed.stations.length
       const existing = map.value.waypoints.length + (map.value.stations?.length || 0)
-      const warning = 'LIF has no COMPASS traffic rules or Waiting/Parking distinction. Review all approaches and stop rules. Matching IDs retain their COMPASS settings.'
+      const warning = 'LIF omits traffic rules, station requirements and the Waiting/Parking distinction. Matching station IDs keep their requirements. Review missing stations and unlinked approaches. Back up COMPASS JSON first.'
       if (!confirm(warning + '\n' +
         `Replace this map's content (layout "${parsed.layoutName || layoutIdx}")?\n\nCurrent: ${existing} nodes/stations.\nInside the file: ${total} (+ ${parsed.edges.length} edges).`
       )) return
-      for (const [list, key] of [['waypoints','compassNode'], ['stations','compassStation']]) {
-        const previous = new Map(map.value[list].map(p => [p.id, p]))
-        for (const item of parsed[list]) {
-          const old = previous.get(item.id)
-          if (old && Object.hasOwn(old,key)) {
-            item[key] = old[key]
-            if (list === 'stations') item.kind = old.kind
-          }
-        }
-      }
-      store.update(map.value.id, {
-        waypoints: parsed.waypoints,
-        edges: parsed.edges,
-        stations: parsed.stations,
-      })
+      store.update(map.value.id, restoreCompassSettings(map.value, parsed))
       choose('select')
       clearSelection()
       syncFromStore()
@@ -1165,14 +1157,16 @@ function updateWaypointField(field, val) {
   if (field === 'name') syncFromStore()
   pushHistory()
 }
+function updateStation(next) {
+  if (next.id !== selectedStation.value?.id) return
+  const stations = map.value.stations.map(s => s.id === next.id ? next : s)
+  store.update(map.value.id, { stations })
+  pushHistory()
+}
 function updateStationField(field, val) {
   if (!selectedStation.value) return
-  const list = map.value.stations.map((s) =>
-    s.id === selectedStation.value.id ? { ...s, [field]: val } : s
-  )
-  store.update(map.value.id, { stations: list })
-  pushHistory()
-  syncFromStore()
+  updateStation({ ...selectedStation.value, [field]: val })
+  if (field === 'name') syncFromStore()
 }
 // Patch от EdgePanel: undefined — удалить необязательный атрибут
 function updateEdge(patch) {
@@ -1222,8 +1216,9 @@ function renameWaypoint(newId) {
     return msg.error('ID must be unique')
   }
   const oldId = selectedWaypoint.value.id
-  applyEdit(renameNode(map.value, oldId, safe))
-  selectedNodes.value = [safe]
+  tryEdit(() => {
+    if (applyEdit(renameNode(map.value, oldId, safe))) selectedNodes.value = [safe]
+  })
 }
 function removeConnectionTo(otherId) {
   const n = selectedWaypoint.value || selectedStation.value
@@ -1971,9 +1966,11 @@ function transform(operation) {
 }
 function removeApproach(id) {
   const station = selectedStation.value
-  const rest = station.interactionNodeIds.filter(p => p !== id)
-  if (!rest.length && !confirm('Remove the last approach to ' + station.id + '?')) return
-  updateStationField('interactionNodeIds', rest)
+  const last = station.interactionNodeIds.every(p => p === id)
+  const custom = approachRules(station, id)
+  const question = 'Remove ' + (last ? 'the last approach' : 'approach ' + id) + ' to ' + station.id
+  if ((last || custom) && !confirm(question + (custom ? ' and its requirements?' : '?'))) return
+  tryEdit(() => updateStation(remapApproaches(station, key => key === id ? null : key)))
 }
 function pickApproach(id) {
   const station = map.value.stations.find(s => s.id === pickingStation.value)
@@ -1981,6 +1978,8 @@ function pickApproach(id) {
     msg.info('Choose a road point')
     return
   }
+  if (!station.interactionNodeIds.includes(id) && approachRules(station, id) &&
+      !confirm('Restore the saved approach requirements for ' + station.id + ' at ' + id + '?')) return
   const interactionNodeIds = [...new Set([...station.interactionNodeIds, id])]
   if (!applyEdit({ stations: map.value.stations.map(s => s === station ? { ...s, interactionNodeIds } : s) })) return
   pickingStation.value = null
@@ -1989,6 +1988,11 @@ function pickApproach(id) {
 const approachLines = computed(() => {
   const s = selectedStation.value
   return s ? s.interactionNodeIds.map(id => layouts.nodes[id]).filter(Boolean) : []
+})
+const highlightedApproach = ref(null)
+const approachPoint = computed(() => {
+  const id = highlightedApproach.value
+  return selectedStation.value?.interactionNodeIds.includes(id) ? layouts.nodes[id] : null
 })
 function setPosition(axis, value) {
   if (value === '' || !Number.isFinite(+value)) return
@@ -2431,6 +2435,7 @@ const hint = computed(() => {
               <StationGeometry :stations="map.stations" :resolution="map.meta.resolution" :unit="1/zoomLevel"/>
               <line v-for="(p,i) in approachLines" :key="'access'+i"
                 :x1="selectedStation.u" :y1="selectedStation.v" :x2="p.x" :y2="p.y"
+                :opacity="approachPoint && p !== approachPoint ? .35 : 1"
                 :stroke-width="2 / zoomLevel" stroke="#e9a23b" :stroke-dasharray="5 / zoomLevel" />
               <g v-if="measurement" stroke="#e69a35" :stroke-width="2 / zoomLevel">
                 <line :x1="measurement.a.x" :y1="measurement.a.y" :x2="measurement.b.x" :y2="measurement.b.y"/>
@@ -2476,6 +2481,9 @@ const hint = computed(() => {
 
           <!-- Ручки выбранной зоны — поверх узлов. pointerdown.prevent гасит и pan графа. -->
           <template #handles>
+            <circle v-if="approachPoint" class="requirement-highlight" :data-node="highlightedApproach"
+              :cx="approachPoint.x" :cy="approachPoint.y" :r="12 / zoomLevel" fill="none"
+              stroke="#e99a32" :stroke-width="2.5 / zoomLevel" pointer-events="none"/>
             <SlamOverlay v-if="slam.active && showBackground" :editor="slam" :map="map" :unit="1/zoomLevel"/>
             <g v-if="station.preview?.patch" class="station-preview" pointer-events="none">
               <StationGeometry :stations="station.preview.changed" :waypoints="station.preview.patch.waypoints || map.waypoints"
@@ -2917,6 +2925,8 @@ const hint = computed(() => {
               </div>
               <div class="studio-form">
                 <label>Description<NInput :value="selectedStation.description || ''" size="small" @update:value="v => updateStationField('description',v)"/></label>
+                <StationRequirements :key="selectedStation.id" :station="selectedStation" :direct="directStation"
+                  @update="updateStation" @highlight="highlightedApproach = $event"/>
                 <h3>Approach points</h3>
                 <p v-if="directStation">Roads connect directly. Route Check uses the station itself.</p>
                 <p v-else-if="!selectedStation.interactionNodeIds.length">Link a road point or add one in Station setup.</p>
@@ -2994,6 +3004,7 @@ const hint = computed(() => {
           <pre class="max-h-[60vh] overflow-auto rounded bg-slate-900 p-4 font-mono text-[11px] leading-relaxed text-emerald-200">{{ previewGeoJson }}</pre>
         </NTabPane>
         <NTabPane name="lif" tab="LIF 1.0.0">
+          <p v-if="hasRequirements(map)" class="mb-2 text-amber-600">LIF omits station and approach requirements. Use COMPASS JSON to keep them.</p>
           <div class="mb-2 flex justify-end gap-2">
             <NButton size="tiny" @click="copyToClipboard(previewLif, 'LIF')">Copy</NButton>
             <NButton size="tiny" type="primary" @click="doExportLif">Download</NButton>

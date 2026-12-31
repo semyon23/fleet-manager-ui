@@ -1,3 +1,5 @@
+import { requirementIssues } from './stationRequirements'
+
 // compassNode v1. Reading legacy points must never mutate the map.
 export const ruleLabels = {
   usage: 'Point usage', plannedStop: 'Planned stop', missionDestination: 'Mission destination',
@@ -142,8 +144,12 @@ export function changeRules(map, ids, field, value) {
   return { waypoints, reset }
 }
 
+export function publicationIssues(map) {
+  return trafficIssues({waypoints:[],stations:[],edges:[],...map}).concat(requirementIssues(map))
+}
+
 export function assertPublishable(map) {
-  const issue = trafficIssues({waypoints:[],stations:[],edges:[],...map}).find(i => i.error)
+  const issue = publicationIssues(map).find(i => i.error)
   if (issue) throw Error(issue.message)
 }
 

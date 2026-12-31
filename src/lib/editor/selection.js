@@ -1,4 +1,5 @@
 import { stationSpec } from '../stations'
+import { remapApproaches } from './stationLinks'
 import { reserveEdgeId } from '../roadEdit'
 
 export function transformPoints(map, ids, operation, value = 0) {
@@ -67,9 +68,7 @@ export function pastePoints(map, clip, offset) {
     return { ...p, ...copyActions(p), id, name: p.name === p.id ? id : p.name, u: p.u + offset, v: p.v + offset }
   }
   const waypoints = clip.waypoints.map(clone)
-  const stations = clip.stations.map(clone).map(s => ({
-    ...s, interactionNodeIds: s.interactionNodeIds.map(id => renamed.get(id) || id),
-  }))
+  const stations = clip.stations.map(clone).map(s => remapApproaches(s, id => renamed.get(id) || id))
   const edges = clip.edges.map(e => {
     const from = renamed.get(e.from), to = renamed.get(e.to)
     return { ...e, ...copyActions(e), id: reserveEdgeId(from, to, edgeIds), from, to }

@@ -1,6 +1,7 @@
 import { crossing, reserveEdgeId } from '../roadEdit'
 import { footprint, sideVectors, stationOverlaps, stationSpec, stationTypes } from '../stations'
 import { attachPoints, junctionNetwork } from './junction'
+import { checkNewApproach, remapApproaches } from './stationLinks'
 
 const rad = degrees => degrees*Math.PI/180
 const positive = n => Number.isFinite(n) && n>0
@@ -136,6 +137,7 @@ function addApproaches(map,changed,o,reserve) {
     const s = changed[i], target = attached[i]
     const onRoad = target && distance(p,roads[i])<EPS
     const id = onRoad ? target : ids[i]
+    checkNewApproach(s, id)
     if (onRoad && map.waypoints.some(w=>w.id===id)) throw Error('Select the existing point with Pick on map.')
     const point = onRoad ? waypoints.find(w=>w.id===id) : {id,name:id,u:p.x,v:p.y}
     point.compassNode ??= {version:1,usage:'waypoint'}
@@ -199,8 +201,7 @@ export function editStations(map,ids,o,reserve) {
   const stations = map.stations.map(s=>{
     const i=index.get(s.id)
     const out=changed[i] || s
-    if (!out.interactionNodeIds.some(id=>rename.has(id))) return out
-    const updated={...out,interactionNodeIds:out.interactionNodeIds.map(remap)}
+    const updated=remapApproaches(out,remap)
     if (i!==undefined) changed[i]=updated
     return updated
   })

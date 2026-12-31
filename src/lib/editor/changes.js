@@ -32,8 +32,9 @@ export function issueCounts(errors, total) {
 
 // A successful HTTP status alone does not confirm that an older server kept the rules.
 export function checkReturnedRules(source, result) {
-  for (const [list, key] of [['waypoints','compassNode'], ['stations','compassStation']]) {
-    const expected = source[list]?.filter(p => Object.hasOwn(p,key))
+  for (const [list, key] of [['waypoints','compassNode'], ['stations','compassStation'], ['stations','compassRequirements']]) {
+    // Detect a server that kept a deleted restriction or added one on a legacy station.
+    const expected = key === 'compassRequirements' ? source[list] : source[list]?.filter(p => Object.hasOwn(p,key))
     if (!expected?.length) continue
     const saved = new Map(result[list].map(p => [p.id,p[key]]))
     const changed = expected.find(p => !same(p[key],saved.get(p.id)))
