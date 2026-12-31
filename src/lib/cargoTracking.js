@@ -44,14 +44,17 @@ export function cargoJourneys(mission) {
   return journeys
 }
 
-function sameAssignment(robot, mission) {
-  if (!robot?.lastStateAt || !mission || !['RUNNING', 'PAUSED'].includes(mission.state)) return false
+// An assigned visit can belong to a robot still finishing a different mission.
+// A current operation additionally requires agreement with the robot's State.
+export function matchesAssignment(robot, mission) {
+  if (!robot?.lastStateAt || !mission || robot.id !== mission.robotId) return false
   if (!robot.mapId || robot.mapId !== mission.mapId || mapMismatch(robot)) return false
-  if (robot.mission !== mission.id || robot.id !== mission.robotId) return false
   if (mission.robotRegistrationId && mission.robotRegistrationId !== robot.registrationId) return false
   const assigned = Date.parse(mission.assignedAt || mission.startedAt)
-  if (!Number.isFinite(assigned) || assigned < Date.parse(robot.createdAt) || assigned > Date.parse(robot.lastStateAt)) return false
-  return Number.isInteger(mission.currentStep) && !!mission.steps[mission.currentStep]
+  if (!Number.isFinite(assigned) || assigned < Date.parse(robot.createdAt)) return false
+  if (mission.state === 'ASSIGNED') return !mission.startedAt
+  return ['RUNNING', 'PAUSED'].includes(mission.state) && robot.mission === mission.id &&
+    assigned <= Date.parse(robot.lastStateAt) && Number.isInteger(mission.currentStep) && !!mission.steps[mission.currentStep]
 }
 
 function couldCarry({ pick, drop }, index) {
@@ -92,7 +95,7 @@ function duplicateIds(fleet) {
 // A plan explains a reported load. It cannot put a load on the robot.
 export function linkedLoads(robot, mission, { stale, journeys, fleet = [robot] }) {
   const links = new Map()
-  if (stale || !sameAssignment(robot, mission) || !robot.loads.length) return links
+  if (stale || mission?.state === 'ASSIGNED' || !matchesAssignment(robot, mission) || !robot.loads.length) return links
   const candidates = possibleJourneys(journeys ?? cargoJourneys(mission), mission.currentStep)
   if (!candidates.size) return links
   const duplicates = duplicateIds(fleet)

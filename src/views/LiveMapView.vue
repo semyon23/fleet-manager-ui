@@ -25,6 +25,7 @@ import { useLiveMapSession } from '../composables/useLiveMapSession'
 import { useMapInspection } from '../composables/useMapInspection'
 import { usePositionStatus } from '../composables/usePositionStatus'
 import { routeReferences } from '../lib/mapInspection'
+import { stationVisits } from '../lib/stationVisits'
 import MapLookup from '../components/live/MapLookup.vue'
 import MapInspector from '../components/live/MapInspector.vue'
 import { useMapLayers } from '../composables/useMapLayers'
@@ -61,7 +62,7 @@ const resume = shallowRef(session.initial)
 function currentView() {
   if (resume.value || version.value.replaced) return null
   return {
-    map: activeMap.value, zoom: zoom.value, center: cameraCenter.value,
+    map: activeMap.value, zoom: zoom.value, center: cameraCenter.value, stationId: station.value?.id,
     robot: selected.value, following: following.value, listOpen: listOpen.value, detailsOpen: detailsOpen.value,
     group: fleetFilter.value, activity: activity.value, query: query.value,
   }
@@ -73,9 +74,45 @@ const lastReported = computed(() => selected.value && isLastReported(selected.va
 const stalePosition = robot => isLastReported(robot) || staleIds.value.has(robot.id)
 const selectedPositionStale = computed(() => selected.value && stalePosition(selected.value))
 const mapFleet = computed(() => robots.robots.filter(r => selectedMapId.value && liveMapId(r) === selectedMapId.value))
-const { waiting, missionFor, snapshot: diagnosticMission, failed: trafficFailed, nextFor } = useLiveTraffic(robots, mapFleet, () => {
+const { activeMap, selection: version, needsReload, routesAllowed, positionsAllowed,
+  check: checkMap, reload: reloadMap, retry: retryMap } = useLiveMapVersion(selectedMapId)
+
+// Пикселей карты в одном экранном пикселе (SVG вписан в окно, preserveAspectRatio meet, и ещё zoom) —
+// для того, что на экране должно быть одного размера при любом zoom: робот, подписи
+const perScreenPx = computed(() => {
+  const fit = Math.min(svgBox.value.w / viewSize.value.w, svgBox.value.h / viewSize.value.h) || 1
+  return 1 / (zoom.value * fit)
+})
+
+const PADDING = 60
+const mapPlane = ref(null)
+const { inspecting, item, hits, highlight, index, mode, locate, pick, inspectAt, restoreStation } =
+  useMapInspection(activeMap, mapPlane, PADDING, perScreenPx, target => {
+    stopWheel()
+    locating.value = true
+    following.value = false
+    mapPicked.value = true
+    if (window.matchMedia('(max-width: 960px)').matches) listOpen.value = false
+    cameraCenter.value = { x: target.x + PADDING, y: target.y + PADDING }
+  })
+
+const station = computed(() => item.value?.kind === 'station' ? item.value : null)
+const selectedForTraffic = () => {
   const robot = selected.value
   return robot?.lastStateAt && !lastReported.value && (detailsOpen.value || !robot.driving) ? robot : null
+}
+const { waiting, missionFor, snapshot: diagnosticMission, failed: trafficFailed, nextFor, missions, missionStatus } =
+  useLiveTraffic({ fleet: robots, mapFleet, map: activeMap, selected: selectedForTraffic,
+    inspectingStation: () => station.value && routesAllowed.value })
+
+const visits = computed(() => {
+  if (!station.value) return null
+  if (!routesAllowed.value) return { status: 'map' }
+  if (!missions.value) return { status: missionStatus.value }
+  return stationVisits({
+    map: activeMap.value, stationId: station.value.id, missions: missions.value.values(),
+    robots: robots.byId, staleStates: staleStates.value,
+  })
 })
 
 const diagnosis = computed(() => diagnoseRobot(selected.value, diagnosticMission.value.mission,
@@ -239,8 +276,6 @@ function pickMap(id) {
   }
 }
 
-const { activeMap, selection: version, needsReload, routesAllowed, positionsAllowed,
-  check: checkMap, reload: reloadMap, retry: retryMap } = useLiveMapVersion(selectedMapId)
 const versionOpen = ref(false)
 const checkedAt = computed(() => version.value.checkedAt
   ? new Date(version.value.checkedAt).toLocaleTimeString('en-GB') : '')
@@ -279,13 +314,6 @@ onMounted(() => {
   resizeObserver.observe(svgRef.value)
 })
 onBeforeUnmount(() => resizeObserver?.disconnect())
-// Пикселей карты в одном экранном пикселе (SVG вписан в окно, preserveAspectRatio meet, и ещё zoom) —
-// для того, что на экране должно быть одного размера при любом zoom: робот, подписи
-const perScreenPx = computed(() => {
-  const fit = Math.min(svgBox.value.w / viewSize.value.w, svgBox.value.h / viewSize.value.h) || 1
-  return 1 / (zoom.value * fit)
-})
-
 // Нижний предел сохраняет различимыми указатель направления и груз на общем плане.
 const robotSize = computed(() =>
   footprintPx(activeMap.value?.meta?.resolution, (svgBox.value.w < 520 ? 28 : 38) * perScreenPx.value))
@@ -413,8 +441,6 @@ watch(activeMap, (map, previous) => {
   if (!sameMapFrame(map, previous) || replaced) zoomReset()
 })
 
-const PADDING = 60
-
 const viewSize = computed(() =>
   activeMap.value ? { w: activeMap.value.width + PADDING * 2, h: activeMap.value.height + PADDING * 2 } : { w: 700, h: 600 },
 )
@@ -432,17 +458,6 @@ const viewBox = computed(() => {
 const grid = computed(() => metricGrid(activeMap.value?.meta.resolution, perScreenPx.value))
 
 const svgRef = ref(null)
-const mapPlane = ref(null)
-const { inspecting, item, hits, highlight, index, mode, locate, pick, inspectAt } =
-  useMapInspection(activeMap, mapPlane, PADDING, perScreenPx, target => {
-    stopWheel()
-    locating.value = true
-    following.value = false
-    mapPicked.value = true
-    if (window.matchMedia('(max-width: 960px)').matches) listOpen.value = false
-    cameraCenter.value = { x: target.x + PADDING, y: target.y + PADDING }
-  })
-
 // A step identifies a published map and a node, independently of the robot's current pose.
 const missingPoint = ref('')
 watch([linkedPoint, index], ([link, objects]) => {
@@ -555,6 +570,7 @@ watchEffect(() => {
   query.value = saved.query
   listOpen.value = saved.listOpen
   detailsOpen.value = saved.detailsOpen
+  if (saved.stationId && saved.map.version === map.version) restoreStation(saved.stationId)
   if (!saved.robot) return
   const robot = robots.byId.get(saved.robot.id)
   if (!sameViewRobot(saved.robot, robot)) return clearSelection()
@@ -808,7 +824,7 @@ const routeLines = computed(() => {
                   :following="following && !!selectedMarker && !selectedPositionStale" :can-follow="!!selectedMarker && !selectedPositionStale"
                   @zoom="changeZoom" @fit="zoomReset" @center="centerMap" @follow="followRobot" @reset="resetView" />
       </div>
-      <MapInspector v-if="item" :item="item" :map="activeMap" :index="index" :hits="hits" :users="objectUsers"
+      <MapInspector v-if="item" :item="item" :map="activeMap" :index="index" :hits="hits" :users="objectUsers" :visits="visits"
                     :status="routesStale ? 'stale' : routeData.status" @close="mode(false)" @select="pick" @robot="selectRobot" />
       <aside v-else-if="detailsOpen" id="live-map-robot-details" aria-label="Robot details" @keydown.esc="closeDetails">
         <div class="detail-title">

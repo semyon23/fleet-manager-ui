@@ -12,15 +12,28 @@ import { usePositionStatus } from './usePositionStatus'
 import { useSelectedRobotMission } from './useSelectedRobotMission'
 
 // One paged list for the fleet. Queued work cannot explain a robot's current stop.
-export function useLiveTraffic(fleet, mapFleet, selected) {
+export function useLiveTraffic({ fleet, mapFleet, map, selected, inspectingStation }) {
   const { now, staleStates } = usePositionStatus()
   const visible = useDocumentVisibility()
-  const enabled = computed(() => visible.value === 'visible' && !fleet.lastPollError &&
-    mapFleet.value.some(r => r.mission && !staleStates.value.has(r.id)))
+  // Use one poller even when the station has assigned visits but no running robot.
+  // The map object also scopes pending responses to the displayed publication.
+  const enabled = computed(() => {
+    // Capture robot registrations only after the initial fleet snapshot.
+    if (visible.value !== 'visible' || !fleet.lastPollAt || fleet.lastPollError || !map.value) return null
+    const active = mapFleet.value.some(r => r.mission && !staleStates.value.has(r.id))
+    return active || inspectingStation() ? map.value : null
+  })
   const list = shallowRef(null)
-  const missions = computed(() => list.value && now.value.getTime() - list.value.at < freshnessLimit(missionSeconds.value)
+  const missions = computed(() => list.value && enabled.value === list.value.map &&
+    now.value.getTime() - list.value.at < freshnessLimit(missionSeconds.value)
     ? list.value.byId : null)
   const failed = shallowRef(false)
+  const missionStatus = computed(() => {
+    if (!fleet.lastPollAt && !fleet.lastPollError) return 'loading'
+    if (!enabled.value || failed.value) return 'unavailable'
+    if (!list.value) return 'loading'
+    return missions.value ? 'ready' : 'stale'
+  })
   watch(enabled, () => {
     list.value = null
     failed.value = false
@@ -28,11 +41,12 @@ export function useLiveTraffic(fleet, mapFleet, selected) {
   useMissionPolling(enabled, async stopped => {
     try {
       const before = trackSnapshot(fleet.robots)
+      const publication = enabled.value
       const at = Date.now()
       const current = await activeMissions(query =>
         listMissions({ ...query, state: 'RUNNING,PAUSED,ASSIGNED,CANCELING' }), stopped)
       if (stopped()) return
-      list.value = { at, byId: new Map(current.map(m => [m.id, { ...m, track: before.get(m.robotId) }])) }
+      list.value = { at, map: publication, byId: new Map(current.map(m => [m.id, { ...m, track: before.get(m.robotId) }])) }
       failed.value = false
     } catch {
       if (stopped()) return
@@ -72,5 +86,5 @@ export function useLiveTraffic(fleet, mapFleet, selected) {
     }
     return ids
   })
-  return { waiting, snapshot, failed, missionFor, nextFor }
+  return { waiting, snapshot, failed, missionFor, nextFor, missions, missionStatus }
 }

@@ -31,6 +31,13 @@ export function useMapInspection(map, plane, padding, unit, focus) {
     if (move) hits.value = []
     focus(target)
   }
+  function restoreStation(id) {
+    const target = index.value?.nodes.get(id)
+    if (target?.kind !== 'station') return
+    // Keep the restored camera, including a manual pan after selecting the station.
+    mode(true)
+    item.value = target
+  }
   function inspectAt(event, layers) {
     const matrix = plane.value?.getScreenCTM()
     if (!matrix || !index.value) return
@@ -44,5 +51,5 @@ export function useMapInspection(map, plane, padding, unit, focus) {
     if (event.key === 'Escape' && inspecting.value) mode(false)
   })
   onBeforeUnmount(() => clearTimeout(timer))
-  return { inspecting, item, hits, highlight, index, mode, locate, pick, inspectAt }
+  return { inspecting, item, hits, highlight, index, mode, locate, pick, inspectAt, restoreStation }
 }

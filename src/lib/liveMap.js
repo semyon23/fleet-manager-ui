@@ -28,6 +28,13 @@ export function differentInstance(a, b) {
   return compareMapInstance(a, b) === 'different'
 }
 
+// Older route and mission responses identify the map by ID alone.
+export function matchesMapPublication(record, map) {
+  return record.mapId === map.id &&
+    (record.mapVersion == null || record.mapVersion === map.version) &&
+    (!record.mapInstanceId || !map.mapInstanceId || record.mapInstanceId === map.mapInstanceId)
+}
+
 // Normalize pixel, line and page deltas. A typical 100 px wheel tick zooms by 12%.
 export function wheelFactor(deltaY, deltaMode) {
   const scale = deltaMode === 1 ? 32 : deltaMode === 2 ? 200 : 1

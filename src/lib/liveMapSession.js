@@ -36,6 +36,7 @@ export function sameViewRobot(saved, robot) {
 export function viewSnapshot(map, view, entry) {
   return {
     entry, map: mapFrame(map), robot: registration(view.robot), following: view.following,
+    stationId: view.stationId,
     listOpen: view.listOpen, detailsOpen: view.detailsOpen,
     group: view.group, activity: view.activity, query: view.query,
   }
@@ -47,6 +48,7 @@ export function resumeView(saved, link, entry) {
   if (link.robotId && (entry == null || saved.entry !== entry || saved.robot?.id !== link.robotId)) return null
   return {
     map: saved.map,
+    stationId: entry != null && saved.entry === entry && typeof saved.stationId === 'string' ? saved.stationId : null,
     robot: typeof saved.robot?.id === 'string' ? saved.robot : null,
     following: saved.following === true,
     listOpen: saved.listOpen === true,

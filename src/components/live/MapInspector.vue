@@ -2,13 +2,20 @@
 import { computed } from 'vue'
 import { pixelToWorld } from '../../lib/nav2meta'
 import { stationSpec } from '../../lib/stations'
+import StationConditions from '../missions/StationConditions.vue'
+import StationActivity from './StationActivity.vue'
 
 const props = defineProps({
-  item: Object, map: Object, index: Object, hits: Array, status: String, users: Function,
+  item: Object, map: Object, index: Object, hits: Array, status: String, users: Function, visits: Object,
 })
 defineEmits(['close', 'select', 'robot'])
 const road = computed(() => props.item.road)
 const raw = computed(() => props.item.raw)
+const requirements = computed(() => {
+  const { kind, id, raw, roads } = props.item
+  if (kind !== 'station' || !Object.hasOwn(raw, 'compassRequirements')) return null
+  return { id, raw, approaches: roads.length ? [id] : raw.interactionNodeIds || [] }
+})
 const location = computed(() => pixelToWorld(props.map.meta, props.item.x, props.item.y, props.map.height))
 const heading = computed(() => {
   const theta = raw.value.theta
@@ -22,7 +29,10 @@ const actions = item => item.actions?.map(a => a.actionType).join(', ')
 <template>
   <aside class="inspector" aria-label="Map object" @keydown.esc.stop="$emit('close')">
     <header>
-      <h2>{{ item.label }} · {{ road ? road.edges.map(edge => edge.id).join(' / ') : item.id }}</h2>
+      <h2>
+        {{ item.label }} · {{ road ? road.edges.map(edge => edge.id).join(' / ') : item.id }}
+        <template v-if="visits && raw.name && raw.name !== item.id"> · {{ raw.name }}</template>
+      </h2>
       <button aria-label="Close inspection" @click="$emit('close')">×</button>
     </header>
     <section v-if="hits.length > 1">
@@ -30,6 +40,7 @@ const actions = item => item.actions?.map(a => a.actionType).join(', ')
       <button v-for="(hit,i) in hits" :key="i" :aria-pressed="hit === item"
               @click="$emit('select', hit, false)">{{ hit.label }} · {{ hit.id }}</button>
     </section>
+    <StationActivity v-if="visits" :key="item.id" :visits="visits" />
     <section v-if="road">
       <dl>
         <dt>Direction</dt><dd>{{ road.twoWay ? 'Two-way' : 'One-way' }}</dd>
@@ -39,7 +50,7 @@ const actions = item => item.actions?.map(a => a.actionType).join(', ')
       <p>Reservations are not reported.</p>
     </section>
     <section v-else>
-      <h3 v-if="raw.name">{{ raw.name }}</h3>
+      <h3 v-if="raw.name && !visits">{{ raw.name }}</h3>
       <dl>
         <dt>{{ item.poly ? 'Centre' : 'X, Y' }}</dt><dd>{{ location.x.toFixed(2) }}, {{ location.y.toFixed(2) }} m</dd>
         <template v-if="!item.poly">
@@ -49,6 +60,7 @@ const actions = item => item.actions?.map(a => a.actionType).join(', ')
         <template v-if="actions(raw)"><dt>Actions</dt><dd>{{ actions(raw) }}</dd></template>
       </dl>
       <p v-if="raw.description">{{ raw.description }}</p>
+      <StationConditions v-if="requirements" :key="item.id" :destination="requirements" />
       <template v-if="item.roads?.length">
         <h3>Connected roads</h3>
         <button v-for="id in item.roads" :key="id" @click="$emit('select', index.roads.get(id))">{{ id }}</button>

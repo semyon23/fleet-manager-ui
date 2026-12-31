@@ -13,6 +13,14 @@ const view = { robot, group: 'WAITING', activity: 'mission', query: 'R1', listOp
 const center = { x: 100, y: 210 }
 
 describe('Live Map session policy', () => {
+  it('restores only the station ID on return to the same entry, without saving operations', () => {
+    const saved = viewSnapshot(map, { ...view, stationId: 'ST-01', visits: [{ missionId: 'sensitive' }] }, 5)
+    expect(saved).not.toHaveProperty('visits')
+    expect(resumeView(saved, {}, 5).stationId).toBe('ST-01')
+    expect(resumeView(saved, {}, 7).stationId).toBeNull()
+    expect(resumeView(saved, { mapId: 'A', nodeId: 'N1' }, 5)).toBeNull()
+    expect(resumeView({ ...saved, stationId: [] }, {}, 5).stationId).toBeNull()
+  })
   it('only keeps the reference frame and registration, without telemetry or graph data', () => {
     const saved = viewSnapshot(map, view, 5)
     expect(saved.robot).toEqual({ id: 'R1', mapId: 'A', manufacturer: 'KTC', serialNumber: '1',

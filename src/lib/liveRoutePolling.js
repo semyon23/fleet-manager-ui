@@ -1,3 +1,4 @@
+import { matchesMapPublication } from './liveMap'
 import { NO_DATA_MS } from './livePositions'
 
 // Capture scalar IDs. A disconnect can change the live robot while a GET is pending.
@@ -12,9 +13,7 @@ export function matchesRoute(route, robot) {
 
 export function routesForMap(routes, map) {
   if (!map) return []
-  return routes.filter(r => r.mapId === map.id &&
-    (r.mapVersion == null || r.mapVersion === map.version) &&
-    (!r.mapInstanceId || !map.mapInstanceId || r.mapInstanceId === map.mapInstanceId))
+  return routes.filter(route => matchesMapPublication(route, map))
 }
 
 export function routesStaleAt(snapshot, now) {
