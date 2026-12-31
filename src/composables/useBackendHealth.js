@@ -15,6 +15,7 @@ const lastSuccessAt = ref(null)
 const services = shallowRef(null)
 // Old Control versions silently ignore unknown registration fields.
 const robotMapAssignment = ref(null)
+const missionLoadRequirements = ref(false)
 const reason = ref('')
 let failStreak = 0
 let timer = null
@@ -24,6 +25,7 @@ async function pingOnce() {
   if (pending) return
   if (getMockMode()) {
     robotMapAssignment.value = true
+    missionLoadRequirements.value = true
     state.value = 'mock'
     return
   }
@@ -35,6 +37,7 @@ async function pingOnce() {
     const data = await readHealth(getBaseUrl(), controller.signal, getToken())
     if (pending !== controller) return
     robotMapAssignment.value = data.capabilities?.robotMapAssignment === true
+    missionLoadRequirements.value = data.capabilities?.missionLoadRequirements === true
     const elapsed = performance.now() - start
     const result = serverHealth(data, elapsed)
     latencyMs.value = Math.round(elapsed)
@@ -46,6 +49,7 @@ async function pingOnce() {
   } catch (e) {
     if (pending !== controller) return
     latencyMs.value = null
+    missionLoadRequirements.value = false
     services.value = null
     failStreak++
     state.value = failStreak >= FAIL_THRESHOLD ? 'offline' : 'degraded'
@@ -76,6 +80,7 @@ const labels = { online:'Connected', offline:'Not connected', mock:'Local mocks'
 export function useBackendHealth() {
   return {
     robotMapAssignment: readonly(robotMapAssignment),
+    missionLoadRequirements: readonly(missionLoadRequirements),
     state: readonly(state), latencyMs: readonly(latencyMs),
     lastCheckedAt: readonly(lastCheckedAt), lastSuccessAt: readonly(lastSuccessAt),
     services: readonly(services), reason: readonly(reason),

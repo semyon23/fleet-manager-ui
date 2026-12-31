@@ -4,7 +4,7 @@ import { NButton, NInput, NSelect, NModal, NPopconfirm, useMessage } from 'naive
 import { getBaseUrl, getMockMode } from '../../api/client'
 import { getRobot } from '../../api/robots'
 import { getMap } from '../../api/maps'
-import { createMission } from '../../api/missions'
+import { createMission, supportsMissionLoads } from '../../api/missions'
 import { useBackendHealth } from '../../composables/useBackendHealth'
 import { canRequestRobot } from '../../lib/robotMaps'
 import { registrationOf, sameRegistration } from '../../lib/fleet'
@@ -13,6 +13,8 @@ import { useMapsStore } from '../../stores/maps'
 import { useRobotsStore } from '../../stores/robots'
 import { PRIORITIES, missionDraft, toCreateRequest, stepErrors } from '../../lib/missions'
 import { missionDestinations } from '../../lib/missionDestinations'
+import { loadErrors, loadFlow, needsLoadSupport } from '../../lib/missionLoads'
+import StationConditions from './StationConditions.vue'
 import MissionMap from './MissionMap.vue'
 import MissionReview from './MissionReview.vue'
 import StepActions from './StepActions.vue'
@@ -21,7 +23,7 @@ const props = defineProps({ source: Object })
 const emit = defineEmits(['close', 'created'])
 const maps = useMapsStore()
 const robots = useRobotsStore()
-const { robotMapAssignment } = useBackendHealth()
+const { robotMapAssignment, missionLoadRequirements } = useBackendHealth()
 const msg = useMessage()
 const form = reactive(missionDraft(props.source, maps.maps[0]?.id))
 const priorities = Object.entries(PRIORITIES).map(([value, p]) => ({ value, label: p.label }))
@@ -45,6 +47,9 @@ const retry = shallowRef(null)
 const attemptKey = 'fm.mission.pending.' + (getMockMode() ? 'mock' : getBaseUrl())
 const createdAt = new Date()
 const payload = computed(() => toCreateRequest(form, createdAt))
+const loads = computed(() => loadFlow(form.steps, form.steps.indexOf(editing.value)))
+const unsupported = computed(() => !missionLoadRequirements.value && needsLoadSupport(retry.value || payload.value))
+const supportMessage = 'FMS has not confirmed support for mass, dimensions, load position or required equipment. The mission cannot be sent with these requirements.'
 let approval = null
 let closed = false
 onUnmounted(() => { closed = true })
@@ -152,7 +157,7 @@ function move(i, by) {
   select(step, true)
 }
 function validate() {
-  const details = {}
+  const details = loadErrors(form)
   if (!form.mapId) details.mapId = 'Select a map.'
   if (!form.steps.length) details.steps = 'Add a step.'
   if (form.requestedRobotId && !robotOptions.value.some(r => r.value === form.requestedRobotId)) {
@@ -207,11 +212,13 @@ async function submit() {
   error.value = ''
   let submitted = false
   try {
-    const [current, freshRobot] = await Promise.all([
+    const [current, freshRobot, supported] = await Promise.all([
       getMap(body.mapId),
       body.requestedRobotId ? getRobot(body.requestedRobotId) : null,
+      needsLoadSupport(body) ? supportsMissionLoads().catch(() => false) : true,
     ])
     if (closed || form.mapId !== body.mapId) return
+    if (!supported) { error.value = supportMessage; return }
     readPublished(current)
     const issue = mapError.value || body.steps.map(s => problem(s.nodeId)).find(Boolean)
     if (issue) { error.value = issue; return }
@@ -267,6 +274,7 @@ function showErrors() {
           @update:show="v => !v && emit('close')">
     <div class="builder" :inert="sending">
       <p v-if="error" role="alert">{{ error }}</p>
+      <p v-if="unsupported && error !== supportMessage" class="notice">{{ supportMessage }}</p>
       <p v-if="mapError" role="alert">{{ mapError }} <button @click="reload++">Retry</button></p>
       <template v-if="retry || reviewing">
         <p v-if="retry">The previous request may have reached FMS. Retry sends the same ID and steps. Check the mission before discarding this request.</p>
@@ -289,6 +297,11 @@ function showErrors() {
               <span role="alert" v-if="fields.requestedRobotId">{{ fields.requestedRobotId }}</span>
             </label>
           </div>
+          <details class="equipment" :open="!!(form.equipmentText || fields.requiredEquipment)">
+            <summary>Required equipment</summary>
+            <NInput v-model:value="form.equipmentText" size="small" placeholder="Equipment codes, separated by commas" />
+            <span v-if="fields.requiredEquipment" role="alert">{{ fields.requiredEquipment }}</span>
+          </details>
           <div class="heading">Steps · {{ form.steps.length }}
             <NButton size="small" :disabled="!nodes.length" @click="addStep()">+ Add step</NButton>
           </div>
@@ -306,7 +319,7 @@ function showErrors() {
             </div>
             <div class="row links">
               <button class="edit" :aria-expanded="editing === s" @click="select(s); editing = editing === s ? null : s">
-                {{ s.actions.map(actionLabel).join(' / ') || '+ Actions' }}
+                {{ s.actions.map(actionLabel).join(' → ') || '+ Actions' }}
               </button>
               <button v-if="s.nodeId" :aria-pressed="replacing && selected === s"
                       @click="replace(s)">
@@ -316,10 +329,14 @@ function showErrors() {
             <p v-if="problem(s.nodeId)" role="alert">{{ problem(s.nodeId) }}. Choose another destination.</p>
             <p v-for="line in stepErrors(fields,i)" :key="line" role="alert">{{ line }}</p>
             <div v-if="editing === s" class="expanded">
-              <StepActions v-model="s.actions" :path="'steps['+i+']'" :errors="fields" />
-              <label v-if="s.afterDropMissionId || s.actions.some(a => a.actionType === 'pick')">After drop · source mission ID (optional)
-                <NInput v-model:value="s.afterDropMissionId" size="small" placeholder="Let FMS match the load" />
-              </label>
+              <StationConditions :destination="destinations?.nodes.get(s.nodeId)" />
+              <StepActions v-model="s.actions" :rows="loads[i]" />
+              <details v-if="s.afterDropMissionId || s.actions.some(a => a.actionType === 'pick')" class="dependency" :open="!!s.afterDropMissionId">
+                <summary>Source mission (optional)</summary>
+                <label>Wait for a drop from another mission
+                  <NInput v-model:value="s.afterDropMissionId" size="small" placeholder="Source mission ID" />
+                </label>
+              </details>
             </div>
           </div>
           <p v-if="fields.steps || fields.id" role="alert">{{ fields.steps || fields.id }}</p>
@@ -341,7 +358,7 @@ function showErrors() {
         <NButton size="small" style="margin-left:auto" :disabled="sending" @click="reviewing ? reviewing = false : emit('close')">
           {{ reviewing ? 'Edit mission' : 'Close' }}
         </NButton>
-        <NButton v-if="reviewing || retry" size="small" type="primary" :loading="sending" :disabled="loading || !approval" @click="submit">
+        <NButton v-if="reviewing || retry" size="small" type="primary" :loading="sending" :disabled="loading || !approval || unsupported" @click="submit">
           {{ retry ? 'Retry request' : 'Queue mission' }}
         </NButton>
         <NButton v-else size="small" type="primary" :disabled="!!(loading || mapError || !nodes.length || form.steps.some(s => problem(s.nodeId)))" @click="review">
@@ -358,6 +375,9 @@ function showErrors() {
 .panel { min-height: 0; overflow-y: auto; padding-right: 5px; }
 .empty { display: grid; place-items: center; color: var(--ui-muted); background: var(--ui-canvas); }
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
+.notice { color: light-dark(#926010,#eab967); font-size: 12px; }
+.equipment, .dependency { margin-top: 9px; font-size: 12px; }
+summary { margin-bottom: 5px; cursor: pointer; color: var(--ui-link); }
 label { min-width: 0; display: grid; grid-template-columns: minmax(0,1fr); gap: 5px; font-size: 12px; color: var(--ui-muted); }
 .heading, .row, .footer { display: flex; align-items: center; gap: 7px; }
 .heading { margin: 18px 0 8px; justify-content: space-between; }

@@ -9,6 +9,8 @@ import { formatEventTime } from '../../lib/journal'
 import { severityOf } from '../../lib/alarms'
 import EventRow from '../EventRow.vue'
 import MissionTimeline from './MissionTimeline.vue'
+import MissionCargo from './MissionCargo.vue'
+import { loadFlow, loadLabel } from '../../lib/missionLoads'
 
 const props = defineProps({ mission: Object, now: Number, timeline: Object, error: String, following: String })
 const tab = ref('timeline')
@@ -18,6 +20,7 @@ const related = computed(() => alarms.sorted.filter(a => a.missionId === props.m
 const timing = computed(() => timingOf(props.mission, props.now))
 const progress = computed(() => progressOf(props.mission))
 const steps = computed(() => executionSteps(props.mission, props.now))
+const loads = computed(() => loadFlow(props.mission.steps))
 const waiting = computed(() => !props.error && waitingForTraffic(props.mission))
 const published = computed(() => maps.saved(props.mission.mapId))
 const mapError = ref(false)
@@ -79,7 +82,7 @@ function onMap(nodeId) {
             <p v-if="step.afterDropMissionId">After drop · <RouterLink :to="{ name:'missions', query:{ missionId:step.afterDropMissionId } }">{{ step.afterDropMissionId }}</RouterLink></p>
             <p v-if="step.inferredDropMissionId && step.inferredDropMissionId !== step.afterDropMissionId">Matched by FMS · <RouterLink :to="{ name:'missions', query:{ missionId:step.inferredDropMissionId } }">{{ step.inferredDropMissionId }}</RouterLink></p>
             <details v-for="(a,j) in step.actions" :key="j" class="action">
-              <summary>{{ a.actionType }} · {{ a.result?.status || '—' }}
+              <summary>{{ loadLabel(loads[i][j]) || a.actionType }} · {{ a.result?.status || '—' }}
                 <span v-if="a.result?.actionId || a.actionId"> · {{ a.result?.actionId || a.actionId }}</span>
               </summary>
               <p>Blocking · {{ a.blockingType || 'HARD' }}</p>
@@ -105,6 +108,7 @@ function onMap(nodeId) {
           <dt>Total</dt><dd>{{ formatDuration(timing.total) }}</dd>
         </dl>
         <p v-if="mission.error">{{ mission.error.code }} · {{ mission.error.message }}</p>
+        <MissionCargo :mission="mission" />
       </NTabPane>
       <NTabPane name="events" tab="Events">
         <h3>Open alarms</h3>

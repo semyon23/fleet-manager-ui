@@ -41,7 +41,7 @@ async function open(page, { count = 0, loseResponse = false, extraMap = false, c
     currentStep: null, startedAt: null, assignedAt: null, stepStates: [], robotId: null,
   }))
   const current = structuredClone(mission)
-  const past = { ...mission, id: 'M-9', name: 'Previous', state: 'CANCELED', currentStep: null, finishedAt: at }
+  const past = { ...structuredClone(mission), id: 'M-9', name: 'Previous', state: 'CANCELED', currentStep: null, finishedAt: at }
   const responses = {
     '/api/health': { status: 'OK' }, '/api/fms/maps': [map], '/api/fms/maps/m1': { ...map,
       waypoints: [{ id: 'p1', name: 'Pickup', u: 1, v: 2 }], edges: [],
@@ -103,6 +103,191 @@ async function open(page, { count = 0, loseResponse = false, extraMap = false, c
   await page.goto('missions')
   return { commands, current, queries, published:responses['/api/fms/maps/m1'], responses }
 }
+
+function loadSupport({ responses }) {
+  responses['/api/health'].capabilities = { missionLoadRequirements: true }
+  responses['/api/fms/maps/m1'].stations[0].compassRequirements = {
+    version: 1, station: { allowedActions: ['drop', 'pick'], allowedLoadTypes: ['EPAL'] },
+    approaches: { p1: { maxLoadMassKg: 900 } },
+  }
+}
+
+async function editVisit(page, node = 'p2') {
+  await button(page, '+ Create mission').click()
+  await page.locator('.mission-map [data-node="' + node + '"]').click()
+  await button(page, '+ Actions').click()
+  return page.locator('.builder .step .action')
+}
+
+const loadField = (action, label) => action.locator('label').filter({ hasText: label }).locator('input')
+
+test('Load exchange keeps one station, checks the order and retries the identical request', async ({ page }) => {
+  const { commands, published } = await open(page, { configure: loadSupport, loseResponse: true })
+  const original = structuredClone(published)
+  const actions = await editVisit(page)
+  const conditions = page.locator('.conditions')
+  await conditions.locator('summary').click()
+  await expect(conditions).toContainText('Allowed actions · drop, pick')
+  await expect(conditions).toContainText('Approach p1')
+  await expect(conditions).toContainText('Max load mass (kg) · 900')
+  await expect(conditions.locator('input')).toHaveCount(0)
+  await button(page, '+ Exchange').click()
+  await expect(page.locator('.builder .step')).toHaveCount(1)
+  await expect(actions).toHaveCount(2)
+  await actions.first().getByPlaceholder('Required load ID').fill('001')
+  await actions.last().getByPlaceholder('Required load ID').fill('002')
+  await actions.last().getByText('Load details').click()
+  await loadField(actions.last(), 'Load type').fill('EPAL')
+  await loadField(actions.last(), 'Mass (kg)').fill('0')
+  await loadField(actions.last(), 'Length (m)').fill('1,2')
+  await loadField(actions.last(), 'Width (m)').fill('0.8')
+  await loadField(actions.last(), 'Load position').fill('front')
+  await button(actions.last(), 'Move action up').click()
+  await expect(loadField(actions.first(), 'Mass (kg)')).toHaveValue('0')
+  await button(actions.first(), 'Move action down').click()
+  await page.locator('.equipment summary').click()
+  await page.getByPlaceholder('Equipment codes, separated by commas').fill('lift, fork')
+  await button(page, 'Review mission').click()
+  const review = page.getByRole('region', { name: 'Mission summary' })
+  await expect(review.locator('li')).toHaveCount(1)
+  await expect(review).toContainText('One visit · Drop → Pick')
+  await expect(review).toContainText('Drop · 001 · Mass not checked')
+  await expect(review).toContainText('Pick · 002 · EPAL · 0 kg · 1.2 × 0.8 m · Position front')
+  await expect(review).toContainText('lift, fork')
+  await button(page, 'Queue mission').click()
+  await expect(button(page, 'Retry request')).toBeVisible()
+  await page.reload()
+  await button(page, '+ Create mission').click()
+  await button(page, 'Retry request').click()
+  await expect.poll(() => commands.length).toBe(2)
+  expect(commands[0]).toEqual(commands[1])
+  expect(commands[0].body.requiredEquipment).toEqual(['lift', 'fork'])
+  expect(commands[0].body.steps).toEqual([{ nodeId: 'p2', actions: [
+    { actionType: 'drop', blockingType: 'HARD', actionParameters: [{ key: 'loadId', value: '001' }] },
+    { actionType: 'pick', blockingType: 'HARD', actionParameters: [{ key: 'loadId', value: '002' }, { key: 'loadType', value: 'EPAL' }],
+      loadRequirements: { massKg: 0, dimensions: { lengthM: 1.2, widthM: 0.8 }, position: 'front' } },
+  ] }])
+  expect(published).toEqual(original)
+})
+
+test('Load exchange with IDs alone stays compatible with the standard mission API', async ({ page }) => {
+  const { commands } = await open(page)
+  const actions = await editVisit(page)
+  await button(page, '+ Exchange').click()
+  await actions.first().getByPlaceholder('Required load ID').fill('001')
+  await actions.last().getByPlaceholder('Required load ID').fill('002')
+  await button(page, 'Review mission').click()
+  await button(page, 'Queue mission').click()
+  await expect.poll(() => commands.length).toBe(1)
+  expect(commands[0].body.steps).toEqual([{ nodeId: 'p2', actions: [
+    { actionType: 'drop', blockingType: 'HARD', actionParameters: [{ key: 'loadId', value: '001' }] },
+    { actionType: 'pick', blockingType: 'HARD', actionParameters: [{ key: 'loadId', value: '002' }] },
+  ] }])
+})
+
+test('Load suggestions reuse an earlier pickup and allow a legacy ID-only request', async ({ page }) => {
+  const { commands } = await open(page)
+  const actions = await editVisit(page, 'p1')
+  await button(page, '+ Pick').click()
+  await actions.first().getByPlaceholder('Optional load ID').fill('007')
+  await page.locator('.mission-map [data-node="p2"]').click()
+  await button(page, '+ Actions').click()
+  await button(page, '+ Drop').click()
+  await page.getByPlaceholder('Optional load ID').click()
+  await page.locator('.n-base-select-option:visible').getByText('007').click()
+  await expect(actions.last()).toContainText('From Pick · step 1')
+  await button(page, 'Review mission').click()
+  await expect(page.locator('.review')).toContainText('Drop · 007 · From step 1')
+  await button(page, 'Queue mission').click()
+  await expect.poll(() => commands.length).toBe(1)
+  for (const step of commands[0].body.steps) {
+    expect(step.actions[0].actionParameters).toEqual([{ key: 'loadId', value: '007' }])
+    expect(step.actions[0]).not.toHaveProperty('loadRequirements')
+  }
+})
+
+test('Load requirements stay visible on legacy Control and cannot be silently ignored', async ({ page }) => {
+  const { commands } = await open(page)
+  const action = await editVisit(page)
+  await expect(page.locator('.conditions')).toHaveCount(0)
+  await button(page, '+ Pick').click()
+  await action.getByText('Load details').click()
+  await loadField(action, 'Mass (kg)').fill('-1')
+  await button(page, 'Review mission').click()
+  await expect(page.locator('.step')).toContainText('non-negative mass')
+  await loadField(action, 'Mass (kg)').fill('120')
+  await button(page, 'Review mission').click()
+  await expect(page.locator('.review')).toContainText('120 kg')
+  await expect(page.locator('.builder')).toContainText('FMS has not confirmed support')
+  await expect(button(page, 'Queue mission')).toBeDisabled()
+  await button(page, 'Edit mission').click()
+  await action.getByText('Load details').click()
+  await expect(loadField(action, 'Mass (kg)')).toHaveValue('120')
+  await loadField(action, 'Mass (kg)').clear()
+  await button(page, 'Review mission').click()
+  await expect(button(page, 'Queue mission')).toBeEnabled()
+  expect(commands).toEqual([])
+})
+
+test('Load submission rechecks station requirements and server support after review', async ({ page }) => {
+  const { commands, published, responses } = await open(page, { configure: loadSupport })
+  await editVisit(page)
+  await button(page, '+ Exchange').click()
+  await page.getByPlaceholder('Required load ID').first().fill('A')
+  await page.getByPlaceholder('Required load ID').last().fill('A')
+  await button(page, 'Review mission').click()
+  await expect(page.locator('.builder')).toContainText('two different load IDs')
+  await page.getByPlaceholder('Required load ID').last().fill('B')
+  await page.locator('.equipment summary').click()
+  await page.getByPlaceholder('Equipment codes, separated by commas').fill('lift')
+  await button(page, 'Review mission').click()
+  published.stations[0].compassRequirements.approaches.p1.maxLoadMassKg = 200
+  await button(page, 'Queue mission').click()
+  await expect(page.locator('.builder')).toContainText('Map or steps changed')
+  await button(page, 'Review mission').click()
+  responses['/api/health'].capabilities.missionLoadRequirements = 'true'
+  await button(page, 'Queue mission').click()
+  await expect(page.locator('.builder')).toContainText('FMS has not confirmed support')
+  expect(commands).toEqual([])
+})
+
+test('Load details show only reported exclusions and copy constraints without assignment history', async ({ page }) => {
+  const { commands } = await open(page, { configure: data => {
+    loadSupport(data)
+    const past = data.responses['/api/fms/missions/M-9']
+    past.requiredEquipment = ['lift']
+    past.steps[0].actions[0].loadRequirements = { massKg: 900, position: 'L' }
+    past.assignmentDiagnostics = { missionId: past.id, exclusions: [
+      { robotId: 'R1', stepIndex: 0, position: 'L', classification: 'INCOMPATIBLE', reason: 'ProfileMassLimit', detail: '800 kg' },
+      { robotId: 'R2', classification: 'TEMPORARY', reason: 'Busy' },
+    ], missingMasses: [{ stepIndex: 1, operationIndex: 0 }] }
+  } })
+  await button(page, 'M-2').click()
+  await expect(page.getByText(/FMS assignment report/)).toHaveCount(0)
+  await button(page, 'Close mission details').click()
+  await button(page, 'History').click()
+  await button(page, 'Load more').click()
+  await button(page, 'M-9').click()
+  const card = page.getByRole('dialog', { name: 'Mission details' })
+  await card.getByText('Loads and equipment').click()
+  await expect(card).toContainText('PL-1 · 900 kg · Position L')
+  await card.getByText(/FMS assignment report/).click()
+  await expect(card).toContainText('R1 · Incompatible · Step 1 · p1 · Position L · ProfileMassLimit · 800 kg')
+  await expect(card).toContainText('R2 · Temporarily unavailable · Busy')
+  await expect(card).toContainText('Step 2 · p2 · drop · Mass not checked')
+  await button(card, 'Execution').click()
+  await page.locator('.execution').getByText('Steps', { exact: true }).click()
+  await expect(page.locator('.execution')).toContainText('Pick · PL-1 · 900 kg · Position L')
+  await page.keyboard.press('Escape')
+  await button(page, 'Create from mission').click()
+  await button(page, 'Review mission').click()
+  await expect(page.locator('.review')).toContainText('900 kg')
+  await button(page, 'Queue mission').click()
+  await expect.poll(() => commands.length).toBe(1)
+  expect(commands[0].body.requiredEquipment).toEqual(['lift'])
+  expect(commands[0].body.steps[0].actions[0].loadRequirements).toEqual({ massKg: 900, position: 'L' })
+  expect(commands[0].body).not.toHaveProperty('assignmentDiagnostics')
+})
 
 test('Current follows cursors, filters and opens execution for the selected mission', async ({ page }) => {
   await open(page, { count: 200 })

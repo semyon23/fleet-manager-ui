@@ -10,7 +10,9 @@ function geometry(nodes, ids) {
     const node = nodes.get(id)
     if (!node) return null
     const { u, v, theta, kind, name, interactionNodeIds } = node.raw
-    return [id, node.kind, u, v, theta, kind, name, interactionNodeIds]
+    const snapshot = [id, node.kind, u, v, theta, kind, name, interactionNodeIds]
+    if (node.approaches) snapshot.push(node.raw.compassRequirements, node.approaches)
+    return snapshot
   }))
 }
 

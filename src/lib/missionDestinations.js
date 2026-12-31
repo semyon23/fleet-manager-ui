@@ -5,7 +5,12 @@ import { selectableNodes } from './mapInspection'
 export function missionDestinations(map) {
   const graph = routeNetwork(map)
   const { nodes, items } = selectableNodes(map)
-  for (const item of items) item.problem = graph.destinationProblem(item.id)
+  for (const item of items) {
+    item.problem = graph.destinationProblem(item.id)
+    if (item.kind === 'station' && Object.hasOwn(item.raw, 'compassRequirements')) {
+      item.approaches = graph.approaches(item.id)
+    }
+  }
   return { nodes, items, invalid: graph.invalid?.message, problem: graph.destinationProblem }
 }
 

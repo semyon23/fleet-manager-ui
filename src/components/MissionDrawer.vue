@@ -13,6 +13,8 @@ import { stateOf, PRIORITIES, progressOf, formatDuration, canCancel, isFinished 
 import { formatEventTime } from '../lib/journal'
 import FleetStatusTag from './FleetStatusTag.vue'
 import MissionExecution from './missions/MissionExecution.vue'
+import MissionCargo from './missions/MissionCargo.vue'
+import { canCopyLoads } from '../lib/missionLoads'
 
 const props = defineProps({
   missionId: { type: String, required: true }, report: Object, queueError: Boolean,
@@ -115,6 +117,7 @@ async function cancel() {
           <dd>{{ mission.robotId || mission.requestedRobotId || (isFinished(mission) ? '—' : 'Automatic') }}</dd>
           <dt>Map</dt><dd>{{ maps.saved(mission.mapId)?.name || mission.mapId }}</dd>
         </dl>
+        <MissionCargo :mission="mission" />
       </section>
       <section>
         <div class="state"><span>Completed steps</span>{{ progress.done }} / {{ progress.total }}</div>
@@ -157,7 +160,10 @@ async function cancel() {
       </div>
       <div class="actions">
         <NButton size="small" @click="execution = true">Execution</NButton>
-        <NButton v-if="isFinished(mission)" size="small" @click="$emit('copy', mission)">Create from mission</NButton>
+        <template v-if="isFinished(mission)">
+          <NButton v-if="canCopyLoads(mission)" size="small" @click="$emit('copy', mission)">Create from mission</NButton>
+          <small v-else>Cannot copy unsupported load requirements.</small>
+        </template>
         <NPopconfirm v-if="canCancel(mission)" positive-text="Cancel mission" negative-text="Keep"
                      :positive-button-props="{ disabled: !!error || canceling }" @positive-click="cancel">
           <template #trigger>

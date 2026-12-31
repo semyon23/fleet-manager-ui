@@ -3,6 +3,8 @@
  * ошибки создания по полям. Без Vue — проверяется unit-тестами.
  */
 
+import { equipmentCodes, equipmentLabel, handlesLoad, loadRequirements } from './missionLoads'
+
 export const MISSION_STATES = {
   QUEUED: { label: 'Queued', color: '#94a3b8' },
   ASSIGNED: { label: 'Assigned', color: '#0ea5e9' },
@@ -61,6 +63,8 @@ export function toCreateRequest(form, now = new Date()) {
       actions: (step.actions || []).map((a) => {
         const action = { actionType: (a.actionType || '').trim() }
         if (a.blockingType) action.blockingType = a.blockingType
+        const rules = handlesLoad(a) && loadRequirements(a)
+        if (rules) action.loadRequirements = rules
         const params = (a.actionParameters || []).filter((p) => p.key?.trim())
         if (params.length) action.actionParameters = params.map((p) => ({ key: p.key.trim(), value: p.value }))
         return action
@@ -68,6 +72,8 @@ export function toCreateRequest(form, now = new Date()) {
     })),
   }
   if (form.id) body.id = form.id
+  const equipment = equipmentCodes(form.equipmentText)
+  if (equipment.length) body.requiredEquipment = equipment
   if (form.requestedRobotId) body.requestedRobotId = form.requestedRobotId
   return body
 }
@@ -80,7 +86,12 @@ export function stepErrors(details, index) {
   const prefix = `steps[${index}]`
   return Object.entries(details || {})
     .filter(([path]) => path === prefix || path.startsWith(`${prefix}.`))
-    .map(([path, message]) => (path === prefix ? message : `${path.slice(prefix.length + 1)}: ${message}`))
+    .map(([path, message]) => {
+      if (path === prefix) return message
+      const field = path.slice(prefix.length + 1)
+      const load = field.match(/^actions\[(\d+)\]\.loadRequirements(?:\.|$)/)
+      return load ? 'Action ' + (Number(load[1]) + 1) + ' · ' + message : `${field}: ${message}`
+    })
 }
 
 export function formErrors(details) {
@@ -151,10 +162,12 @@ export function missionDraft(source, mapId) {
     actions: (s.actions || []).map(a => ({
       actionType: a.actionType, blockingType: a.blockingType || 'HARD',
       actionParameters: JSON.parse(JSON.stringify(a.actionParameters || [])),
+      ...(a.loadRequirements ? { loadRequirements: JSON.parse(JSON.stringify(a.loadRequirements)) } : {}),
     })),
   }))
   return {
     name: source?.name || '', mapId: source?.mapId || mapId,
+    equipmentText: source ? equipmentLabel(source) : '',
     requestedRobotId: source?.requestedRobotId || null, priority: source?.priority || 'NORMAL',
     steps: steps || [{ nodeId: null, actions: [] }],
   }

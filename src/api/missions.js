@@ -31,6 +31,13 @@ export async function listMissionEvents(id) {
   return items
 }
 
+// Older versions can accept a request while ignoring its planning constraints.
+export async function supportsMissionLoads() {
+  if (getMockMode()) return true
+  const health = await request('GET', '/health', { timeoutMs: 3000, singleAttempt: true })
+  return ['OK', 'DEGRADED'].includes(health?.status) && health.capabilities?.missionLoadRequirements === true
+}
+
 export async function createMission(body) {
   if (getMockMode()) return withMockDelay(mocks.createMission(body))
   return request('POST', '/fms/missions', { body, schema: Mission })

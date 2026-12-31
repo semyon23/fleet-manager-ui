@@ -79,6 +79,7 @@ export function createMission(body) {
   if (previous) {
     if (previous.name === body.name && previous.mapId === body.mapId &&
         previous.requestedRobotId === (body.requestedRobotId || null) && previous.priority === (body.priority || 'NORMAL') &&
+        JSON.stringify(previous.requiredEquipment) === JSON.stringify(body.requiredEquipment) &&
         JSON.stringify(previous.steps) === JSON.stringify(body.steps)) return copy(previous)
     throw new ApiError(409, 'ALREADY_EXISTS', 'Mission ID already in use')
   }
@@ -95,6 +96,7 @@ export function createMission(body) {
     mapId: body.mapId,
     priority: body.priority || 'NORMAL',
     requestedRobotId: body.requestedRobotId || null,
+    ...(body.requiredEquipment ? { requiredEquipment: [...body.requiredEquipment] } : {}),
     robotId: null,
     steps: body.steps.map((s) => ({ ...s, actions: s.actions || [] })),
     state: 'QUEUED',
