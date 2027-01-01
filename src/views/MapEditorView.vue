@@ -73,6 +73,9 @@ import {
 } from '../lib/geometry'
 import { useTheme } from '../composables/useTheme'
 import { useMapPublication } from '../composables/useMapPublication'
+import { useMapApplication } from '../composables/useMapApplication'
+import { applicationLabel, unsupportedMapRules } from '../lib/mapApplication'
+import MapControlPanel from '../components/editor/MapControlPanel.vue'
 import {
   NButton,
   NInput,
@@ -211,8 +214,15 @@ const PASTE_OFFSET_PX = 20  // ~1м при resolution=0.05
 // Preview JSON модалка
 const showPreview = ref(false)
 // Конфликт версий при сохранении: карту сохранил кто-то другой
-const { saving, showReview, showConflict, conflictVersion, reviewedBase, reviewSave, saveToBackend } =
+const { saving, showReview, showConflict, conflictVersion, reviewedBase, rejected, reviewSave, saveToBackend } =
   useMapPublication({ store, map, unfinishedSlam: () => slam.preview || slam.points.length })
+const { state: application, network: controlNetwork, refresh: refreshApplication } =
+  useMapApplication(() => map.value && store.saved(map.value.id))
+const controlLabel = computed(() => applicationLabel(application.value))
+const controlWarnings = computed(() => map.value ? unsupportedMapRules(map.value, application.value.data?.supportedRules) : [])
+const showApplication = ref(false)
+watch(() => map.value?.id, () => { showApplication.value = false })
+watch(rejected, result => { if (result?.issues.length) showApplication.value = true })
 const showCopy = ref(false)
 const draftStatus = computed(() => store.drafts.get(map.value?.id))
 const previewTab = ref('geojson')
@@ -2209,6 +2219,9 @@ const hint = computed(() => {
         <option v-for="item in allMapsOptions" :key="item.value" :value="item.value">{{ item.label }}</option>
       </select>
       <span class="studio-version" :class="{ dirty: map.dirty }" :title="map.dirty ? 'Unsaved changes' : 'Saved version'">v{{ map.version }}{{ map.dirty ? ' •' : '' }}</span>
+      <button v-if="controlLabel || rejected?.issues.length" :title="controlLabel" @click="showApplication = true">
+        {{ application.status === 'current' ? application.data.applicationStatus : 'Control' }}
+      </button>
       <i />
       <button title="Undo (Ctrl+Z)" :disabled="historyIdx <= 0" @click="undo">
         <svg viewBox="0 0 24 24"><path d="M9 5l-6 6 6 6M4 11h10q6 0 6 7"/></svg>Undo
@@ -2970,7 +2983,14 @@ const hint = computed(() => {
       <button @click="inspect" :class="{ dirty: errorCount }">{{ issueCounts(errorCount, issues.length) }}</button>
     </footer>
     <SaveReview v-if="showReview" :map="map" :base="reviewedBase" :issues="issues"
+      :rule-warnings="controlWarnings"
       @cancel="showReview=false" @inspect="showReview=false; inspect()" @confirm="saveToBackend" />
+    <NModal v-model:show="showApplication" preset="card" title="Control · map application"
+            style="width:min(520px,calc(100vw - 24px));max-height:85dvh;overflow:auto">
+      <MapControlPanel :state="application" :network="controlNetwork"
+        :rejected="rejected?.snapshot === map ? rejected.issues : []"
+        @refresh="refreshApplication" @locate="issue => { showApplication = false; locate(issue) }" />
+    </NModal>
     <MapCopyDialog v-if="showCopy" :source="slamCopy || map" title="Save As" @close="showCopy=false" @created="copyCreated" />
     <NModal v-model:show="showConflict" preset="card" title="Map version conflict"
       style="width:min(500px,calc(100vw - 24px))" :closable="!saving" :mask-closable="!saving" :close-on-esc="!saving">

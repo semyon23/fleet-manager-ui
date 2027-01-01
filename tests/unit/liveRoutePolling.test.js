@@ -34,14 +34,22 @@ describe('Live Map route polling', () => {
     expect(matchesRoute(route, robot)).toBe(false)
   })
 
-  it('filters incompatible published routes without discarding legacy references', () => {
+  it('requires the version and instance on identified maps and accepts legacy maps', () => {
     const map = { id: 'A', mapInstanceId: 'current', version: 7 }
     const legacy = { mapId: 'A' }
     const current = { ...legacy, mapInstanceId: 'current', mapVersion: 7 }
     const routes = [legacy, current, { ...current, mapVersion: 6 },
       { ...current, mapInstanceId: 'prior' }, { ...current, mapId: 'B' }]
-    expect(routesForMap(routes, map)).toEqual([legacy, current])
+    expect(routesForMap(routes, map)).toEqual([current])
+    expect(routesForMap(routes, { id: 'A', version: 7 })).toContain(legacy)
     expect(routesForMap(routes, null)).toEqual([])
+  })
+
+  it('never draws a route from a prior robot registration', () => {
+    const robot = { id: 'R', registrationId: 'reg-2', mapId: 'A', mission: 'M', track: 1 }
+    const route = { robotId: 'R', registrationId: 'reg-1', mapId: 'A', missionId: 'M', track: 1 }
+    expect(matchesRoute(route, robot)).toBe(false)
+    expect(matchesRoute({ ...route, registrationId: 'reg-2' }, robot)).toBe(true)
   })
 
   it('expires idle route updates at ten seconds or immediately upon failure', () => {

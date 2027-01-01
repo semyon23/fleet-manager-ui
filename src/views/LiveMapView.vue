@@ -21,6 +21,8 @@ import { worldToPixel } from '../lib/nav2meta'
 import { useLiveTraffic } from '../composables/useLiveTraffic'
 import { useLiveAttention } from '../composables/useLiveAttention'
 import { useLiveMapVersion } from '../composables/useLiveMapVersion'
+import { useMapApplication } from '../composables/useMapApplication'
+import { applicationLabel } from '../lib/mapApplication'
 import { useLiveMapSession } from '../composables/useLiveMapSession'
 import { useMapInspection } from '../composables/useMapInspection'
 import { usePositionStatus } from '../composables/usePositionStatus'
@@ -86,8 +88,22 @@ const lastReported = computed(() => selected.value && isLastReported(selected.va
 const stalePosition = robot => isLastReported(robot) || staleIds.value.has(robot.id)
 const selectedPositionStale = computed(() => selected.value && stalePosition(selected.value))
 const mapFleet = computed(() => robots.robots.filter(r => selectedMapId.value && liveMapId(r) === selectedMapId.value))
-const { activeMap, selection: version, needsReload, routesAllowed, positionsAllowed,
+const { activeMap, selection: version, needsReload, routesAllowed: versionAllowsRoutes, positionsAllowed: versionAllowsPositions,
   check: checkMap, reload: reloadMap, retry: retryMap } = useLiveMapVersion(selectedMapId)
+const { state: application, network: appliedNetwork, refresh: checkApplication } = useMapApplication(() => activeMap.value)
+const applicationReady = computed(() => !activeMap.value?.mapInstanceId ||
+  (!!appliedNetwork.value && application.value.data.inputsAvailable))
+const routesAllowed = computed(() => versionAllowsRoutes.value && applicationReady.value)
+const positionsAllowed = computed(() => versionAllowsPositions.value && applicationReady.value)
+const applicationNotice = computed(() => {
+  if (applicationReady.value) return ''
+  if (application.value.status === 'current' && application.value.data.applicationStatus === 'ACTIVE') {
+    return application.value.data.inputsAvailable ? 'Active network unavailable for this map' : 'Control map inputs unavailable'
+  }
+  const label = applicationLabel(application.value)
+  const code = application.value.data?.applicationError?.code
+  return code ? label + ' · ' + code : label
+})
 
 // Пикселей карты в одном экранном пикселе (SVG вписан в окно, preserveAspectRatio meet, и ещё zoom) —
 // для того, что на экране должно быть одного размера при любом zoom: робот, подписи
@@ -733,15 +749,23 @@ const routeLines = computed(() => {
       <RouterLink v-else-if="!fullscreen" to="/maps" class="map-picker">Maps</RouterLink>
       <NPopover v-if="!fullscreen && activeMap" v-model:show="versionOpen" trigger="click" placement="bottom-start">
         <template #trigger>
-          <button type="button" class="version" :class="{ warning: mapNotice }"
+          <button type="button" class="version" :class="{ warning: mapNotice || !applicationReady }"
                   :title="checkedAt ? 'Last checked ' + checkedAt : 'Map version'"
                   :aria-expanded="versionOpen" :aria-label="'Map version ' + activeMap.version">v{{ activeMap.version }}</button>
         </template>
         <div class="version-info">
           <div>Displayed map · v{{ activeMap.version }}</div>
           <div v-if="version.published">Published in database · v{{ version.published.version }}</div>
+          <template v-if="application.data && application.status === 'current'">
+            <div>{{ applicationLabel(application) }}</div>
+            <div v-if="application.data.activeRevision != null">Active revision · {{ application.data.activeRevision }}</div>
+            <div>Inputs · {{ application.data.inputsAvailable ? 'Available' : 'Unavailable' }}</div>
+            <div v-if="!application.data.robotConfirmationSupported">Robot map version confirmation unavailable</div>
+          </template>
+          <div v-else-if="application.data">{{ applicationLabel(application) }} · Last reported result</div>
+          <div v-else-if="application.status === 'legacy'">Legacy map · application unverified</div>
           <div v-if="checkedAt">Last checked {{ checkedAt }}</div>
-          <NButton size="tiny" :disabled="!!version.busy" @click="versionOpen = false; checkMap()">Check now</NButton>
+          <NButton size="tiny" :disabled="!!version.busy" @click="versionOpen = false; checkMap(); checkApplication()">Check now</NButton>
         </div>
       </NPopover>
       <FleetStatusCounters :by-state="counts" :fleet-ready="!!robots.lastPollAt" :read-only="fullscreen"
@@ -884,6 +908,11 @@ const routeLines = computed(() => {
                     @click="reloadMap">{{ version.busy === 'reload' ? 'Reloading…' : 'Reload map' }}</button>
             <button v-else :disabled="!!version.busy" @click="checkMap">Check again</button>
           </div>
+          <div v-if="applicationNotice" class="application-notice">
+            {{ applicationNotice }}
+            <small v-if="!applicationReady">Live overlays hidden</small>
+            <button v-if="application.error" @click="checkApplication">Check application</button>
+          </div>
           <span v-if="missingPoint">{{ missingPoint }} is not on the published map</span>
           <span v-if="trafficFailed">Waiting count unavailable</span>
           <span v-if="routeNotice">{{ routeNotice }}</span>
@@ -981,14 +1010,14 @@ const routeLines = computed(() => {
   pointer-events: none;
 }
 .notices span { background: var(--ui-surface); border: 1px solid var(--ui-border); color: var(--ui-muted); padding: 3px 8px; border-radius: 4px; font-size: 12px; }
-.map-notice {
+:is(.map-notice, .application-notice) {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
   background: var(--ui-surface); border: 1px solid var(--ui-border); border-left: 3px solid var(--color-accent);
   padding: 4px 9px; border-radius: 4px; font-size: 12px; pointer-events: auto;
 }
-.map-notice small { color: var(--ui-muted); font-size: inherit; }
-.map-notice button { color: var(--ui-link); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-.map-notice button:disabled { opacity: .65; cursor: default; }
+:is(.map-notice, .application-notice) small { color: var(--ui-muted); font-size: inherit; }
+:is(.map-notice, .application-notice) button { color: var(--ui-link); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+:is(.map-notice, .application-notice) button:disabled { opacity: .65; cursor: default; }
 @container (max-width: 460px) { .notices { top: 52px; right: 10px; } }
 #live-map-robot-details, .inspector {
   flex: 0 0 clamp(268px, 22vw, 322px);

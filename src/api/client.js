@@ -6,12 +6,13 @@ export const getBaseUrl = () => connections().apiBaseUrl
 export const getMockMode = () => connections().useMocks
 
 export class ApiError extends Error {
-  constructor(status, code, message, details) {
+  constructor(status, code, message, details, result) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
     this.details = details
+    this.result = result
   }
 }
 
@@ -36,11 +37,11 @@ async function send(url, method, options, token, signal) {
     let error
     try { error = await response.json() }
     catch (cause) { if (signal.aborted || cause.name === 'AbortError') throw cause }
+    const parsed = options.errorSchema?.safeParse(error)
     throw new ApiError(response.status, error?.code || 'HTTP_' + response.status,
-      error?.message || response.statusText, error?.details)
+      error?.message || response.statusText, error?.details, parsed?.success ? parsed.data : undefined)
   }
-  // An accepted robot command is confirmed by a later State, not the response body.
-  if (response.status === 204 || (options.singleAttempt && response.status === 202)) return null
+  if (response.status === 204) return null
   const data = await response.json()
   if (!options.schema) return data
   const result = options.schema.safeParse(data)

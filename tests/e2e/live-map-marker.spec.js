@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { map, openLiveMap, robot, trafficFixture } from '../fixtures/liveMap'
+import { applicationFor } from '../fixtures/mapApplication'
 
 test('Live Map selects an oriented chassis independently of hover and robot names', async ({ page }) => {
   await openLiveMap(page)
@@ -664,6 +665,13 @@ test('Map version check ignores late routes, then accepts only compatible route 
   }, { times: 1 })
   const delayed = await page.waitForRequest('**/api/fms/routes?**')
   const updated = { ...map, version: 2, mapInstanceId: 'floor-2' }
+  let activeVersion = 1
+  await page.route('**/api/fms/maps/workshop/application?**', route => {
+    const { searchParams } = new URL(route.request().url())
+    expect(searchParams.get('version')).toBe('2')
+    expect(searchParams.get('expectedMapInstanceId')).toBe('floor-2')
+    return route.fulfill({ json: applicationFor(updated, activeVersion) })
+  })
   await page.route('**/api/fms/maps', route => route.fulfill({ json: [updated] }))
   await page.route('**/api/fms/maps/workshop', route => route.fulfill({ json: {
     ...updated, waypoints: data.waypoints, edges: data.edges,
@@ -672,6 +680,11 @@ test('Map version check ignores late routes, then accepts only compatible route 
   await page.route('**/api/fms/routes?**', route => route.fulfill({ json: { items: [routeData] } }))
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   await page.getByRole('button', { name: 'Reload map' }).click()
+  await expect(page.getByText('Map pending · Saved v2 · Active v1')).toBeVisible()
+  await expect(page.locator('.robot-marker')).toHaveCount(0)
+  await expect(page.locator('.fleet-route')).toHaveCount(0)
+  activeVersion = 2
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
   const mismatch = page.getByText('Routes for a different map version hidden')
   await expect(mismatch).toBeVisible()
   release()

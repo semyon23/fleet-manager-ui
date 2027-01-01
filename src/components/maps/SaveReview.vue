@@ -4,7 +4,7 @@ import { NButton, NModal } from 'naive-ui'
 import { issueCounts, mapChanges } from '../../lib/editor/changes'
 import { hasRequirements } from '../../lib/stationRequirements'
 
-const props = defineProps({ base: Object, map: Object, issues: Array })
+const props = defineProps({ base: Object, map: Object, issues: Array, ruleWarnings: Array })
 defineEmits(['cancel', 'confirm', 'inspect'])
 const diff = computed(() => mapChanges(props.base, props.map))
 const errors = computed(() => props.issues.filter(i => i.error).length)
@@ -17,6 +17,7 @@ const errors = computed(() => props.issues.filter(i => i.error).length)
       <div class="break-words">{{ map.name }} · v{{ map.version }} → v{{ map.version + 1 }}</div>
       <p v-if="map.waypoints.some(p => p.compassNode)" class="text-amber-600">Traffic rules not verified by Control</p>
       <p v-if="hasRequirements(map)" class="text-amber-600">Control has not confirmed enforcement of station requirements.</p>
+      <p v-for="warning in ruleWarnings" :key="warning" class="text-amber-600 break-words">{{ warning }}</p>
       <table>
         <thead><tr><th>Network</th><th>Added</th><th>Changed</th><th>Removed</th></tr></thead>
         <tbody>

@@ -5,22 +5,24 @@ import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { useRobotsStore } from '../../src/stores/robots'
 import { useMapsStore } from '../../src/stores/maps'
 import * as api from '../../src/api/robots'
-import { getMap } from '../../src/api/maps'
+import { getMap, getMapApplication } from '../../src/api/maps'
+import { getRecoveryAssessment, sendRobotCommand } from '../../src/api/operatorCommands'
 import { createMission } from '../../src/api/missions'
-import { useRiskyAction } from '../../src/composables/useRiskyAction'
 import Configuration from '../../src/components/robots/RobotConfiguration.vue'
 import Placement from '../../src/components/PlaceRobotDialog.vue'
 import Builder from '../../src/components/missions/MissionBuilder.vue'
 
 vi.mock('naive-ui', () => ({ useMessage: () => ({ warning: vi.fn(), success: vi.fn() }) }))
 vi.mock('../../src/api/robots', () => ({
-  updateRobot: vi.fn(), deleteRobot: vi.fn(), getRobot: vi.fn(), setPosition: vi.fn(), listRobots: vi.fn(),
+  updateRobot: vi.fn(), deleteRobot: vi.fn(), getRobot: vi.fn(), listRobots: vi.fn(),
 }))
-vi.mock('../../src/api/maps', () => ({ getMap: vi.fn() }))
+vi.mock('../../src/api/maps', () => ({ getMap: vi.fn(), getMapApplication: vi.fn() }))
+vi.mock('../../src/api/operatorCommands', () => ({ getRecoveryAssessment: vi.fn(), sendRobotCommand: vi.fn() }))
 vi.mock('../../src/api/missions', () => ({ createMission: vi.fn() }))
-vi.mock('../../src/composables/useBackendHealth', () => ({ useBackendHealth: () => ({ robotMapAssignment: ref(true) }) }))
+vi.mock('../../src/composables/useBackendHealth', () => ({
+  useBackendHealth: () => ({ robotMapAssignment: ref(true), registrationAvailable: ref(true) }),
+}))
 vi.mock('../../src/composables/useRobotMqtt', () => ({ useRobotMqtt: () => ({ topicPrefix: () => 'test' }) }))
-vi.mock('../../src/composables/useRiskyAction', () => ({ useRiskyAction: vi.fn() }))
 
 const map = {
   id: 'M', version: 1, width: 15, height: 15, meta: { resolution: 0.1, origin: [0, 0] },
@@ -58,17 +60,27 @@ function poll(patch = {}) {
 }
 
 beforeEach(() => {
+  localStorage.clear()
   sessionStorage.clear()
   pinia = createPinia()
   setActivePinia(pinia)
   fleet = useRobotsStore()
   props = reactive({})
   poll()
+  props.assessment = {
+    assessmentId: 'original-assessment', robotId: robot.id, registrationId: robot.registrationId, fresh: true,
+    mapId: map.id, mapVersion: map.version, mapInstanceId: null,
+    actions: { position: { allowed: true } },
+  }
   const maps = useMapsStore()
   maps.maps = [map]
   maps.load = vi.fn()
   getMap.mockResolvedValue(map)
-  useRiskyAction.mockReturnValue(run => run(false))
+  getRecoveryAssessment.mockImplementation(async () => props.assessment)
+  sendRobotCommand.mockImplementation(async (id, kind, body, requestId) => ({
+    robotId: id, operation: kind.toUpperCase(), registrationId: body.expectedRegistrationId,
+    requestId, commandId: 'op-' + requestId, commandStatus: 'SUCCEEDED',
+  }))
 })
 afterEach(() => {
   app?.unmount()
@@ -144,16 +156,35 @@ it('rechecks assignment in the fleet after a successful GET', async () => {
   expect(dialog.error.value).toMatch(/Assignment changed/)
 })
 
-it('checks registration again before the forced delete', async () => {
-  useRiskyAction.mockReturnValue(async run => {
-    await run(false)
-    poll({ registrationId: 'replacement' })
-    return run(true)
-  })
+it('does not repeat a delete refused by Control', async () => {
+  api.deleteRobot.mockRejectedValueOnce({ status: 409, code: 'ROBOT_BUSY', message: 'Robot busy' })
   const dialog = await open(Configuration)
   await dialog.remove()
   expect(api.deleteRobot).toHaveBeenCalledTimes(1)
-  expect(api.deleteRobot).toHaveBeenCalledWith('R', { force: false })
+  expect(api.deleteRobot).toHaveBeenCalledWith('R', 'original')
+  expect(dialog.error.value).toBe('Robot busy')
+})
+
+it('keeps the original patch and requires separate consent after a changed warning', async () => {
+  useMapsStore().maps.push({ ...map, id: 'B' })
+  const first = { robotId: 'R', registrationId: 'original', configRevision: 4, from: 'M', to: 'B', missionIds: ['m-1'], count: 1 }
+  const next = { ...first, missionIds: ['m-1', 'm-2'], count: 2 }
+  api.updateRobot.mockRejectedValueOnce({ status: 409, code: 'CONFIRMATION_REQUIRED', details: first })
+    .mockRejectedValueOnce({ status: 409, code: 'CONFIRMATION_REQUIRED', details: next })
+    .mockResolvedValueOnce({ ...robot, name: 'Edited', assignedMapId: 'B', configRevision: 5 })
+  const dialog = await open(Configuration)
+  dialog.assignedMapId.value = 'B'
+  dialog.name.value = 'Edited'
+  await dialog.save()
+  expect(fleet.byId.get('R').assignedMapId).toBe('M')
+  expect(dialog.warning.value.details).toEqual(first)
+  await dialog.confirmAssignment()
+  expect(api.updateRobot).toHaveBeenNthCalledWith(2, 'R', { assignedMapId: 'B', name: 'Edited', confirmMapChange: first }, 'original')
+  expect(dialog.warning.value.details).toEqual(next)
+  expect(fleet.byId.get('R').assignedMapId).toBe('M')
+  await dialog.confirmAssignment()
+  expect(api.updateRobot).toHaveBeenNthCalledWith(3, 'R', { assignedMapId: 'B', name: 'Edited', confirmMapChange: next }, 'original')
+  expect(fleet.byId.get('R')).toMatchObject({ assignedMapId: 'B', mapId: 'M', configRevision: 5 })
 })
 
 it.each(['save', 'remove'])('ignores a late %s result after a registration change', async action => {
@@ -177,7 +208,7 @@ it('cancels a placement if the robot changes while the map is read', async () =>
     return map
   })
   await dialog.submit()
-  expect(api.setPosition).not.toHaveBeenCalled()
+  expect(sendRobotCommand).not.toHaveBeenCalled()
 })
 
 async function reviewMission(robotId = null) {
@@ -217,11 +248,17 @@ it.each([
 ])('checks map and target before placement and automatic assignment — %s', async (_, original, update, calls) => {
   const initial = { ...map, ...original }
   getMap.mockResolvedValue(initial)
+  props.assessment.mapInstanceId = initial.mapInstanceId ?? null
+  getMapApplication.mockResolvedValue({ mapId: initial.id, mapInstanceId: initial.mapInstanceId,
+    savedVersion: initial.version, activeVersion: initial.version, activeRevision: 1,
+    network: { version: initial.version, revision: 1 }, applicationStatus: 'ACTIVE', inputsAvailable: true })
   const placement = await open(Placement)
   placement.choose('P')
   getMap.mockResolvedValue({ ...initial, ...update })
   await placement.submit()
-  expect(api.setPosition).toHaveBeenCalledTimes(calls)
+  await nextTick()
+  await nextTick()
+  expect(sendRobotCommand).toHaveBeenCalledTimes(calls)
   app.unmount()
 
   getMap.mockResolvedValue(initial)

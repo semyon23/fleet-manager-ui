@@ -68,6 +68,7 @@ const ReportedLoad = z.object({
   massKg: z.number().finite().nonnegative().optional().catch(undefined),
 })
 export const RobotStatusV2 = z.object({
+  registrationId: z.string().nullish(),
   connection: z.string(),                  // UNKNOWN | ONLINE | OFFLINE | HIBERNATING | CONNECTION_BROKEN | STALE
   operatingMode: z.string(),
   pose: z.object({ x: z.number(), y: z.number(), theta: z.number(), mapId: z.string() }).nullable(),
@@ -92,6 +93,7 @@ export const RobotStatusV2 = z.object({
 export const RobotV2 = z.object({
   id: z.string(),
   registrationId: z.string().nullish(),
+  configRevision: z.number().int().nonnegative().optional(),
   name: z.string(),
   manufacturer: z.string(),
   serialNumber: z.string(),
@@ -114,18 +116,21 @@ export const RegisterRobotRequest = z.object({
   manufacturer: z.string().min(1),
   serialNumber: z.string().min(1),
   labels: z.record(z.string(), z.string()).optional(),
-  assignedMapId: z.string().min(1).optional(),
+  assignedMapId: z.string().min(1),
 })
 
 // Внутренний робот, который ест UI (таблица, карта, дашборд). Строится из RobotV2.
 // Состояние для цвета и фильтров — availability.state (lib/availability.js).
 export function toViewRobot(r) {
-  const s = r.status
+  const observationMismatch = r.status?.registrationId != null && r.status.registrationId !== r.registrationId
+  const s = observationMismatch ? null : r.status
   const power = s?.lastStateAt ? s.power : null
   const loadsReported = s?.loadsObserved !== false && Array.isArray(s?.loads)
   return {
     id: r.id,
     registrationId: r.registrationId,
+    observedRegistrationId: s?.registrationId ?? null,
+    configRevision: r.configRevision,
     name: r.name,
     manufacturer: r.manufacturer,
     serialNumber: r.serialNumber,
@@ -136,7 +141,7 @@ export function toViewRobot(r) {
     range: power?.range ?? null,
     lifecycle: r.lifecycle,
     model: `${r.manufacturer} · ${r.serialNumber}`,
-    availability: r.availability,          // { state, reasons } или null
+    availability: observationMismatch ? null : r.availability,
     connection: s?.connection || 'UNKNOWN',
     // Keep the measured value for comparison with the robot's own thresholds.
     battery: power?.stateOfCharge ?? null,
@@ -223,6 +228,7 @@ export const MissionEventList = z.object({ items: z.array(MissionEvent) })
 const RoutePart = z.object({ nodes: z.array(z.string()), edges: z.array(z.string()) })
 export const RobotRoute = z.object({
   robotId: z.string(),
+  registrationId: z.string().nullish(),
   mapId: z.string(),
   mapVersion: z.number().int().nullish(),
   mapInstanceId: z.string().nullish(),

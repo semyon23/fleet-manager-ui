@@ -63,7 +63,7 @@
 
 Интерфейс не повторяет команды автоматически. После перезагрузки вкладки локальная история ожидания сбрасывается. Сверьте текущее состояние робота и журнал.
 
-[Список API для подключения Web](docs/FMS_CONTROL_REQUIREMENTS.md#api-inventory) содержит действующие методы Control и Database, настройки шлюза и MQTT, недостающие данные и порядок стендовой проверки.
+[Подключение к FMS Control 15.7](docs/FMS_CONTROL_REQUIREMENTS.md#api-inventory) описывает методы, проверку регистрации, применение карт, квитанции команд и сценарии приёмки.
 
 ## Карты
 
@@ -139,4 +139,4 @@ npm run test:e2e                # Playwright запускает сервер п�
 
 **Стек** — JavaScript, Vue 3, Pinia, Vue Router, Vite, Naive UI, Tailwind CSS, v-network-graph, MQTT.js, Zod.
 
-[Контракт REST API](docs/API_CONTRACT.md) · [Настройка Mosquitto](docs/MOSQUITTO_SETUP.md) · [Требования к FMS Control](docs/FMS_CONTROL_REQUIREMENTS.md#api-gaps) · [Контекст аварии](docs/FMS_SERVER_REQUIREMENTS.md) · [VDA 5050](docs/VDA5050_EN.md)
+[Контракт REST API v2](docs/API_CONTRACT.md) · [Настройка Mosquitto](docs/MOSQUITTO_SETUP.md) · [Интеграция с FMS Control 15.7](docs/FMS_CONTROL_REQUIREMENTS.md#api-inventory) · [Контекст аварии](docs/FMS_SERVER_REQUIREMENTS.md) · [VDA 5050](docs/VDA5050_EN.md)

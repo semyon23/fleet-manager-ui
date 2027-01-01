@@ -1,196 +1,204 @@
 // @vitest-environment jsdom
-import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
-import { createPinia, setActivePinia, disposePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import { ApiError } from '../../src/api/client'
+import { getRecoveryAssessment, getRobotCommand, sendRobotCommand } from '../../src/api/operatorCommands'
+import { listRobots } from '../../src/api/robots'
 import { useRobotCommands } from '../../src/stores/robotCommands'
 import { useRobotsStore } from '../../src/stores/robots'
-import { useMapsStore } from '../../src/stores/maps'
-import { pauseRobot, resumeRobot, setPosition, listRobots } from '../../src/api/robots'
 
-vi.mock('../../src/api/robots', () => ({
-  pauseRobot: vi.fn(), resumeRobot: vi.fn(), setPosition: vi.fn(), listRobots: vi.fn(),
+vi.mock('../../src/api/operatorCommands', () => ({
+  getRecoveryAssessment: vi.fn(), getRobotCommand: vi.fn(), sendRobotCommand: vi.fn(),
 }))
+vi.mock('../../src/api/robots', () => ({ listRobots: vi.fn() }))
 
-const time = Date.parse('2026-12-30T12:00:00Z')
+const time = Date.parse('2027-01-01T10:00:00Z')
 const at = offset => new Date(time + offset).toISOString()
 const robot = (patch = {}) => ({
-  id: 'R1', manufacturer: 'KTC', serialNumber: '01', createdAt: at(-5000), lifecycle: 'ACTIVE',
-  assignedMapId: 'WH', mapId: 'WH', connection: 'ONLINE', paused: false, lastStateAt: at(-1000), ...patch,
+  id: 'R1', registrationId: 'reg-1', manufacturer: 'KTC', serialNumber: '01', createdAt: at(-5000),
+  lifecycle: 'ACTIVE', assignedMapId: 'WH', mapId: 'WH', connection: 'ONLINE', paused: false, lastStateAt: at(-1000), ...patch,
 })
-const target = { command: { mapId: 'WH', nodeId: 'P1' }, expected: { x: 2, y: 3 }, mapVersion: 4 }
+const permitted = { allowed: true, reasonCode: null }
+const assessment = (r = robot(), patch = {}) => ({
+  robotId: r.id, registrationId: r.registrationId, assessmentId: 'control/reg-1/hall-8/recovery',
+  fresh: true, stage: 'READY', mapId: 'WH', mapVersion: 8, mapInstanceId: 'floor-1',
+  actions: { pause: permitted, resume: permitted, position: permitted }, ...patch,
+})
+const target = {
+  command: { mapId: 'WH', nodeId: 'P1', theta: 1.5 }, expected: { x: 2, y: 3, theta: 1.5 }, mapVersion: 8, mapInstanceId: 'floor-1',
+}
+const receipt = (entry, commandStatus, patch = {}) => ({
+  robotId: entry.id, registrationId: entry.registrationId, operation: entry.kind.toUpperCase(),
+  requestId: entry.requestId, commandId: 'op-' + entry.requestId, commandStatus, ...patch,
+})
+
 let pinia, fleet, commands
 
+function start(robots = [robot()]) {
+  pinia = createPinia()
+  setActivePinia(pinia)
+  fleet = useRobotsStore()
+  fleet.mergeRobots(robots)
+  commands = useRobotCommands()
+}
+
+async function flush() { await vi.advanceTimersByTimeAsync(1) }
+
 async function poll(...robots) {
-  listRobots.mockResolvedValueOnce(robots)
+  listRobots.mockResolvedValue(robots)
   await fleet.pollOnce()
   await nextTick()
 }
 
+function send(kind, destination, selected = robot()) {
+  return commands.send(selected, kind, destination, assessment(selected))
+}
+
 beforeEach(() => {
+  localStorage.clear()
   vi.useFakeTimers()
   vi.setSystemTime(time)
-  pinia = createPinia()
-  setActivePinia(pinia)
-  fleet = useRobotsStore()
-  fleet.mergeRobots([robot()])
-  commands = useRobotCommands()
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  getRecoveryAssessment.mockImplementation(async (id, registrationId) => assessment({ id, registrationId }))
+  sendRobotCommand.mockImplementation(async (id, kind, body, requestId) =>
+    receipt({ id, kind, registrationId: body.expectedRegistrationId, requestId }, 'SENT'))
+  getRobotCommand.mockRejectedValue(new ApiError(404, 'NOT_FOUND', 'Unknown command'))
+  listRobots.mockResolvedValue([robot()])
+  start()
 })
-afterEach(() => {
+afterEach(async () => {
+  await vi.dynamicImportSettled()
   disposePinia(pinia)
   vi.resetAllMocks()
+  vi.restoreAllMocks()
   vi.useRealTimers()
 })
 
-describe('Operator commands', () => {
-  it('reserves one request per robot before POST settles and accepts independent commands', async () => {
-    let done
-    pauseRobot.mockImplementationOnce(() => new Promise(resolve => { done = resolve }))
-    const r2 = robot({ id: 'R2', serialNumber: '02', paused: true })
-    fleet.addRobot(r2)
-    const entry = commands.send(robot(), 'pause')
-    expect(entry.phase).toBe('sending')
-    expect(commands.send(robot(), 'pause')).toBeNull()
-    expect(commands.send(robot(), 'position', target)).toBeNull()
-    commands.send(r2, 'resume')
-    expect(resumeRobot).toHaveBeenCalledWith('R2')
-    expect(pauseRobot).toHaveBeenCalledTimes(1)
-    expect(setPosition).not.toHaveBeenCalled()
-    done()
-    await nextTick()
+describe('Operator command receipts', () => {
+  it('creates one durable key and sends assessment, registration and map preconditions', async () => {
+    const entry = send('position', target)
+    expect(entry.phase).toBe('checking')
+    expect(send('position', target)).toBeNull()
+    await flush()
+    expect(entry.requestId).toMatch(/^[a-f0-9-]{36}$/)
+    expect(sendRobotCommand).toHaveBeenCalledExactlyOnceWith('R1', 'position', {
+      expectedRegistrationId: 'reg-1', expectedAssessmentId: assessment().assessmentId,
+      mapId: 'WH', nodeId: 'P1', theta: 1.5, expectedMapVersion: 8, expectedMapInstanceId: 'floor-1',
+    }, entry.requestId)
+    expect(entry.commandId).toBe('op-' + entry.requestId)
     expect(entry.phase).toBe('waiting')
-    await poll(robot({ paused: true, lastStateAt: at(0) }), r2)
-    expect(entry.phase).toBe('observed')
-    expect(commands.entries.get('R2').phase).toBe('waiting')
-    await vi.advanceTimersByTimeAsync(8000)
-    expect(commands.entries.has('R1')).toBe(false)
   })
 
-  it('ignores a GET started before the click and earlier, reused or future State timestamps', async () => {
-    listRobots.mockResolvedValueOnce([robot({ paused: true, lastStateAt: at(0) })])
-    const earlier = fleet.pollOnce()
-    const entry = commands.send(robot(), 'pause')
-    await earlier
-    expect(entry.phase).toBe('waiting')
-    for (const offset of [-1000, -50, 3400]) {
-      await poll(robot({ paused: true, lastStateAt: at(offset) }))
-      expect(entry.phase).toBe('waiting')
-    }
-    await poll(robot({ lastStateAt: at(0) }))
-    await poll(robot({ paused: true, lastStateAt: at(0) }))
-    expect(entry.phase).toBe('waiting')
-    await poll(robot({ paused: true, lastStateAt: at(1) }))
-    expect(entry.phase).toBe('observed')
+  it('rechecks the reviewed assessment and refuses a changed map or registration before POST', async () => {
+    getRecoveryAssessment.mockResolvedValueOnce(assessment(robot(), { mapVersion: 9 }))
+    const entry = send('position', target)
+    await flush()
+    expect(entry.phase).toBe('rejected')
+    expect(entry.message).toMatch(/map changed/)
+    getRecoveryAssessment.mockResolvedValueOnce(assessment(robot({ registrationId: 'replacement' })))
+    expect(send('pause')).toBeTruthy()
+    await flush()
+    expect(sendRobotCommand).not.toHaveBeenCalled()
   })
 
-  it('requires fresh REST State for Resume and Place, while Pause remains available', () => {
-    const stale = robot({ lastStateAt: at(-30000) })
-    fleet.mergeRobots([stale])
-    expect(commands.send(stale, 'position', target)).toBeNull()
-    const paused = { ...stale, paused: true }
-    fleet.mergeRobots([paused])
-    expect(commands.send(paused, 'resume')).toBeNull()
-    fleet.mergeRobots([stale])
-    expect(commands.send(stale, 'pause').phase).toBe('sending')
+  it('requires server permission, fresh State, and a matching registration', () => {
+    const denied = assessment(robot(), { fresh: false, stage: 'AWAITING_STATE' })
+    expect(commands.send(robot(), 'pause', null, denied)).toBeNull()
+    expect(commands.send(robot(), 'pause', null, assessment(robot({ registrationId: 'other' })))).toBeNull()
+    expect(send('pause', null, robot({ registrationId: null }))).toBeNull()
+    expect(sendRobotCommand).not.toHaveBeenCalled()
   })
 
-  it('waits for the target map to localize an unplaced robot and ignores MQTT coordinates', async () => {
-    const unplaced = robot({ mapId: null, localized: false })
-    fleet.mergeRobots([unplaced])
-    const entry = commands.send(unplaced, 'position', target)
-    const here = robot({ localized: true, lastNodeId: 'P1', lastStateAt: at(0), statePose: { mapId: 'WH', x: 2, y: 3, theta: 0 } })
-    await poll({ ...here, lastNodeId: 'P2' })
-    fleet.applyTelemetry('R1', { mapId: 'WH', x: 2, y: 3, positionInitialized: true })
-    await nextTick()
+  it('does not confirm execution from a matching State or an ACK', async () => {
+    const entry = send('pause')
+    await flush()
+    await flush()
+    await poll(robot({ paused: true, lastStateAt: at(2) }))
+    expect(fleet.lastPollError).toBeNull()
+    expect(fleet.pollApplied).toBeGreaterThan(entry.afterPoll)
+    expect(Date.parse(fleet.byId.get('R1').lastStateAt)).toBeGreaterThan(entry.sentAt)
+    expect(entry.observation).toBe('Robot reports paused')
     expect(entry.phase).toBe('waiting')
-    await poll({ ...here, lastStateAt: at(1) })
-    expect(entry.message).toBe('Localized at P1 · Offset 0.00 m')
-    expect(setPosition).toHaveBeenCalledTimes(1)
+    getRobotCommand.mockResolvedValueOnce(receipt(entry, 'ACKNOWLEDGED', { actionId: 'a1' }))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(entry.receipt.commandStatus).toBe('ACKNOWLEDGED')
+    expect(commands.blocked(robot(), 'resume')).toBe(true)
+    getRobotCommand.mockResolvedValueOnce(receipt(entry, 'SUCCEEDED', { actionId: 'a1' }))
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(entry.phase).toBe('succeeded')
+    expect(entry.receipt.actionId).toBe('a1')
+    expect(commands.blocked(robot(), 'resume')).toBe(false)
   })
 
-  it.each([{ mapId: 'WH-2' }, { assignedMapId: 'WH-2' }])('invalidates old context on %j even if it changes back', async patch => {
-    const entry = commands.send(robot(), 'pause')
-    await poll(robot(patch))
-    await poll(robot({ paused: true, lastStateAt: at(0) }))
+  it('treats a successful first response and a rejected receipt as terminal', async () => {
+    sendRobotCommand.mockImplementationOnce(async (id, kind, body, requestId) =>
+      receipt({ id, kind, registrationId: body.expectedRegistrationId, requestId }, 'SUCCEEDED'))
+    const entry = send('pause')
+    await flush()
+    expect(entry.phase).toBe('succeeded')
+    sendRobotCommand.mockImplementationOnce(async (id, kind, body, requestId) => {
+      const result = receipt({ id, kind, registrationId: body.expectedRegistrationId, requestId }, 'REJECTED')
+      throw new ApiError(409, 'INVALID_STATE', 'Robot unavailable', undefined, result)
+    })
+    const rejected = send('pause')
+    await flush()
+    expect(rejected.phase).toBe('rejected')
+    expect(rejected.commandId).toContain(rejected.requestId)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(getRobotCommand).not.toHaveBeenCalled()
+  })
+
+  it('restores a lost response by the same key across reload, including a temporary 404', async () => {
+    sendRobotCommand.mockRejectedValueOnce(new ApiError(0, 'TIMEOUT', 'Lost response'))
+    const entry = send('position', target)
+    await flush()
     expect(entry.phase).toBe('unknown')
-    expect(entry.message).toContain('Map changed')
+    const key = entry.requestId
+    disposePinia(pinia)
+    getRobotCommand.mockClear()
+    getRobotCommand.mockRejectedValueOnce(new ApiError(404, 'NOT_FOUND', 'Still pending'))
+    getRobotCommand.mockResolvedValueOnce(receipt(entry, 'SUCCEEDED'))
+    start()
+    await flush()
+    expect(getRobotCommand).toHaveBeenCalledWith(expect.objectContaining({ requestId: key }))
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(commands.entries.get('R1').phase).toBe('succeeded')
+    expect(sendRobotCommand).toHaveBeenCalledOnce()
   })
 
-  it('keeps Pause available if the robot starts moving during placement', async () => {
-    const entry = commands.send(robot(), 'position', target)
-    const moving = robot({ driving: true, lastStateAt: at(0) })
-    await poll(moving)
+  it('ignores a mismatched receipt and never attaches an old command to a replacement', async () => {
+    const entry = send('pause')
+    await flush()
+    getRobotCommand.mockResolvedValueOnce(receipt(entry, 'SUCCEEDED', { registrationId: 'other' }))
+    await vi.advanceTimersByTimeAsync(2000)
     expect(entry.phase).toBe('unknown')
-    expect(commands.send(moving, 'position', target)).toBeNull()
-    expect(commands.send(moving, 'pause').phase).toBe('sending')
-    expect(pauseRobot).toHaveBeenCalledTimes(1)
-  })
-
-  it('does not apply an old placement to a new map version', async () => {
-    const entry = commands.send(robot(), 'position', target)
-    useMapsStore().maps = [{ id: 'WH', version: 5 }]
-    await nextTick()
-    expect(entry.phase).toBe('unknown')
-  })
-
-  it('keeps a pending command only for the matching registration ID', async () => {
-    const original = robot({ registrationId: 'reg-1' })
-    await poll(original)
-    const entry = commands.send(original, 'pause')
-    await poll(original)
-    expect(commands.entries.get(original.id)).toBe(entry)
+    expect(entry.receipt.commandStatus).toBe('SENT')
     await poll(robot({ registrationId: 'reg-2' }))
     expect(commands.entries.size).toBe(0)
-    expect(commands.send(original, 'pause')).toBeNull()
-    expect(pauseRobot).toHaveBeenCalledTimes(1)
-  })
-
-  it('ignores a late response for a previous registration with the same id', async () => {
-    let done
-    pauseRobot.mockImplementationOnce(() => new Promise(resolve => { done = resolve }))
-    commands.send(robot(), 'pause')
-    const replacement = robot({ createdAt: at(-100), paused: true })
-    await poll(replacement)
-    expect(commands.entries.has('R1')).toBe(false)
-    const current = commands.send(replacement, 'resume')
-    done()
-    await nextTick()
-    expect(commands.entries.get('R1')).toBe(current)
-    expect(current.message).toContain('Resume sent')
-    fleet.removeRobot('R1', fleet.byId.get('R1'))
-    await nextTick()
+    disposePinia(pinia)
+    start([robot({ registrationId: 'reg-2' })])
+    await flush()
     expect(commands.entries.size).toBe(0)
   })
 
-  it.each(['REST', 'robot'])('does not attribute an observation after %s loss to a previous request', async source => {
-    let done
-    pauseRobot.mockImplementationOnce(() => new Promise(resolve => { done = resolve }))
-    const entry = commands.send(robot(), 'pause')
-    if (source === 'REST') {
-      listRobots.mockRejectedValueOnce(new Error('offline'))
-      await fleet.pollOnce()
-    } else fleet.applyTelemetry('R1', { connection: 'OFFLINE' })
-    await nextTick()
+  it('pauses reads in a hidden tab and keeps an unknown outcome after the deadline', async () => {
+    const entry = send('pause')
+    await flush()
+    const hidden = Object.getOwnPropertyDescriptor(document, 'hidden').get
+    hidden.mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(61_000)
+    expect(getRobotCommand).not.toHaveBeenCalled()
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
     expect(entry.phase).toBe('unknown')
-    commands.dismiss('R1')
-    expect(commands.blocked(robot(), 'pause')).toBe(true)
-    await poll(robot({ paused: true, lastStateAt: at(0) }))
-    done()
-    await nextTick()
-    expect(entry.phase).toBe('unknown')
-    commands.dismiss('R1')
-    expect(commands.entries.size).toBe(0)
-    expect(pauseRobot).toHaveBeenCalledTimes(1)
-  })
-
-  it.each([1, 30])('times out at two fleet intervals, minimum 15 s, without another request (%i s)', async seconds => {
-    fleet.pollSeconds = seconds
-    const entry = commands.send(robot(), 'pause')
-    await vi.advanceTimersByTimeAsync(Math.max(15000, seconds * 2000) - 1)
-    expect(entry.phase).toBe('waiting')
-    await vi.advanceTimersByTimeAsync(1)
-    expect(entry.phase).toBe('unknown')
-    expect(commands.send(robot(), 'pause')).toBeNull()
-    expect(pauseRobot).toHaveBeenCalledTimes(1)
-    expect(listRobots).not.toHaveBeenCalled()
+    expect(entry.nextRead).toBeNull()
+    expect(sendRobotCommand).toHaveBeenCalledOnce()
+    getRobotCommand.mockResolvedValueOnce(receipt(entry, 'FAILED', { reasonCode: 'ACTION_FAILED' }))
+    commands.readAgain('R1')
+    await flush()
+    expect(entry.phase).toBe('failed')
   })
 })

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, toRaw } from 'vue'
+import { computed, ref, shallowRef, toRaw, watch } from 'vue'
 import { useRobotsStore } from '../../stores/robots'
 import { useRobotCommands } from '../../stores/robotCommands'
 import { usePositionStatus } from '../../composables/usePositionStatus'
@@ -17,6 +17,9 @@ import FleetStatusTag from '../FleetStatusTag.vue'
 import DiagnosticsPanel from '../robots/DiagnosticsPanel.vue'
 import CommandStatus from '../robots/CommandStatus.vue'
 import { useBackendHealth } from '../../composables/useBackendHealth'
+import { useOperatorAssessment } from '../../composables/useOperatorAssessment'
+import { assessmentIssue } from '../../lib/operatorCommand'
+import { getRouteAssessment } from '../../api/operatorCommands'
 import { assignmentLocked, displayMapId, mapMismatch } from '../../lib/robotMaps'
 import PlaceRobotDialog from '../PlaceRobotDialog.vue'
 
@@ -38,7 +41,28 @@ defineEmits(['locate'])
 const alarms = useAlarmsStore()
 const robots = useRobotsStore()
 const commands = useRobotCommands()
-const command = computed(() => commands.entries.get(props.robot.id))
+const command = computed(() => {
+  const entry = commands.entries.get(props.robot.id)
+  return entry?.registrationId === props.robot.registrationId ? entry : null
+})
+const { assessment, result: recovery, refresh: refreshAssessment } = useOperatorAssessment(() => props.robot)
+const ready = kind => !assessmentIssue(props.robot, kind, assessment.value)
+const assessedAction = computed(() => props.robot.paused ? 'resume' : 'pause')
+const routeAssessment = shallowRef(null)
+const routeKey = computed(() => assessment.value && [assessment.value.assessmentId, props.robot.track, props.robot.mission].join('|'))
+watch(routeKey, () => { routeAssessment.value = null })
+
+async function checkRouteAssessment() {
+  const key = routeKey.value
+  if (!key || !props.robot.mission || routeAssessment.value?.loading) return
+  routeAssessment.value = { loading: true }
+  try {
+    const data = await getRouteAssessment(props.robot.id, props.robot.mission)
+    if (key === routeKey.value) routeAssessment.value = { data }
+  } catch (error) {
+    if (key === routeKey.value) routeAssessment.value = { error: error.message }
+  }
+}
 const { now } = usePositionStatus()
 const position = computed(() => positionInfo(toRaw(props.robot), now.value.getTime(), robots.pollSeconds))
 const active = computed(() => alarms.activeByRobot.get(props.robot.id)?.items ?? [])
@@ -166,10 +190,10 @@ const placing = ref(false)
 
   <section>
     <h3>{{ stale || position?.stale ? 'Last known position' : 'Position' }}</h3>
-    <template v-if="mapMismatch(robot)">
-      <p class="mismatch">Map mismatch · Check the robot’s location before assigning a mission.</p>
+    <template v-if="mapMismatch(robot) || (robot.assignedMapId && !robot.mapId)">
+      <p v-if="mapMismatch(robot)" class="mismatch">Map mismatch · Check the robot’s location before assigning a mission.</p>
       <div class="line"><span>Assigned map</span><span>{{ robot.assignedMapId }}</span></div>
-      <div class="line"><span>Current map</span><span>{{ robot.mapId }}</span></div>
+      <div class="line"><span>Current map</span><span>{{ robot.mapId || 'No report' }}</span></div>
     </template>
     <div v-else class="line">
       <span>Map</span>
@@ -189,14 +213,35 @@ const placing = ref(false)
 
   <div class="actions">
     <NButton v-if="!attention || attention.alarmId" size="small" @click="diagnostics = 'overview'">Diagnostics</NButton>
-    <slot name="actions" />
-    <NButton size="small" :disabled="stale || assignmentLocked(robot) || robot.lifecycle !== 'ACTIVE' || commands.blocked(robot, 'position')" @click="placing = true">Place on node</NButton>
+    <slot name="actions" :assessment="assessment" :ready="ready" />
+    <NButton size="small" :disabled="stale || assignmentLocked(robot) || robot.lifecycle !== 'ACTIVE' ||
+             commands.blocked(robot, 'position') || !ready('position')" @click="placing = true">Place on node</NButton>
   </div>
-  <CommandStatus v-if="command && !placing" :entry="command" dismissible @dismiss="commands.dismiss(robot.id)" />
+  <CommandStatus v-if="command && !placing" :entry="command" dismissible
+    @dismiss="commands.dismiss(robot.id)" @recheck="commands.readAgain(robot.id)" />
+  <details v-if="robot.registrationId" class="command-warning">
+    <summary>Command readiness · {{ assessment?.stage || (recovery.error ? 'Unavailable' : 'Checking…') }}</summary>
+    <p v-if="recovery.error">{{ recovery.error }}</p>
+    <template v-if="assessment">
+      <p>{{ assessment.fresh ? 'Fresh State' : 'Waiting for fresh State' }}</p>
+      <p v-if="!ready(assessedAction)">{{ assessedAction === 'pause' ? 'Pause' : 'Resume' }} · {{ assessment.actions[assessedAction].reasonCode || 'Unavailable' }}</p>
+      <p v-if="!ready('position')">Position · {{ assessment.actions.position.reasonCode || 'Unavailable' }}</p>
+      <button v-if="robot.mission" class="jump" :disabled="routeAssessment?.loading" @click="checkRouteAssessment">
+        Check route recovery
+      </button>
+      <p v-if="routeAssessment?.loading">Checking the mission route…</p>
+      <p v-else-if="routeAssessment?.data">
+        {{ routeAssessment.data.granted ? 'Route confirmed' : 'Route unavailable' }} ·
+        {{ routeAssessment.data.reasonCode || routeAssessment.data.reason }}
+      </p>
+      <p v-else-if="routeAssessment"> {{ routeAssessment.error || 'Route assessment unavailable' }} </p>
+    </template>
+    <button class="jump" @click="refreshAssessment">Refresh assessment</button>
+  </details>
   <p v-if="stale" class="command-warning">
     {{ robot.paused ? 'Resume and placement require' : 'Placement requires' }} a new robot state.
   </p>
-  <PlaceRobotDialog v-if="placing" :robot="robot" @close="placing = false" />
+  <PlaceRobotDialog v-if="placing" :robot="robot" :assessment="assessment" @close="placing = false" />
   <NModal :show="!!diagnostics" preset="card" :title="'Diagnostics · ' + robot.id"
           style="width: min(790px, 96vw)" :bordered="true" @update:show="v => !v && (diagnostics = '')">
     <DiagnosticsPanel v-if="diagnostics" :initial-tab="diagnostics" :robot="robot" :snapshot="snapshot"

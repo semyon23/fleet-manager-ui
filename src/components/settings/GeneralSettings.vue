@@ -1,31 +1,23 @@
 <script setup>
-import { ref } from 'vue'
-import { NButton, NRadioButton, NRadioGroup, NSwitch } from 'naive-ui'
+import { NButton, NRadioButton, NRadioGroup } from 'naive-ui'
 import { version } from '../../../package.json'
 import { FLEET_INTERVALS, useRobotsStore } from '../../stores/robots'
 import { MISSION_INTERVALS, missionSeconds, setMissionSeconds } from '../../composables/useMissionPolling'
 import { EVENT_INTERVALS, eventSeconds, setEventSeconds } from '../../composables/useEventPolling'
 import { useTheme } from '../../composables/useTheme'
-import { askBeforeRisky, setAskBeforeRisky } from '../../composables/useRiskyAction'
 
 const robots = useRobotsStore()
 const { mode, setMode } = useTheme()
-const ask = ref(askBeforeRisky())
 const intervals = [
   { id: 'fleet', title: 'Robots', choices: FLEET_INTERVALS, read: () => robots.pollSeconds, set: robots.setPollSeconds },
   { id: 'mission', title: 'Missions', choices: MISSION_INTERVALS, read: () => missionSeconds.value, set: setMissionSeconds },
   { id: 'events', title: 'Events', choices: EVENT_INTERVALS, read: () => eventSeconds.value, set: setEventSeconds },
 ]
-function confirmRisk(value) {
-  ask.value = value
-  setAskBeforeRisky(value)
-}
 function restore() {
   setMode('dark')
   robots.setPollSeconds(5)
   setMissionSeconds(3)
   setEventSeconds(5)
-  confirmRisk(true)
 }
 </script>
 
@@ -47,13 +39,6 @@ function restore() {
         <NRadioButton v-for="seconds in group.choices" :key="seconds" :value="seconds">{{ seconds }} s</NRadioButton>
       </NRadioGroup>
     </div>
-  </section>
-  <section class="setting-block setting-line">
-    <div>
-      <h3>Ask before risky actions</h3>
-      <p>Confirm server warnings before deleting a busy robot or saving a map with conflicts.</p>
-    </div>
-    <NSwitch :value="ask" aria-label="Ask before risky actions" size="small" @update:value="confirmRisk" />
   </section>
   <div class="setting-line">
     <p>COMPASS Fleet Manager System · v{{ version }}</p>

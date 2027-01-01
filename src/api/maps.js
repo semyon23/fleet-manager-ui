@@ -1,5 +1,5 @@
 import { request, getMockMode, withMockDelay } from './client'
-import { MapDocument, MapSummaryList } from '../schemas/maps'
+import { MapApplication, MapDocument, MapSummaryList } from '../schemas/maps'
 import * as mocks from './mocks/maps.mock'
 
 /**
@@ -26,6 +26,12 @@ export async function getMap(id) {
 
 // force: сохранить, несмотря на последствия (409 CONFIRMATION_REQUIRED, контракт 6.3)
 const forceQuery = (force) => (force ? { force: 'true' } : undefined)
+const path = id => `/fms/maps/${encodeURIComponent(id)}`
+
+export async function getMapApplication(map) {
+  const query = { version: map.version, expectedMapInstanceId: map.mapInstanceId }
+  return request('GET', path(map.id) + '/application', { query, schema: MapApplication })
+}
 
 export async function createMap(payload, { force = false } = {}) {
   if (getMockMode()) return withMockDelay(mocks.createMap(payload))
@@ -37,7 +43,8 @@ export async function updateMap(id, patch, { force = false } = {}) {
   return request('PATCH', `/fms/maps/${encodeURIComponent(id)}`, { body: patch, query: forceQuery(force), schema: MapDocument })
 }
 
-export async function deleteMap(id) {
+export async function deleteMap(id, { mapInstanceId, version }) {
   if (getMockMode()) return withMockDelay(mocks.deleteMap(id))
-  return request('DELETE', `/fms/maps/${encodeURIComponent(id)}`)
+  const query = { expectedMapInstanceId: mapInstanceId, expectedMapVersion: version }
+  return request('DELETE', path(id), { query })
 }

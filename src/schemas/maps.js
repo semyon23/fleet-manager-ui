@@ -120,3 +120,66 @@ export const MapDocument = MapEntity.extend({
 // GET /fms/maps — без графа и картинки: полную карту UI берёт GET /fms/maps/:id
 export const MapSummary = MapEntity.omit({ pgmDataUrl: true, waypoints: true, edges: true, zones: true }).passthrough()
 export const MapSummaryList = z.array(MapSummary)
+
+const Revisions = z.object({ version: z.number().int().positive(), revision: z.number().int().nonnegative() })
+const ServerIssue = z.object({
+  objectType: z.string(),
+  objectId: z.string(),
+  field: z.string(),
+  code: z.string(),
+  severity: z.string(),
+  relatedId: z.string().optional(),
+  approachId: z.string().optional(),
+})
+const NetworkNode = z.object({
+  id: z.string(),
+  allowsStop: z.boolean(),
+  allowsDestination: z.boolean(),
+  allowsRotation: z.boolean(),
+  throughTraffic: z.boolean(),
+  stopReason: z.string().optional(),
+})
+const NetworkEdge = z.object({
+  id: z.string(),
+  from: z.string(),
+  to: z.string(),
+  passageIndex: z.number().int().nonnegative(),
+  edgeLimitMps: z.number().nullable(),
+  zoneLimitMps: z.number().nullable(),
+  staticLimitMps: z.number().nullable(),
+  limitingZoneIds: z.array(z.string()),
+})
+const DirectedPath = z.object({ from: z.string(), to: z.string(), edgeIds: z.array(z.string()) })
+const Network = Revisions.extend({
+  nodes: z.array(NetworkNode).default([]),
+  edges: z.array(NetworkEdge.passthrough()).default([]),
+  transitions: z.array(DirectedPath).default([]),
+  passages: z.array(DirectedPath).default([]),
+  sections: z.array(z.object({
+    id: z.string().nullable(), start: z.string().optional(), end: z.string().optional(), mode: z.string(),
+    minimumGapM: z.number(), maxRobots: z.number().nullable(),
+    passages: z.array(z.object({ passageIndex: z.number().int().nonnegative(), forward: z.boolean() })),
+  })).default([]),
+})
+
+export const MapApplication = z.object({
+  mapId: z.string(),
+  mapInstanceId: z.string().min(1),
+  savedVersion: z.number().int().positive(),
+  activeVersion: z.number().int().positive().nullable(),
+  activeRevision: z.number().int().nonnegative().nullable(),
+  applicationStatus: z.enum(['ACTIVE', 'PENDING', 'DRAFT', 'FAILED']),
+  inputsAvailable: z.boolean(),
+  validation: z.object({ version: z.number().int().positive(), status: z.string(), issues: z.array(ServerIssue) }),
+  applicationError: ServerIssue.optional(),
+  supportedRules: z.object({
+    compassNode: z.array(z.number()),
+    compassStation: z.array(z.number()),
+    compassRequirements: z.array(z.number()),
+    zoneTypes: z.array(z.string()),
+    actions: z.string(),
+    manualSections: z.boolean(),
+  }).optional(),
+  network: Network.nullable(),
+  robotConfirmationSupported: z.boolean(),
+})

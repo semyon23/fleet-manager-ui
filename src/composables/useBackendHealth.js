@@ -49,6 +49,7 @@ async function pingOnce() {
   } catch (e) {
     if (pending !== controller) return
     latencyMs.value = null
+    robotMapAssignment.value = null
     missionLoadRequirements.value = false
     services.value = null
     failStreak++
@@ -80,6 +81,9 @@ const labels = { online:'Connected', offline:'Not connected', mock:'Local mocks'
 export function useBackendHealth() {
   return {
     robotMapAssignment: readonly(robotMapAssignment),
+    registrationAvailable: computed(() => robotMapAssignment.value === true &&
+      services.value?.control !== 'Offline' && services.value?.database !== 'Offline' &&
+      services.value?.dispatch !== 'Offline'),
     missionLoadRequirements: readonly(missionLoadRequirements),
     state: readonly(state), latencyMs: readonly(latencyMs),
     lastCheckedAt: readonly(lastCheckedAt), lastSuccessAt: readonly(lastSuccessAt),

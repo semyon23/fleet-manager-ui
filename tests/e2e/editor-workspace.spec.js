@@ -942,7 +942,7 @@ test('Traffic on a narrow panel survives a lost save response and a reload', asy
   await interceptPatch(page, map.id, r => r.abort('failed'))
   await page.locator('.studio-save').click()
   await button(page,'Confirm save').click()
-  await expect(page.getByText(/Save failed/)).toBeVisible()
+  await expect(page.getByText('Save unconfirmed. Compare the published version before saving again.')).toBeVisible()
   await page.reload()
   await expect(nodes.nth(1).locator('[data-usage=transit]')).toHaveCount(1)
   await save(page)

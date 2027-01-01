@@ -112,8 +112,11 @@ export function registerRobot({ id, name, manufacturer, serialNumber, labels, as
     throw new ApiError(409, 'ALREADY_EXISTS', 'robot_id or manufacturer + serial_number already registered')
   }
   const now = new Date().toISOString()
+  const registrationId = 'mock-' + globalThis.crypto.getRandomValues(new Uint32Array(4)).join('-')
   const robot = {
     id,
+    registrationId,
+    configRevision: 1,
     name: name || id,
     manufacturer,
     serialNumber,
@@ -123,6 +126,7 @@ export function registerRobot({ id, name, manufacturer, serialNumber, labels, as
     createdAt: now,
     updatedAt: now,
     status: {
+      registrationId,
       connection: 'ONLINE', operatingMode: 'AUTOMATIC',
       pose: { x: 0, y: 0, theta: 0, mapId: assignedMapId ? '' : maps.listMaps()[0]?.id || '' },
       localized: !assignedMapId, lastNodeId: '',
@@ -139,8 +143,14 @@ export function registerRobot({ id, name, manufacturer, serialNumber, labels, as
   return withAvailability(robot)
 }
 
-export function updateRobot(id, { name, labels, assignedMapId }) {
+function verifyRegistration(robot, expected) {
+  if (expected !== undefined && robot.registrationId !== expected)
+    throw new ApiError(409, 'REGISTRATION_CHANGED', 'Reload the robot')
+}
+
+export function updateRobot(id, { name, labels, assignedMapId }, expected) {
   const robot = find(id)
+  verifyRegistration(robot, expected)
   if (assignedMapId !== undefined) {
     checkMap(assignedMapId)
     if (robot.status.missionId || robot.status.driving) throw new ApiError(409, 'ROBOT_BUSY', 'Robot is busy')
@@ -148,12 +158,14 @@ export function updateRobot(id, { name, labels, assignedMapId }) {
   }
   if (name !== undefined) robot.name = name || robot.id
   if (labels !== undefined) robot.labels = labels
+  robot.configRevision++
   robot.updatedAt = new Date().toISOString()
   return withAvailability(robot)
 }
 
-export function deleteRobot(id, force) {
+export function deleteRobot(id, force, expected) {
   const robot = find(id)
+  verifyRegistration(robot, expected)
   if (robot.status.missionId && !force) {
     throw new ApiError(409, 'ROBOT_BUSY', `robot ${id} is executing mission ${robot.status.missionId}`)
   }

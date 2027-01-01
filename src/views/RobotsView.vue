@@ -130,8 +130,8 @@ function registered(id) {
         </div>
         <RobotDetails :robot="selected" :snapshot="snapshot" :diagnosis="diagnosis"
                       :positioned="hasPosition(selected)" :stale="stale">
-          <template #actions>
-            <NButton size="small" :disabled="commandBlocked" @click="commands.send(selected, action)">
+          <template #actions="{ assessment, ready }">
+            <NButton size="small" :disabled="commandBlocked || !ready(action)" @click="commands.send(selected, action, null, assessment)">
               {{ selected.paused ? 'Resume' : 'Pause' }}
             </NButton>
             <NButton size="small" @click="configuring = true">Configuration</NButton>

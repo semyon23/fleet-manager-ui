@@ -8,12 +8,14 @@ export function trackSnapshot(robots) {
 
 export function matchesRoute(route, robot) {
   return !!route && !!robot && route.robotId === robot.id && route.track === robot.track &&
+    (route.registrationId ?? null) === (robot.registrationId ?? null) &&
     route.mapId === robot.mapId && route.missionId === robot.mission
 }
 
 export function routesForMap(routes, map) {
   if (!map) return []
-  return routes.filter(route => matchesMapPublication(route, map))
+  return routes.filter(route => matchesMapPublication(route, map) &&
+    (!map.mapInstanceId || (route.mapInstanceId === map.mapInstanceId && route.mapVersion === map.version)))
 }
 
 export function routesStaleAt(snapshot, now) {

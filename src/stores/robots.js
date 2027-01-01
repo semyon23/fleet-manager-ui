@@ -118,11 +118,12 @@ export const useRobotsStore = defineStore('robots', () => {
   }
 
   function updateConfiguration(response, original) {
-    const { id, name, labels, assignedMapId } = response
+    const { id, name, labels, assignedMapId, configRevision } = response
     const robot = byId.value.get(id)
     if (!sameRegistration(original, robot) || !sameRegistration(original, response)) return refreshAfterConflict()
+    if (robot.configRevision > configRevision) return refreshAfterConflict()
     revision++
-    Object.assign(robot, { name, labels, assignedMapId })
+    Object.assign(robot, { name, labels, assignedMapId, configRevision })
     return true
   }
 

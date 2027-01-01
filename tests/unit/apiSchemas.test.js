@@ -151,7 +151,7 @@ describe('Robot v2 (контракт, раздел 5.1) → внутренний
   })
 
   it('register request checks the id like the server does', () => {
-    const ok = { id: 'amr-01', manufacturer: 'ktc', serialNumber: 'amr1' }
+    const ok = { id: 'amr-01', manufacturer: 'ktc', serialNumber: 'amr1', assignedMapId: 'warehouse' }
     expect(S.RegisterRobotRequest.safeParse(ok).success).toBe(true)
     expect(S.RegisterRobotRequest.safeParse({ ...ok, id: 'with space' }).success).toBe(false)
     expect(S.RegisterRobotRequest.safeParse({ ...ok, serialNumber: '' }).success).toBe(false)

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
+import { applicationFor } from '../fixtures/mapApplication'
 
 const original = {
   id: 'floor', name: 'Warehouse', width: 500, height: 400, version: 7,
@@ -20,6 +21,10 @@ async function setup(page, path = 'maps', initial = original) {
   await page.route('**/api/**', r => {
     const req = r.request()
     const { pathname } = new URL(req.url())
+    if (pathname.endsWith('/application')) {
+      const saved = state.maps.find(m => pathname === '/api/fms/maps/' + m.id + '/application')
+      return saved ? r.fulfill({ json: applicationFor(saved, state.activeVersion) }) : r.fulfill({ status: 404 })
+    }
     if (pathname === '/api/fms/maps') {
       if (req.method() === 'POST') {
         const payload = req.postDataJSON()
@@ -27,7 +32,7 @@ async function setup(page, path = 'maps', initial = original) {
         if (state.ask && !req.url().includes('force=true')) return r.fulfill({ status: 409, json: {
           code: 'CONFIRMATION_REQUIRED', message: 'Confirm changes', details: { warnings: ['Check one-way roads'] },
         } })
-        const map = { ...payload, version: 1 }
+        const map = { waypoints: [], edges: [], stations: [], zones: [], assignedRobots: [], ...payload, version: 1 }
         state.maps.push(map)
         return r.fulfill({ json: map, status: 201 })
       }
@@ -76,6 +81,43 @@ test('published thumbnail and duplication keep the graph without robot assignmen
   expect(state.posts[0]).not.toHaveProperty('version')
   await page.reload()
   await expect(page.locator('.v-ng-layer-nodes .v-ng-node')).toHaveCount(3)
+})
+
+test('Editor distinguishes the validated document from the active map after saving', async ({ page }) => {
+  const state = await setup(page, 'maps/floor', { ...original, mapInstanceId: 'floor-1' })
+  state.activeVersion = original.version
+  await button(page, 'ACTIVE').click()
+  const panel = page.getByRole('dialog')
+  await expect(panel).toContainText('Saved v7 · Active v7')
+  await page.keyboard.press('Escape')
+  await edit(page)
+  await button(page, 'Save').click()
+  await button(page, 'Confirm save').click()
+  await button(page, 'PENDING').click()
+  await expect(panel).toContainText('Saved v8 · Active v7')
+  await expect(panel).toContainText('Validation · PASSED · v8')
+  expect(state.patches[0]).toMatchObject({ version: 7, mapInstanceId: 'floor-1' })
+  expect(state.maps[0]).toMatchObject({ pgmDataUrl: original.pgmDataUrl, custom: original.custom })
+  state.activeVersion = 8
+  await button(panel, 'Refresh Control result').click()
+  await expect(panel).toContainText('Saved v8 · Active v8')
+})
+
+test('A new raster can open as a draft after confirming the Control warning', async ({ page }) => {
+  const state = await setup(page)
+  state.ask = true
+  await button(page, '+ New map').click()
+  await page.getByPlaceholder('map_1').fill('new-draft')
+  await button(page, 'Workshop 10×10 m').click()
+  await expect(page.getByText('Review map warnings')).toBeVisible()
+  expect(state.posts).toHaveLength(1)
+  expect(state.maps).toHaveLength(1)
+  await button(page, 'Create anyway').click()
+  await expect(page).toHaveURL(/maps\/new-draft$/)
+  expect(state.posts).toHaveLength(2)
+  expect(state.posts[1]).toEqual(state.posts[0])
+  expect(state.maps[1]).toMatchObject({ version: 1, waypoints: [], edges: [] })
+  expect(state.maps[1].pgmDataUrl).toMatch(/^data:image/)
 })
 
 test('download, reject an invalid file, then import as a new map', async ({ page }) => {

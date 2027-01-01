@@ -4,6 +4,7 @@ import { onMounted, onBeforeUnmount, computed, provide, ref, watch } from 'vue'
 import AppStatusbar from './components/AppStatusbar.vue'
 import AppTopbar from './components/AppTopbar.vue'
 import { useRobotsStore } from './stores/robots'
+import { useRobotCommands } from './stores/robotCommands'
 import { useMapsStore } from './stores/maps'
 import { useAlarmsStore } from './stores/alarms'
 import { useTheme } from './composables/useTheme'
@@ -11,6 +12,7 @@ import { useBackendHealth } from './composables/useBackendHealth'
 import { useRobotMqtt } from './composables/useRobotMqtt'
 
 const robots = useRobotsStore()
+useRobotCommands()
 const mapFullscreen = ref(false)
 provide('mapFullscreen', mapFullscreen)
 const { palette } = useTheme()

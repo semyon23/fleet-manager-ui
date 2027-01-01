@@ -19,6 +19,7 @@ import { downloadMap } from '../storage/mapDownload'
 import { MAP_ID_RE, readMapFile } from '../lib/mapFiles'
 import { formatEventTime } from '../lib/journal'
 import { useBackendHealth } from '../composables/useBackendHealth'
+import { useRiskyAction } from '../composables/useRiskyAction'
 import { useRobotsStore } from '../stores/robots'
 import { robotsByMap } from '../lib/robotMaps'
 import { useMapsStore } from '../stores/maps'
@@ -32,6 +33,7 @@ const { robotMapAssignment } = useBackendHealth()
 const assigned = computed(() => robotsByMap(fleet.robots))
 const router = useRouter()
 const msg = useMessage()
+const confirmMapWarning = useRiskyAction()
 
 const showModal = ref(false)
 const mapName = ref('')
@@ -65,7 +67,10 @@ onMounted(refresh)
 async function createMap(payload) {
   const id = mapId.value.trim()
   if (id && !MAP_ID_RE.test(id)) throw new Error('Map ID: 1-64 letters, digits, - or _')
-  return store.create({ ...payload, ...(id ? { id } : {}) })
+  const document = { ...payload, ...(id ? { id } : {}) }
+  return confirmMapWarning(force => store.create(document, { force }), {
+    title: 'Review map warnings', positiveText: 'Create anyway',
+  })
 }
 
 const BASE = import.meta.env.BASE_URL
@@ -93,6 +98,7 @@ async function loadSample(sample) {
       width: pgm.width,
       height: pgm.height,
     })
+    if (!created) return
     msg.success(`Loaded ${sample.name} (${pgm.width}×${pgm.height}, ${meta.resolution} m/px)`)
     showModal.value = false
     router.push({ name: 'map-editor', params: { id: created.id } })
@@ -156,6 +162,7 @@ async function submit() {
       width: pgm.width,
       height: pgm.height,
     })
+    if (!created) return
     msg.success(`Map ${created.name} created (${pgm.width}×${pgm.height} px, ${meta.resolution} m/px)`)
     showModal.value = false
     reset()
@@ -172,10 +179,13 @@ async function del(row) {
   const draft = store.get(row.id)?.dirty || hasLocalDraft(row.id)
   if (!confirm(`Delete "${row.name}"${draft ? ' and its unsaved local draft' : ''}?`)) return
   try {
-    await store.remove(row.id)
+    await store.remove(row.id, row)
     msg.info('Map deleted')
   } catch (e) {
-    msg.error('Map not deleted: ' + errorText(e))   // INVALID_STATE — на карте стоят роботы
+    const ids = Array.isArray(e.details?.ids) ? ' · ' + e.details.ids.join(', ') : ''
+    const message = !e.status || e.status >= 500 ? 'Deletion unconfirmed. Refresh the map list.' : 'Map not deleted'
+    msg.error(message + ' · ' + errorText(e) + ids)
+    if (!e.status || e.status >= 500 || e.status === 409) void refresh()
   }
 }
 

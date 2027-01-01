@@ -192,6 +192,7 @@ export const useMapsStore = defineStore('maps', () => {
     if (!base?.full || !matchesPublication(snapshot, base, drafts.get(id))) throw conflict(base)
     assertPublishable(snapshot)
     const patch = { version: snapshot.version, ...editable(snapshot) }
+    if (snapshot.mapInstanceId) patch.mapInstanceId = snapshot.mapInstanceId
     if (snapshot.pgmDataUrl && snapshot.pgmDataUrl !== saved(id)?.pgmDataUrl) {
       patch.pgmDataUrl = snapshot.pgmDataUrl
     }
@@ -223,13 +224,12 @@ export const useMapsStore = defineStore('maps', () => {
     return put(result)
   }
 
-  async function remove(id) {
-    const expected = saved(id)
+  async function remove(id, expected = saved(id)) {
     const current = await api.maps.getMap(id)
     if (saved(id) !== expected || !matchesPublication(expected, current) || !sameMapFrame(expected, current)) {
       throw conflict(current)
     }
-    await api.maps.deleteMap(id)
+    await api.maps.deleteMap(id, current)
     if (saved(id) !== expected) return
     maps.value = maps.value.filter(m => m.id !== id)
     if (!working.has(id) || matchesPublication(working.get(id), current, drafts.get(id))) discard(id)

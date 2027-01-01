@@ -1,7 +1,7 @@
 <script setup>
 import { ref, shallowRef, computed, watch, onUnmounted } from 'vue'
 import { NModal, NSelect, NInputNumber, NButton } from 'naive-ui'
-import { getMap } from '../api/maps'
+import { getMap, getMapApplication } from '../api/maps'
 import { getRobot } from '../api/robots'
 import { useMapsStore } from '../stores/maps'
 import { useRobotsStore } from '../stores/robots'
@@ -12,13 +12,16 @@ import { useBackendHealth } from '../composables/useBackendHealth'
 import { assignmentLocked, mapChoices } from '../lib/robotMaps'
 import { registrationOf, sameRegistration } from '../lib/fleet'
 import { destinationsUnchanged, reviewDestinations } from '../lib/reviewedDestinations'
-import { atTarget, headingFromPoint, placementTarget } from '../lib/robotPlacement'
+import { headingFromPoint, placementTarget } from '../lib/robotPlacement'
+import { assessmentIssue } from '../lib/operatorCommand'
+import { networkForMap } from '../lib/mapApplication'
+import { useMapApplication } from '../composables/useMapApplication'
 import { selectableNodes } from '../lib/mapInspection'
 import { radToDeg } from '../lib/geometry'
 import MapNodePicker from './maps/MapNodePicker.vue'
 import CommandStatus from './robots/CommandStatus.vue'
 
-const props = defineProps({ robot: { type: Object, required: true } })
+const props = defineProps({ robot: { type: Object, required: true }, assessment: Object })
 const emit = defineEmits(['close'])
 const maps = useMapsStore()
 const robots = useRobotsStore()
@@ -26,9 +29,11 @@ const commands = useRobotCommands()
 const { now } = usePositionStatus()
 const { robotMapAssignment } = useBackendHealth()
 const initial = { ...registrationOf(props.robot), assignedMapId: props.robot.assignedMapId }
+const reviewedAssessment = props.assessment
 const panel = ref(null)
 const mapId = ref(initial.assignedMapId || (maps.saved(props.robot.mapId) ? props.robot.mapId : null))
 const map = shallowRef(null)
+const { network: appliedNetwork, state: application } = useMapApplication(() => map.value)
 const nodeId = ref(null)
 const heading = ref(null)
 const pointing = ref(false)
@@ -36,11 +41,6 @@ const error = ref('')
 const submitting = ref(false)
 const sent = shallowRef(null)
 const locked = computed(() => submitting.value || !!sent.value)
-const positionOutdated = computed(() => sent.value?.phase === 'observed' && (
-  robots.lastPollError || !stateIsFresh(props.robot, now.value.getTime(), robots.pollSeconds) ||
-  props.robot.driving || !atTarget(props.robot, sent.value.command) ||
-  maps.saved(sent.value.command.mapId)?.version > sent.value.mapVersion
-))
 const nodes = computed(() => map.value && selectableNodes(map.value))
 const node = computed(() => nodes.value?.nodes.get(nodeId.value))
 const preview = computed(() => heading.value ?? (node.value?.raw.theta != null ? radToDeg(node.value.raw.theta) : null))
@@ -63,7 +63,12 @@ function blocked(robot, time = Date.now()) {
     return 'The robot must be online, stationary and free of missions.'
   }
   if (!stateIsFresh(robot, time, robots.pollSeconds)) return 'Waiting for a new robot state.'
-  return ''
+  if (!reviewedAssessment || props.assessment?.assessmentId !== reviewedAssessment.assessmentId)
+    return 'Recovery assessment changed. Reopen placement.'
+  if (map.value?.mapInstanceId && (!appliedNetwork.value || !application.value.data.inputsAvailable))
+    return 'Waiting for Control to apply this map version.'
+  const target = map.value && { command: { mapId: map.value.id }, mapVersion: map.value.version, mapInstanceId: map.value.mapInstanceId }
+  return assessmentIssue(robot, 'position', props.assessment, target)
 }
 const blockedReason = computed(() => blocked(props.robot, now.value.getTime()))
 
@@ -104,12 +109,15 @@ async function submit() {
   if (!node.value || blocked(props.robot) || locked.value || pointing.value) return
   submitting.value = true
   error.value = ''
-  const target = placementTarget(map.value, node.value, heading.value)
+  const target = { ...placementTarget(map.value, node.value, heading.value),
+    mapVersion: map.value.version, mapInstanceId: map.value.mapInstanceId }
   const ids = [target.command.nodeId]
   const reviewed = reviewDestinations(map.value, nodes.value.nodes, ids)
   const track = props.robot.track
   try {
-    const [current, fresh] = await Promise.all([getMap(mapId.value), getRobot(initial.id)])
+    const [current, fresh, applied] = await Promise.all([
+      getMap(mapId.value), getRobot(initial.id), target.mapInstanceId ? getMapApplication(map.value) : null,
+    ])
     if (closed) return
     if (current.id !== mapId.value || !destinationsUnchanged(reviewed, current, selectableNodes(current).nodes, ids)) {
       choose(null)
@@ -117,10 +125,14 @@ async function submit() {
       error.value = 'Map changed. Check the published map and select the node again.'
       return
     }
+    if (target.mapInstanceId && (!networkForMap(current, applied) || !applied.inputsAvailable)) {
+      error.value = 'Control has not applied the selected map version.'
+      return
+    }
     error.value = blocked(fresh) || blocked(robots.byId.get(initial.id))
     if (error.value) return
     if (robots.byId.get(initial.id).track === track) {
-      sent.value = commands.send(fresh, 'position', { ...target, mapVersion: current.version })
+      sent.value = commands.send(fresh, 'position', target, reviewedAssessment)
     }
     if (!sent.value) error.value = 'Robot state changed. Check the latest state before placing.'
   } catch (e) {
@@ -178,8 +190,7 @@ async function submit() {
         <div>
           <p v-if="error" role="alert" class="warning">{{ error }}</p>
           <p v-if="sent && (changed(robot) || robot.lifecycle !== 'ACTIVE')" role="status">Robot or assignment changed. Check the latest state.</p>
-          <p v-else-if="positionOutdated" role="status">Reported position is no longer current. Check the robot state.</p>
-          <CommandStatus v-else-if="sent" :entry="sent" />
+          <CommandStatus v-else-if="sent" :entry="sent" @recheck="commands.readAgain(robot.id)" />
           <p v-else-if="blockedReason || (map && !nodeOptions.length)" class="warning">{{ blockedReason || 'No nodes on this map.' }}</p>
         </div>
         <NButton :disabled="submitting" @click="emit('close')">{{ sent ? 'Close' : 'Cancel' }}</NButton>
