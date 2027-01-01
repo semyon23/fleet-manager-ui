@@ -111,7 +111,7 @@ test('Live Map shows reported loads independently of missions and updates diagno
   await expect(page.locator('.robot-mission')).toHaveCount(0)
   await page.getByRole('button', { name: /^Layers/ }).click()
   await openReport()
-  await expect(report.getByText('No load reported')).toBeVisible()
+  await expect(report.getByText('Load data not reported')).toBeVisible()
   await expect(offline.locator('.robot-load')).toBeVisible()
 
   busy.status.driving = true
@@ -128,9 +128,10 @@ test('Live Map shows reported loads independently of missions and updates diagno
   await expect(report.getByText('Mass · Not reported')).toBeVisible()
   await expect(report.getByText('Position · Not reported')).toBeVisible()
   busy.status.loads = []
+  busy.status.loadsObserved = true
   await expect(onMission.locator('.robot-load')).toHaveCount(0)
   await expect(onMission.locator('.load-count')).toHaveCount(0)
-  await expect(report.getByText('No load reported')).toBeVisible()
+  await expect(report.getByText('Empty load deck confirmed')).toBeVisible()
   await expect(onMission.locator('.robot-deck')).toBeVisible()
   await expect(onMission.locator('.bearing circle')).toHaveCount(0)
   busy.status.loadsObserved = false

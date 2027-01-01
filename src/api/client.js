@@ -42,11 +42,14 @@ async function send(url, method, options, token, signal) {
       error?.message || response.statusText, error?.details, parsed?.success ? parsed.data : undefined)
   }
   if (response.status === 204) return null
-  const data = await response.json()
-  if (!options.schema) return data
-  const result = options.schema.safeParse(data)
-  if (result.success) return result.data
-  throw new ApiError(500, 'SCHEMA_MISMATCH', 'Backend response does not match schema', result.error.issues)
+  const metadata = options.readHeaders?.(response.headers)
+  const body = await response.json()
+  const parsed = options.schema?.safeParse(body)
+  if (parsed && !parsed.success) {
+    throw new ApiError(500, 'SCHEMA_MISMATCH', 'Backend response does not match schema', parsed.error.issues)
+  }
+  const data = parsed ? parsed.data : body
+  return options.readHeaders ? { data, metadata } : data
 }
 
 async function refresh(current, signal) {

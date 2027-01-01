@@ -189,6 +189,7 @@ describe('load handling and motion from the robot factsheet', () => {
 
 describe('on-demand passport', () => {
   let scope
+  const passport = (data, verified = false) => ({ data, metadata: { verified } })
   const open = (robot, tab) => scope.run(() => useFactsheet(() => robot.value, tab))
   beforeEach(() => {
     scope = effectScope()
@@ -199,7 +200,7 @@ describe('on-demand passport', () => {
   it('does not present a malformed identity as an anonymous legacy passport', async () => {
     const robot = ref({ id: 'mismatch', serialNumber: '02', manufacturer: 'KTC' })
     const data = RobotFactsheet.parse({ manufacturer: 'KTC', serialNumber: 2, typeSpecification: { maximumLoadMass: 900 } })
-    getRobotFactsheet.mockResolvedValueOnce(data)
+    getRobotFactsheet.mockResolvedValueOnce(passport(data))
     const { sheet, refresh } = open(robot, ref('overview'))
     await refresh()
     expect(sheet.value.data).toBeNull()
@@ -210,11 +211,11 @@ describe('on-demand passport', () => {
     const robot = ref({ id: 'carrier', registrationId: 'old', serialNumber: '02', factsheetReceivedAt: 'A' })
     let finish
     getRobotFactsheet.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
-      .mockResolvedValueOnce({ serialNumber: '02', typeSpecification: { maximumLoadMass: 0 } })
+      .mockResolvedValueOnce(passport({ serialNumber: '02', typeSpecification: { maximumLoadMass: 0 } }))
     const { sheet } = open(robot, ref('specifications'))
     robot.value.registrationId = 'new'
     await nextTick()
-    finish({ serialNumber: '02', typeSpecification: { maximumLoadMass: 900 } })
+    finish(passport({ serialNumber: '02', typeSpecification: { maximumLoadMass: 900 } }))
     await Promise.resolve()
     expect(sheet.value.data.typeSpecification.maximumLoadMass).toBe(0)
     expect(getRobotFactsheet).toHaveBeenCalledTimes(2)
@@ -225,7 +226,7 @@ describe('on-demand passport', () => {
     const limits = computed(() => cachedChargingLimits(robot.value))
     const { refresh } = open(robot, ref('overview'))
     expect(limits.value).toBeNull()
-    getRobotFactsheet.mockResolvedValueOnce({ mobileRobotConfiguration: { batteryCharging: { minimumChargingTime: 0 } } })
+    getRobotFactsheet.mockResolvedValueOnce(passport({ mobileRobotConfiguration: { batteryCharging: { minimumChargingTime: 0 } } }))
     await refresh()
     for (let i = 0; i < 200; i++) expect(cachedChargingLimits({ id: 'fleet-' + i })).toBeNull()
     expect(limits.value.minimumChargingTime).toBe(0)
@@ -241,10 +242,10 @@ describe('on-demand passport', () => {
   it('uses each robot’s own thresholds at the same state of charge', async () => {
     const first = { id: 'one-robot', factsheetReceivedAt: 'A' }
     const second = { id: 'another-robot', factsheetReceivedAt: 'A' }
-    const passport = criticalLowChargingLevel => ({ mobileRobotConfiguration: {
+    const withLimits = criticalLowChargingLevel => passport({ mobileRobotConfiguration: {
       batteryCharging: { criticalLowChargingLevel, minimumDesiredChargingLevel: 30 },
     } })
-    getRobotFactsheet.mockResolvedValueOnce(passport(20)).mockResolvedValueOnce(passport(10))
+    getRobotFactsheet.mockResolvedValueOnce(withLimits(20)).mockResolvedValueOnce(withLimits(10))
     for (const robot of [first, second]) await open(ref(robot), ref('overview')).refresh()
     expect(batteryBand(15, cachedChargingLimits(first))).toBe('critical')
     expect(batteryBand(15, cachedChargingLimits(second))).toBe('low')
@@ -254,12 +255,12 @@ describe('on-demand passport', () => {
     const robot = ref({ id: 'late', factsheetReceivedAt: 'old' })
     const { refresh } = open(robot, ref('overview'))
     let finish
-    const passport = seconds => ({ mobileRobotConfiguration: { batteryCharging: { minimumChargingTime: seconds } } })
-    getRobotFactsheet.mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValueOnce(passport(300))
+    const withLimits = seconds => passport({ mobileRobotConfiguration: { batteryCharging: { minimumChargingTime: seconds } } })
+    getRobotFactsheet.mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValueOnce(withLimits(300))
     const first = refresh()
     robot.value.factsheetReceivedAt = 'new'
     await nextTick()
-    finish(passport(0))
+    finish(withLimits(0))
     await first
     expect(cachedChargingLimits(robot.value).minimumChargingTime).toBe(300)
     expect(getRobotFactsheet).toHaveBeenCalledTimes(2)
@@ -276,14 +277,14 @@ describe('on-demand passport', () => {
     await nextTick()
     const other = open(robot, ref('capabilities'))
     expect(getRobotFactsheet).toHaveBeenCalledTimes(1)
-    finish({ version: '3.0' })
+    finish(passport({ version: '3.0' }))
     await Promise.resolve()
     expect(other.sheet.value.data).toBe(sheet.value.data)
     tab.value = 'capabilities'
     robot.value = { ...robot.value, x: 2 }
     await nextTick()
     expect(getRobotFactsheet).toHaveBeenCalledTimes(1)
-    getRobotFactsheet.mockResolvedValueOnce({ version: '3.1' })
+    getRobotFactsheet.mockResolvedValueOnce(passport({ version: '3.1' }))
     robot.value.factsheetReceivedAt = 'B'
     await nextTick()
     await Promise.resolve()
@@ -295,18 +296,18 @@ describe('on-demand passport', () => {
     const robot = ref({ id: 'two', createdAt: 'old', serialNumber: '02' })
     let finish
     getRobotFactsheet.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
-      .mockResolvedValueOnce({ serialNumber: '02', version: 'new' })
+      .mockResolvedValueOnce(passport({ serialNumber: '02', version: 'new' }))
     const { sheet, refresh } = open(robot, ref('specifications'))
     robot.value.createdAt = 'new'
     await nextTick()
-    finish({ serialNumber: '02', version: 'old' })
+    finish(passport({ serialNumber: '02', version: 'old' }))
     await Promise.resolve()
     expect(sheet.value.data.version).toBe('new')
     getRobotFactsheet.mockRejectedValueOnce({ code: 'NETWORK' })
     await refresh()
     expect(sheet.value.data.version).toBe('new')
     expect(sheet.value.error).toContain('No connection')
-    getRobotFactsheet.mockResolvedValueOnce({ serialNumber: '03' })
+    getRobotFactsheet.mockResolvedValueOnce(passport({ serialNumber: '03' }))
     await refresh()
     expect(sheet.value.error).toContain('does not match')
     expect(sheet.value.data).toBeNull()
@@ -320,7 +321,7 @@ describe('on-demand passport', () => {
     const robot = ref({ id: 'three', createdAt: 'A', factsheetReceivedAt: 'first' })
     const tab = ref('overview')
     const { sheet, refresh } = open(robot, tab)
-    getRobotFactsheet.mockResolvedValueOnce({ version: 'old' }).mockResolvedValueOnce({ version: 'new' })
+    getRobotFactsheet.mockResolvedValueOnce(passport({ version: 'old' })).mockResolvedValueOnce(passport({ version: 'new' }))
     await refresh()
     robot.value.factsheetReceivedAt = 'second'
     await nextTick()
@@ -330,5 +331,25 @@ describe('on-demand passport', () => {
     await nextTick()
     expect(sheet.value.data).toBeNull()
     expect(getRobotFactsheet).toHaveBeenCalledTimes(2)
+  })
+
+  it('discards an older revision with the same receipt time and preserves a rejected update separately', async () => {
+    const robot = ref({ id: 'modern', registrationId: 'reg', factsheetReceivedAt: 'A', factsheetRevision: '9007199254740992' })
+    let finish
+    const limits = mass => passport({ typeSpecification: { maximumLoadMass: mass } }, true)
+    getRobotFactsheet.mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValueOnce(limits(0))
+    const { sheet } = open(robot, ref('specifications'))
+    robot.value.factsheetRevision = '9007199254740993'
+    await nextTick()
+    finish(limits(750))
+    await Promise.resolve()
+    expect(sheet.value.data.typeSpecification.maximumLoadMass).toBe(0)
+    expect(sheet.value.verified).toBe(true)
+    robot.value.factsheetError = 'INVALID_PROFILE'
+    await nextTick()
+    expect(sheet.value.data.typeSpecification.maximumLoadMass).toBe(0)
+    expect(getRobotFactsheet.mock.calls.map(([r]) => r.factsheetRevision)).toEqual([
+      '9007199254740992', '9007199254740993',
+    ])
   })
 })

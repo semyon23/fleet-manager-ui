@@ -29,6 +29,9 @@ const missing = computed(() => focus.value && !rows.value.some(row => row.loadId
           {{ onMap ? 'Robot' : 'Map' }}
         </RouterLink>
       </div>
+      <p v-if="row.massKg != null || row.loadPosition">
+        {{ [row.massKg != null ? row.massKg + ' kg' : '', row.loadPosition].filter(Boolean).join(' · ') }}
+      </p>
       <p v-if="row.journey">
         <template v-if="row.journey.pick">{{ row.journey.pick.status === 'FINISHED' ? 'Picked at' : 'Planned pick' }} {{ row.journey.pick.node }}</template>
         <template v-if="row.journey.pick && row.journey.drop"> → </template>

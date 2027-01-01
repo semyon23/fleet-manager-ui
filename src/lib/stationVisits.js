@@ -8,8 +8,8 @@ function requestedType(row) {
   return typeof type?.value === 'string' ? type.value.trim() : ''
 }
 
-function operations(rows, report, paused) {
-  const { results } = actionResults(rows.map(row => row.action), report?.actions || [])
+function operations(rows, report, paused, mission) {
+  const { results } = actionResults(rows.map(row => row.action), report?.actions || [], mission)
   const step = { current: report?.state === 'RUNNING', state: report?.state }
   return rows.flatMap((row, i) => {
     if (!row.kind) return []
@@ -29,7 +29,7 @@ function operations(rows, report, paused) {
 function visit(mission, robot, index, current, rows) {
   const report = current ? mission.stepStates[index] : { state: 'PENDING' }
   const paused = mission.state === 'PAUSED'
-  const actions = operations(rows, report, paused)
+  const actions = operations(rows, report, paused, mission)
   const failed = report?.state === 'FAILED' || report?.actions?.some(a => a.status === 'FAILED') === true
   return {
     missionId: mission.id, missionName: mission.name, robotId: robot.id, robotName: robot.name,

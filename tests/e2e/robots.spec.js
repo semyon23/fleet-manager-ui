@@ -375,6 +375,43 @@ for (const theme of ['light', 'dark']) {
   })
 }
 
+test('Passport follows revision and registration and separates a rejected update from the accepted document', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('fm.fleet.pollSeconds', '1'))
+  const { fleet } = await open(page, (_responses, fleet) => {
+    Object.assign(fleet[0].status, { factsheetRevision: '9007199254740992', factsheetReceivedAt: at })
+  })
+  const reporting = fleet[0].status
+  const data = structuredClone(passport)
+  let registration = 'previous-registration'
+  let reads = 0
+  await page.route('**/robots/AMR-02/factsheet', route => {
+    reads++
+    return route.fulfill({ json: data, headers: {
+      'X-Registration-Id': registration, 'X-Factsheet-Revision': reporting.factsheetRevision,
+    } })
+  })
+  await page.locator('tbody').getByText('AMR-02').click()
+  await page.getByRole('button', { name: 'Diagnostics' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByText('Specifications', { exact: true }).click()
+  await expect(dialog.getByRole('alert')).toContainText('Factsheet registration or revision changed')
+  await expect(dialog).not.toContainText('Carrier 800')
+  registration = fleet[0].registrationId
+  await dialog.getByRole('button', { name: 'Refresh' }).click()
+  await expect(dialog).toContainText('Revision · 9007199254740992')
+  await expect(dialog).toContainText('Carrier 800')
+  data.typeSpecification.seriesName = 'Updated after verification'
+  reporting.factsheetRevision = '9007199254740993'
+  await expect(dialog).toContainText('Revision · 9007199254740993')
+  await expect(dialog).toContainText('Updated after verification')
+  Object.assign(reporting, {
+    factsheetAttemptAt: '2026-01-01T10:42:00Z', factsheetError: 'INVALID_PROFILE', factsheetErrorField: 'loadSpecification',
+  })
+  await expect(dialog).toContainText('INVALID_PROFILE · loadSpecification')
+  await expect(dialog).toContainText('Updated after verification')
+  expect(reads).toBe(3)
+})
+
 test('Load sets stay separate and read-only with partial or invalid data on a narrow screen', async ({ page }) => {
   const { commands } = await open(page)
   const data = structuredClone(passport)

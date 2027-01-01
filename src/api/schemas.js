@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { IsoDateTime } from '../schemas/time'
+import { reportedInventory } from '../lib/reportedLoads'
 
 export { IsoDateTime }
 export * from '../schemas/maps'
@@ -87,7 +88,11 @@ export const RobotStatusV2 = z.object({
   loads: z.array(ReportedLoad).nullish(),
   loadsObserved: z.boolean().nullish().catch(undefined),
   missionId: z.string().nullable(),
+  factsheetRevision: z.string().regex(/^\d+$/).nullish(),
   factsheetReceivedAt: IsoDateTime.nullish(),
+  factsheetAttemptAt: IsoDateTime.nullish(),
+  factsheetError: z.string().nullish(),
+  factsheetErrorField: z.string().nullish(),
   lastStateAt: IsoDateTime.nullable(),
 })
 export const RobotV2 = z.object({
@@ -125,7 +130,6 @@ export function toViewRobot(r) {
   const observationMismatch = r.status?.registrationId != null && r.status.registrationId !== r.registrationId
   const s = observationMismatch ? null : r.status
   const power = s?.lastStateAt ? s.power : null
-  const loadsReported = s?.loadsObserved !== false && Array.isArray(s?.loads)
   return {
     id: r.id,
     registrationId: r.registrationId,
@@ -136,7 +140,11 @@ export function toViewRobot(r) {
     serialNumber: r.serialNumber,
     labels: r.labels,
     createdAt: r.createdAt,
+    factsheetRevision: s?.factsheetRevision ?? null,
     factsheetReceivedAt: s?.factsheetReceivedAt ?? null,
+    factsheetAttemptAt: s?.factsheetAttemptAt ?? null,
+    factsheetError: s?.factsheetError ?? null,
+    factsheetErrorField: s?.factsheetErrorField ?? null,
     voltage: power?.voltage ?? null,
     range: power?.range ?? null,
     lifecycle: r.lifecycle,
@@ -161,8 +169,7 @@ export function toViewRobot(r) {
     safety: s?.safety ?? null,
     lastStateAt: s?.lastStateAt ?? null,
     errors: s?.errors ?? [],
-    loads: loadsReported ? s.loads : [],
-    loadsReported,
+    ...reportedInventory(s?.loads, s?.loadsObserved),
     mission: s?.missionId ?? null,
   }
 }

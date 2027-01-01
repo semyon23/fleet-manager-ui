@@ -12,6 +12,7 @@ const types = computed(() => {
   return stationTypes.filter(t => present.has(t.type))
 })
 const overview = computed(() => stationOverview(props.stations, props.visits, filters.value))
+const capturedAt = computed(() => props.visits?.values().next().value?.capturedAt)
 const pageSize = 30
 const limit = ref(pageSize)
 const list = ref(null)
@@ -64,7 +65,7 @@ function showResult(row, action) {
           <option v-for="[key, label] in stationActivities" :key="key" :value="key">{{ label }}</option>
         </select>
       </div>
-      <StationVisitNotice :status="status" :incomplete="overview.incomplete" />
+      <StationVisitNotice :status="status" :incomplete="overview.incomplete" :captured-at="capturedAt" />
       <p v-if="!overview.rows.length && visits && !overview.incomplete" role="status">No matching stations</p>
       <div ref="list" class="results" role="list" aria-label="Stations on this map">
         <div v-for="row in overview.rows.slice(0, limit)" :key="row.id" role="listitem">
@@ -76,7 +77,7 @@ function showResult(row, action) {
             <span class="detail">
               {{ row.label }}
               <template v-if="row.preview">
-                · {{ row.planned ? 'Planned' : 'Current' }} · {{ row.preview.robotId }} · {{ row.preview.missionId }}
+                · {{ status === 'stale' ? 'Last known' : row.planned ? 'Planned' : 'Current' }} · {{ row.preview.robotId }} · {{ row.preview.missionId }}
               </template>
               <template v-if="row.none"> · No assigned visits</template>
               <template v-if="row.incomplete"> · Incomplete data</template>

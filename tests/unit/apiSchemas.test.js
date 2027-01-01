@@ -134,7 +134,7 @@ describe('Robot v2 (контракт, раздел 5.1) → внутренний
     const base = { loadId: '001', loadType: 'Box' }
     expect(read(undefined)).toMatchObject({ loadsReported: false, loads: [] })
     expect(read(null)).toMatchObject({ loadsReported: false, loads: [] })
-    expect(read([])).toMatchObject({ loadsReported: true, loads: [] })
+    expect(read([])).toMatchObject({ loadsReported: false, loads: [] })
     expect(read([], true)).toMatchObject({ loadsReported: true, loads: [] })
     expect(read([], false)).toMatchObject({ loadsReported: false, loads: [] })
     expect(read([base], false)).toMatchObject({ loadsReported: false, loads: [] })

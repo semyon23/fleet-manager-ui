@@ -52,7 +52,7 @@ export function executionSteps(mission, now) {
     const current = mission.currentStep === index && !isFinished(mission)
     const end = report?.finishedAt ? Date.parse(report.finishedAt) : current ? now : null
     const duration = report?.startedAt && end != null ? formatDuration(end - Date.parse(report.startedAt)) : '—'
-    const { results, additional } = actionResults(step.actions, report?.actions || [])
+    const { results, additional } = actionResults(step.actions, report?.actions || [], mission)
     const actions = step.actions.map((action, i) => ({ ...action, result: results[i] }))
     return { ...step, actions, current, report, duration, state: report?.state || 'PENDING', additional }
   })

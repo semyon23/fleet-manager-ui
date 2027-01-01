@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { controlApplication, demoVisit, floor, metricsFrame, trafficFleet, trafficFrame } from '../fixtures/controlTraffic'
+import { exchangeVisit, stationMap, stationReport } from '../fixtures/controlStations'
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
 
@@ -7,7 +8,7 @@ async function open(page, path = 'live', options = {}) {
   const at = Date.now()
   await page.clock.setFixedTime(new Date(at))
   const state = {
-    at, traffic: [], legacy: 0, metrics: [], revision: 0, fleet: trafficFleet(at),
+    at, traffic: [], legacy: 0, metrics: [], missionReads: 0, revision: 0, fleet: trafficFleet(at),
     maps: [floor], frame: null, metricsInstance: 'control-1', ...options,
   }
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -49,6 +50,7 @@ async function open(page, path = 'live', options = {}) {
       }
       return route.fulfill({ json: report })
     }
+    if (pathname === '/api/fms/missions') state.missionReads++
     if (['/api/fms/alarms', '/api/fms/events', '/api/fms/missions'].includes(pathname))
       return route.fulfill({ json: { items: [], nextCursor: null } })
     return route.fulfill({ status: 404 })
@@ -104,6 +106,54 @@ test('incomplete traffic keeps last known protection and does not display a zero
   await expect.poll(() => state.traffic.length).toBeGreaterThan(2)
   await expect(button(page, 'Waiting (count unavailable)')).toBeDisabled()
   await expect(page.locator('.traffic-reservations [data-kind="PENDING"]')).toHaveCount(1)
+})
+
+test('one Control snapshot supplies station visits and cargo with explicit completeness', async ({ page }) => {
+  let visits = [exchangeVisit]
+  let visitsComplete = true
+  let loadsKnown = true
+  const [drop, pick] = exchangeVisit.operations
+  const result = (operation, status) => ({ ...operation, result: { ...operation.result, status } })
+  const state = await open(page, 'live', {
+    maps: [stationMap],
+    frame: (_query, frame) => ({ json: { ...frame, visitsComplete, stations: stationReport(visits, { visitsComplete }),
+      participants: [{ ...frame.participants[0], loadsKnown,
+        loads: loadsKnown ? [{ loadId: null, loadType: null, weightKg: 0, position: 'L' }] : null }, frame.participants[1]],
+    } }),
+  })
+  const marker = button(page, 'R1 · Busy')
+  await expect(marker.locator('.robot-load')).toBeVisible()
+  await button(page, 'Search map').click()
+  await page.getByRole('tab', { name: 'Stations' }).click()
+  const overview = page.getByRole('region', { name: 'Station overview' })
+  await expect(overview.getByRole('button', { name: /Side dock.*No assigned visits/ })).toBeVisible()
+  await overview.getByRole('button', { name: /Exchange dock/ }).click()
+  const station = page.getByRole('region', { name: 'Station visits' })
+  await expect(station).toContainText('Approach · B')
+  await expect(station).toContainText('Exchange · Drop → Pick')
+  await expect(station).toContainText('Order not reported')
+  await expect(station.locator('.operation').nth(0)).toContainText('Finished')
+  await expect(station.locator('.operation').nth(1)).toContainText('Running')
+
+  visitsComplete = false
+  visits = []
+  loadsKnown = false
+  await expect(station).toContainText('Station visits out of date')
+  await expect(station.getByText('Last known current steps')).toBeVisible()
+  await expect(station.locator('.operation').nth(0)).toContainText('Finished')
+  await expect(marker.locator('.robot-load')).toHaveCount(0)
+  await expect(station).not.toContainText('No assigned visits reported')
+
+  visitsComplete = true
+  visits = [{ ...exchangeVisit, stepAttempt: 3, stepState: 'FAILED',
+    operations: [result(drop, 'FAILED'), { ...pick, result: null }] }]
+  await expect(station.locator('.operation').nth(0)).toContainText('Failed')
+  await expect(station.locator('.operation').nth(1)).toContainText('Not reported')
+  visits = [{ ...exchangeVisit, stepAttempt: 4, stepState: 'FAILED', operations: [drop, result(pick, 'FAILED')] }]
+  await expect(station.locator('.operation').nth(0)).toContainText('Finished')
+  await expect(station.locator('.operation').nth(1)).toContainText('Failed')
+  expect(state.missionReads).toBe(0)
+  expect(state.legacy).toBe(0)
 })
 
 test('older gateways use the compatible route endpoint with a limited traffic indicator', async ({ page }) => {

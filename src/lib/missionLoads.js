@@ -147,10 +147,17 @@ export function loadErrors(form) {
   const errors = {}
   const codes = equipmentCodes(form.equipmentText)
   if (new Set(codes).size !== codes.length) errors.requiredEquipment = 'Remove duplicate equipment codes.'
-  loadFlow(form.steps).forEach((rows, i) => rows.forEach((row, j) => {
-    const issue = requirementIssue(row.action) || row.issue || linkedIssue(row.source, row.action)
-    if (issue) errors['steps[' + i + '].actions[' + j + '].loadRequirements'] = issue
-  }))
+  loadFlow(form.steps).forEach((rows, i) => {
+    const step = 'steps[' + i + ']'
+    if (rows.some(row => row.kind === 'drop') && rows.some(row => row.kind === 'pick')) {
+      if (rows.length !== 2 || rows[0].kind !== 'drop') errors[step + '.actions'] = 'Use exactly Drop followed by Pick for an exchange.'
+      if (form.steps[i].afterDropMissionId?.trim()) errors[step + '.afterDropMissionId'] = 'Clear the source mission for an exchange in one visit.'
+    }
+    rows.forEach((row, j) => {
+      const issue = requirementIssue(row.action) || row.issue || linkedIssue(row.source, row.action)
+      if (issue) errors[step + '.actions[' + j + '].loadRequirements'] = issue
+    })
+  })
   return errors
 }
 

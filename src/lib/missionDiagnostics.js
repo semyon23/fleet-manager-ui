@@ -18,7 +18,8 @@ function location(steps, item) {
 
 export function assignmentMessages(mission) {
   const data = mission.assignmentDiagnostics
-  if (!data || (data.missionId != null && data.missionId !== mission.id)) return []
+  if (!data || (data.missionId != null && data.missionId !== mission.id) ||
+      (data.missionRevision != null && data.missionRevision !== mission.missionRevision)) return []
   const messages = []
   for (const item of entries(data.exclusions)) {
     if (!code(item?.robotId) || !code(item.reason)) continue

@@ -133,6 +133,9 @@ describe('Mission loads and ordered visits', () => {
     expect(errors(visit(drop('A'), pick('A')))[0]).toContain('different load IDs')
     expect(errors(visit(drop(), pick('B')))[0]).toContain('different load IDs')
     expect(errors(visit(drop('A'), { ...pick('B'), blockingType: 'SOFT' }))[0]).toContain('HARD')
+    expect(errors(visit(pick('B'), drop('A')))[0]).toContain('Drop followed by Pick')
+    expect(errors(visit(drop('A'), operation('wait'), pick('B')))[0]).toContain('exactly Drop followed by Pick')
+    expect(errors({ ...visit(drop('A'), pick('B')), afterDropMissionId: 'other' })[0]).toContain('Clear the source mission')
   })
 })
 

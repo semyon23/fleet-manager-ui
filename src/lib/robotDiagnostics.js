@@ -15,7 +15,7 @@ function missionStop(robot, mission, missionTraffic) {
 
   // The order can also contain actions attached to map nodes or edges.
   if (!state.actions?.length || !step.actions?.length) return null
-  const { results } = actionResults(step.actions, state.actions)
+  const { results } = actionResults(step.actions, state.actions, mission)
   const action = step.actions.find((definition, i) =>
     results[i]?.status === 'RUNNING' && ['SOFT', 'HARD'].includes(definition.blockingType ?? 'HARD'))
   return action ? { title: 'Executing a blocking action', detail: `${detail} · ${action.actionType}` } : null

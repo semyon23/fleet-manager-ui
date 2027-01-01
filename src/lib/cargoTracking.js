@@ -26,7 +26,7 @@ export function cargoJourneys(mission) {
   loadFlow(mission.steps).forEach((rows, i) => {
     if (!rows.some(row => row.kind)) return
     const step = mission.steps[i]
-    const { results } = actionResults(step.actions, mission.stepStates?.[i]?.actions || [])
+    const { results } = actionResults(step.actions, mission.stepStates?.[i]?.actions || [], mission)
     rows.forEach((row, j) => {
       if (!row.kind) return
       const stop = operation(row, step, results[j])

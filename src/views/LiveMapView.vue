@@ -12,7 +12,7 @@ import { footprintPx } from '../lib/robotLook'
 import { useMapTraffic } from '../composables/useMapTraffic'
 import { routeGeometry, lastKnownProgress, toPolyline, routeColorFor } from '../lib/robotRoutes'
 import { controlRouteGeometry } from '../lib/controlRoutes'
-import { trafficOwner } from '../lib/controlTrafficView'
+import { trafficOwner, withTrafficLoads } from '../lib/controlTrafficView'
 import { reservationLabels, reservationShapes, reservationsAt, resourceName } from '../lib/trafficReservations'
 import { differentInstance, labelLayout, metricGrid, sameMapFrame, wheelFactor, ZOOM_MIN, ZOOM_MAX } from '../lib/liveMap'
 import { compatibleFrame, sameViewRobot } from '../lib/liveMapSession'
@@ -33,6 +33,8 @@ import { routeReferences } from '../lib/mapInspection'
 import { sharedRouteSections } from '../lib/sharedRoutes'
 import { profiles } from '../lib/mapProfiles'
 import { visitsByStation } from '../lib/stationVisits'
+import { controlVisitsByStation } from '../lib/controlStationVisits'
+import { useStationFeed } from '../composables/useStationFeed'
 import { stationFilters } from '../lib/stationOverview'
 import MapLookup from '../components/live/MapLookup.vue'
 import MapInspector from '../components/live/MapInspector.vue'
@@ -60,7 +62,6 @@ const { fullscreen, toggleFullscreen, exitFullscreen } = useMapFullscreen()
 const operatorCamera = shallowRef(null)
 
 const selectedId = ref(null)
-const selected = computed(() => robots.byId.get(selectedId.value))
 const selectedMapId = ref(null)
 const following = ref(false)
 const detailsOpen = ref(false)
@@ -88,10 +89,7 @@ function currentView() {
 
 const { now, staleIds, staleStates } = usePositionStatus()
 const isLastReported = robot => staleStates.value.has(robot.id)
-const lastReported = computed(() => selected.value && isLastReported(selected.value))
 const stalePosition = robot => isLastReported(robot) || staleIds.value.has(robot.id)
-const selectedPositionStale = computed(() => selected.value && stalePosition(selected.value))
-const mapFleet = computed(() => robots.robots.filter(r => selectedMapId.value && liveMapId(r) === selectedMapId.value))
 const { activeMap, selection: version, needsReload, routesAllowed: versionAllowsRoutes, positionsAllowed: versionAllowsPositions,
   check: checkMap, reload: reloadMap, retry: retryMap } = useLiveMapVersion(selectedMapId)
 const { state: application, network: appliedNetwork, refresh: checkApplication, verify: verifyApplication } =
@@ -106,6 +104,17 @@ const trafficFeed = useMapTraffic({
 })
 const { state: controlFeed, snapshot: controlSnapshot, control: trafficIndex, legacyMode,
   controlStatus, routesStale, compatibleRoutes, routeStatus, routeNotice } = trafficFeed
+const stationsFeed = useStationFeed({ snapshot: controlSnapshot, controlStatus, legacyMode })
+
+function mapRobot(robot) {
+  return robot && controlStatus.value === 'ready' && !isLastReported(robot)
+    ? withTrafficLoads(trafficIndex.value, robot) : robot
+}
+
+const selected = computed(() => mapRobot(robots.byId.get(selectedId.value)))
+const lastReported = computed(() => selected.value && isLastReported(selected.value))
+const selectedPositionStale = computed(() => selected.value && stalePosition(selected.value))
+const mapFleet = computed(() => robots.robots.filter(r => selectedMapId.value && liveMapId(r) === selectedMapId.value).map(mapRobot))
 const applicationNotice = computed(() => {
   if (applicationReady.value) return ''
   if (application.value.status === 'current' && application.value.data.applicationStatus === 'ACTIVE') {
@@ -136,15 +145,16 @@ const { inspecting, item, hits, highlight, index, mode, locate, pick, inspectAt,
   })
 
 const station = computed(() => item.value?.kind === 'station' ? item.value : null)
-const needsStationVisits = computed(() => routesAllowed.value && (station.value != null ||
-  (lookupOpen.value && filters.value.tab === 'stations' && activeMap.value.stations.length > 0)))
+const needsStationVisits = computed(() => station.value != null ||
+  (lookupOpen.value && filters.value.tab === 'stations' && !!activeMap.value?.stations.length))
+const needsLegacyVisits = computed(() => routesAllowed.value && needsStationVisits.value && stationsFeed.legacy.value)
 const selectedForTraffic = () => {
   const robot = selected.value
   return robot?.lastStateAt && !lastReported.value && (detailsOpen.value || !robot.driving) ? robot : null
 }
 const { waiting: missionWaiting, missionFor, snapshot: diagnosticMission, failed: missionReadFailed, nextFor, missions, missionStatus } =
   useLiveTraffic({ fleet: robots, mapFleet, map: activeMap, selected: selectedForTraffic,
-    needsStationVisits, legacyWaiting: legacyMode })
+    needsStationVisits: needsLegacyVisits, legacyWaiting: legacyMode })
 const waiting = computed(() => legacyMode.value ? missionWaiting.value : trafficFeed.waiting.value)
 const trafficFailed = computed(() => legacyMode.value ? missionReadFailed.value :
   ['ready', 'stale', 'unavailable'].includes(controlStatus.value) && !waiting.value)
@@ -181,9 +191,21 @@ const inspectedReservations = computed(() => {
   return { rows, status: controlStatus.value }
 })
 
-const stationStatus = computed(() => routesAllowed.value ? missionStatus.value : 'map')
+const stationStatus = computed(() => {
+  if (!versionAllowsRoutes.value) return 'map'
+  if (stationsFeed.frame.value) return stationsFeed.current.value ? 'ready' : 'stale'
+  if (!routesAllowed.value) return 'map'
+  if (stationsFeed.legacy.value) return missionStatus.value
+  return controlStatus.value === 'unavailable' ? 'unavailable' : 'loading'
+})
 const stationVisits = computed(() => {
-  if (!needsStationVisits.value || !missions.value) return null
+  if (!needsStationVisits.value || !versionAllowsRoutes.value) return null
+  const frame = stationsFeed.frame.value
+  if (frame) return controlVisitsByStation({
+    map: activeMap.value, snapshot: frame, current: stationsFeed.current.value,
+    robots: robots.byId, missions: missions.value,
+  })
+  if (!needsLegacyVisits.value || !missions.value) return null
   return visitsByStation({
     map: activeMap.value, missions: missions.value.values(),
     robots: robots.byId, staleStates: staleStates.value,

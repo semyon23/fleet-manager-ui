@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { IsoDateTime } from './time'
+import { ControlStations } from './controlStations'
 
 const Counter = z.number().int().nonnegative()
 const Id = z.string().min(1)
@@ -31,10 +32,20 @@ const Route = MissionContext.extend({
   issuedLimitsMps: z.array(z.number().nonnegative().nullable()).optional(),
   pendingLimitsMps: z.array(z.number().nonnegative().nullable()).optional(),
 })
+const LoadPosition = z.string().trim().min(1).nullish().catch(undefined)
+const LoadMass = z.number().finite().nonnegative().nullish().catch(undefined)
+const TrafficLoad = z.object({
+  loadId: z.string().nullish(), loadType: z.string().nullish(),
+  loadPosition: LoadPosition, position: LoadPosition, massKg: LoadMass, weightKg: LoadMass,
+}).transform(({ loadId, loadType, loadPosition, position, massKg, weightKg }) => ({
+  loadId: loadId ?? '', loadType: loadType ?? '',
+  loadPosition: loadPosition ?? position ?? undefined, massKg: massKg ?? weightKg ?? undefined,
+}))
 const Participant = z.object({
   robotId: Id, registrationId: z.string(), mapId: Id.nullable(), assignedMapId: Id.nullable(),
   reconciliation: z.string(), connection: z.string(),
   observationEpoch: Counter.nullish(), headerId: Counter.nullish(), lastStateAt: IsoDateTime.nullable(),
+  loadsKnown: z.boolean().optional().catch(undefined), loads: z.array(TrafficLoad).nullish().catch(null),
   recoveryId: Id.optional(), interruptedAt: IsoDateTime.optional(),
 })
 const Resource = z.object({
@@ -63,6 +74,7 @@ const Reservation = z.object({
 export const TrafficSnapshot = ControlMap.extend({
   revision: Counter, planningSequence: Counter.nullable(), dispatchInstanceId: Id.nullable(),
   capturedAt: IsoDateTime, validUntil: IsoDateTime, complete: z.boolean(),
+  stations: ControlStations, visitsComplete: z.boolean().optional().catch(false),
   participants: z.array(Participant), routes: z.array(Route), decisions: z.array(Decision),
   waits: z.array(Wait).nullable(), reservations: z.array(Reservation),
 })

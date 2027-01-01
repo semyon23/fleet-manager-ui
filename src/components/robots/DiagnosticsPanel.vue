@@ -20,7 +20,14 @@ const props = defineProps({
 })
 const tab = ref(props.initialTab)
 const { sheet, refresh } = useFactsheet(() => props.robot, tab)
-const limits = computed(() => sheet.value.data?.mobileRobotConfiguration.batteryCharging)
+const limits = computed(() => sheet.value.data?.mobileRobotConfiguration?.batteryCharging)
+const passportTimestamp = computed(() => props.robot.factsheetReceivedAt && formatEventTime(props.robot.factsheetReceivedAt))
+const passportAttempt = computed(() => {
+  const { factsheetError, factsheetErrorField, factsheetAttemptAt, factsheetReceivedAt } = props.robot
+  if (!factsheetError && (!factsheetAttemptAt || factsheetAttemptAt === factsheetReceivedAt)) return ''
+  return [factsheetError ? 'Latest factsheet update rejected' : 'Latest factsheet attempt',
+    factsheetAttemptAt && formatEventTime(factsheetAttemptAt), factsheetError, factsheetErrorField].filter(Boolean).join(' · ')
+})
 function powerValue(value, unit) {
   if (value == null) return 'Not reported'
   return unit === '%' ? percent(value) : measure(value, unit)
@@ -90,12 +97,14 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
             <p v-if="sheet.error || sheet.missing" role="status">{{ sheet.data ? 'Last known limits · ' : '' }}{{ sheet.error || 'Factsheet not received' }}</p>
             <p v-else-if="sheet.loading" role="status">Reading factsheet…</p>
             <p v-else-if="!sheet.data">Load the robot’s factsheet to see its charging limits.</p>
-            <p v-else-if="robot.factsheetReceivedAt">Received · {{ formatEventTime(robot.factsheetReceivedAt) }}</p>
+            <p v-else-if="passportTimestamp">Received · {{ passportTimestamp }}</p>
+            <p v-if="sheet.data && !sheet.verified">Revision unverified</p>
+            <p v-if="passportAttempt" role="status">{{ passportAttempt }}</p>
           </div>
         </section>
         <h3>{{ stale ? 'Last reported load' : 'Load' }}</h3>
         <p v-if="robot.loadsReported === false">Load data not reported</p>
-        <p v-else-if="!robot.loads.length">No load reported</p>
+        <p v-else-if="!robot.loads.length">Empty load deck confirmed</p>
         <div v-for="(load,i) in robot.loads" :key="i" class="load">
           <span v-if="load.loadId">ID · {{ load.loadId }}</span>
           <span v-if="load.loadType">Type · {{ load.loadType }}</span>
@@ -106,14 +115,16 @@ const yesNo = v => v == null ? '—' : v ? 'Yes' : 'No'
       </NTabPane>
       <NTabPane v-for="(title, name) in passportTabs" :key="name" :name="name" :tab="title">
         <div class="passport-bar">
-          <span v-if="robot.factsheetReceivedAt">Factsheet received · {{ formatEventTime(robot.factsheetReceivedAt) }}</span>
+          <span v-if="passportTimestamp">Factsheet received · {{ passportTimestamp }}</span>
           <span v-else>{{ sheet.data ? 'Factsheet time · Not reported' : 'Robot factsheet' }}</span>
           <NButton size="small" :loading="sheet.loading" @click="refresh">Refresh</NButton>
         </div>
         <p v-if="sheet.loading" role="status">Reading factsheet…</p>
         <p v-else-if="sheet.missing" role="status">Factsheet not received</p>
         <p v-else-if="sheet.error" role="alert">{{ sheet.data ? 'Last known data · ' : '' }}{{ sheet.error }}</p>
+        <p v-if="passportAttempt" role="status">{{ passportAttempt }}</p>
         <template v-if="sheet.data">
+          <p>{{ sheet.verified ? 'Revision · ' + robot.factsheetRevision : 'Revision unverified' }}</p>
           <RobotSpecifications v-if="name === 'specifications'" :data="sheet.data" :robot="robot" />
           <RobotCapabilities v-else :data="sheet.data" />
         </template>

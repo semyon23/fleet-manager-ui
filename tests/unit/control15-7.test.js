@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { getMapApplication, updateMap, deleteMap } from '../../src/api/maps'
-import { updateRobot, deleteRobot } from '../../src/api/robots'
+import { getRobotFactsheet, updateRobot, deleteRobot } from '../../src/api/robots'
 import { sendRobotCommand, getRobotCommand } from '../../src/api/operatorCommands'
 import { RobotV2, toViewRobot } from '../../src/api/schemas'
 import { networkForMap, unsupportedMapRules } from '../../src/lib/mapApplication'
@@ -58,6 +58,24 @@ it('discovers and suppresses State from an earlier registration', () => {
     configRevision: 7, mapId: null, assignedMapId: 'A', paused: false, mission: null,
     statePose: null, lastStateAt: null, factsheetReceivedAt: null,
   })
+})
+
+it('checks passport headers before reading the body and permits an unverified legacy response', async () => {
+  const modern = { ...robot, factsheetRevision: '18446744073709551615' }
+  const payload = { manufacturer: 'KTC', serialNumber: '1', typeSpecification: { maximumLoadMass: 0 } }
+  const passport = (registration, revision) => new Response(JSON.stringify(payload), {
+    headers: { 'X-Registration-Id': registration, 'X-Factsheet-Revision': revision },
+  })
+  const wrong = passport('reg-1', modern.factsheetRevision)
+  const decode = vi.spyOn(wrong, 'json')
+  fetch.mockResolvedValueOnce(wrong).mockResolvedValueOnce(passport('reg-2', '18446744073709551614'))
+    .mockResolvedValueOnce(reply(payload)).mockResolvedValueOnce(passport('reg-2', modern.factsheetRevision))
+    .mockResolvedValueOnce(reply(payload)).mockResolvedValueOnce(reply(null, 404))
+  for (let i = 0; i < 3; i++) await expect(getRobotFactsheet(modern)).rejects.toMatchObject({ code: 'FACTSHEET_CHANGED' })
+  expect(decode).not.toHaveBeenCalled()
+  await expect(getRobotFactsheet(modern)).resolves.toMatchObject({ data: payload, metadata: { verified: true } })
+  await expect(getRobotFactsheet(robot)).resolves.toMatchObject({ data: payload, metadata: { verified: false } })
+  await expect(getRobotFactsheet(modern)).rejects.toMatchObject({ status: 404 })
 })
 
 it('binds application and map writes to the reviewed document', async () => {

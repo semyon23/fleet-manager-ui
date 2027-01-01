@@ -1,4 +1,5 @@
 import { controlRouteView } from './controlRoutes'
+import { reportedInventory } from './reportedLoads'
 
 export function indexTraffic(snapshot) {
   const participants = new Map(snapshot.participants.filter(p => p.registrationId).map(p => [p.registrationId, p]))
@@ -25,6 +26,19 @@ function matchesParticipant(index, participant, robot) {
   return participant?.robotId === robot.id && robot.lifecycle === 'ACTIVE' &&
     participant.mapId === robot.mapId && (participant.assignedMapId ?? null) === (robot.assignedMapId ?? null) &&
     (robot.mapId === index.mapId || robot.assignedMapId === index.mapId)
+}
+
+export function withTrafficLoads(index, robot) {
+  if (!index || !robot?.registrationId) return robot
+  const participant = index.participants.get(robot.registrationId)
+  if (!matchesParticipant(index, participant, robot) || participant.reconciliation !== 'CURRENT' ||
+      typeof participant.loadsKnown !== 'boolean' || !participant.lastStateAt ||
+      Date.parse(participant.lastStateAt) < Date.parse(robot.lastStateAt)) return robot
+  const inventory = reportedInventory(participant.loads, participant.loadsKnown)
+  if (robot.loadsReported === inventory.loadsReported && robot.loads.length === inventory.loads.length &&
+      inventory.loads.every((load, i) => ['loadId', 'loadType', 'loadPosition', 'massKg']
+        .every(field => load[field] === robot.loads[i][field]))) return robot
+  return { ...robot, ...inventory }
 }
 
 export function robotTraffic(index, robot, mission = null) {

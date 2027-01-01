@@ -36,9 +36,23 @@ export async function getRobot(id) {
   return toViewRobot(robot)
 }
 
-export async function getRobotFactsheet(id) {
-  if (getMockMode()) return withMockDelay(RobotFactsheet.parse(mocks.getRobotFactsheet(id)))
-  return request('GET', `${path(id)}/factsheet`, { schema: RobotFactsheet })
+function factsheetHeaders(robot, headers) {
+  const registration = headers.get('X-Registration-Id')
+  const revision = headers.get('X-Factsheet-Revision')
+  if ((robot.registrationId && registration && registration !== robot.registrationId) ||
+      (robot.factsheetRevision && (!robot.registrationId || registration !== robot.registrationId || revision !== robot.factsheetRevision))) {
+    throw new ApiError(409, 'FACTSHEET_CHANGED', 'Factsheet registration or revision changed. Refresh robot data.')
+  }
+  return { verified: !!robot.factsheetRevision }
+}
+
+export async function getRobotFactsheet(robot) {
+  if (getMockMode()) return withMockDelay({
+    data: RobotFactsheet.parse(mocks.getRobotFactsheet(robot.id)), metadata: { verified: false },
+  })
+  return request('GET', `${path(robot.id)}/factsheet`, {
+    schema: RobotFactsheet, readHeaders: headers => factsheetHeaders(robot, headers),
+  })
 }
 
 export async function registerRobot({ id, name, manufacturer, serialNumber, labels, assignedMapId }) {
