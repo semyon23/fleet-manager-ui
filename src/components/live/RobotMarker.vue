@@ -11,7 +11,7 @@ defineEmits(['select'])
 const props = defineProps({
   robot: { type: Object, required: true },
   x: Number, y: Number, unit: Number, length: Number,
-  selected: Boolean, stale: Boolean, stateStale: Boolean, flag: String,
+  selected: Boolean, stale: Boolean, stateStale: Boolean, flag: String, readOnly: Boolean,
   alarm: Object, alarmsStale: Boolean,
   names: Boolean, nameAt: String, missionAt: String,
 })
@@ -52,9 +52,9 @@ const missionWidth = computed(() => 14 + (mission.value?.length || 0) * 6.7)
 </script>
 
 <template>
-  <g class="robot-marker" :class="{stale}" role="button" tabindex="0"
+  <g class="robot-marker" :class="{stale}" :role="readOnly ? 'img' : 'button'" :tabindex="readOnly ? null : 0"
      :style="{ transform: `translate(${x}px, ${y}px)`, '--route-color': routeColorFor(robot.id) }"
-     :aria-label="`${robot.id} · ${look.label}`" :aria-pressed="selected" :aria-description="description"
+     :aria-label="`${robot.id} · ${look.label}`" :aria-pressed="readOnly ? null : selected" :aria-description="description"
      :data-state-stale="stateStale"
      @click.stop="$emit('select', robot.id)" @keydown.enter.prevent="$emit('select', robot.id)"
      @keydown.space.prevent="$emit('select', robot.id)">

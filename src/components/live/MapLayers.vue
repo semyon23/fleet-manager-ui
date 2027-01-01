@@ -1,10 +1,13 @@
 <script setup>
 import ZoneFilters from '../ZoneFilters.vue'
+import MapDisplayProfile from '../MapDisplayProfile.vue'
+import MapRouteOptions from '../MapRouteOptions.vue'
 import { NCheckbox, NPopover } from 'naive-ui'
 
 import { layerGroups as sections } from '../../lib/mapLayers'
 
 const layers = defineModel({ type: Object, required: true })
+const profile = defineModel('profile', { type: String, required: true })
 </script>
 
 <template>
@@ -18,18 +21,15 @@ const layers = defineModel({ type: Object, required: true })
       </button>
     </template>
     <div class="groups">
+      <MapDisplayProfile v-model="profile" />
       <fieldset v-for="[title, options] in sections" :key="title">
         <legend>{{ title }}</legend>
-        <select v-if="title === 'FMS routes'" v-model="layers.routeMode" aria-label="Route display">
-          <option value="highlight">Highlight selected</option>
-          <option value="all">All routes</option>
-          <option value="selected">Selected route</option>
-        </select>
         <NCheckbox v-for="[key, label] in options" :key="key" :checked="layers[key]"
                    @update:checked="value => layers = { ...layers, [key]: value }">
           <i v-if="['routes','planned','robotPath','intermediate'].includes(key)" :class="key" aria-hidden="true"></i>
           {{ label }}
         </NCheckbox>
+        <MapRouteOptions v-if="title === 'FMS routes'" v-model="layers" />
       </fieldset>
       <fieldset><legend>Zones</legend><ZoneFilters v-model="layers"/></fieldset>
     </div>
@@ -38,10 +38,16 @@ const layers = defineModel({ type: Object, required: true })
 
 <style scoped>
 .layers { display: flex; align-items: center; gap: 6px; cursor: pointer; }
-select { color: var(--ui-text); background: var(--ui-surface); border: 1px solid var(--ui-border); border-radius: 4px; padding: 5px 8px; }
-.groups { max-height: min(74dvh, 550px); max-width: 77vw; overflow: auto; padding: 2px 6px; }
+.profile { margin-bottom: 10px; }
+.groups { max-height: min(74dvh, 660px); max-width: 77vw; overflow: auto; padding: 2px 6px; }
 fieldset { display: grid; gap: 7px; padding: 4px 0; }
 fieldset + fieldset { margin-top: 10px; }
+@media (min-width: 760px) {
+  .groups { display: grid; grid-template-columns: 196px 245px; gap: 10px 24px; align-items: start; }
+  .profile { grid-column: 1 / -1; margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--ui-border); }
+  fieldset + fieldset { margin-top: 0; }
+  fieldset, fieldset :deep(.zone-filters) { gap: 5px; }
+}
 legend { color: var(--ui-muted); font-size: 12px; padding-bottom: 4px; }
 i { display: inline-block; vertical-align: middle; width: 23px; margin-right: 4px; border-top: 2px solid var(--ui-link); }
 .planned { border-top-style: dashed; }

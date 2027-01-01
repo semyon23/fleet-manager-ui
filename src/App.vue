@@ -1,6 +1,6 @@
 <script setup>
 import { NConfigProvider, NMessageProvider, NDialogProvider, darkTheme } from 'naive-ui'
-import { onMounted, onBeforeUnmount, computed, watch } from 'vue'
+import { onMounted, onBeforeUnmount, computed, provide, ref, watch } from 'vue'
 import AppStatusbar from './components/AppStatusbar.vue'
 import AppTopbar from './components/AppTopbar.vue'
 import { useRobotsStore } from './stores/robots'
@@ -11,6 +11,8 @@ import { useBackendHealth } from './composables/useBackendHealth'
 import { useRobotMqtt } from './composables/useRobotMqtt'
 
 const robots = useRobotsStore()
+const mapFullscreen = ref(false)
+provide('mapFullscreen', mapFullscreen)
 const { palette } = useTheme()
 const naiveTheme = computed(() => {
   const { dark, canvas, surface, raised, hover, text, muted, border, primary,
@@ -92,7 +94,7 @@ onBeforeUnmount(() => {
     <NMessageProvider>
       <NDialogProvider>
         <div class="flex h-dvh flex-col overflow-hidden bg-(--ui-canvas) text-(color:--ui-text)">
-          <AppTopbar />
+          <AppTopbar v-if="!mapFullscreen" />
           <main class="min-h-0 flex-1" :class="{
             'editor-area': $route.name === 'map-editor',
             'overflow-hidden': ['live', 'robots', 'missions', 'events'].includes($route.name),

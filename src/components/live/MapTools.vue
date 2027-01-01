@@ -4,10 +4,10 @@ import { useEventListener } from '@vueuse/core'
 import { pixelToWorld } from '../../lib/nav2meta'
 
 const props = defineProps({
-  following: Boolean, canFollow: Boolean, grid: Object,
+  following: Boolean, canFollow: Boolean, grid: Object, fullscreen: Boolean,
   plane: Object, map: Object, padding: Number, viewport: Object,
 })
-defineEmits(['zoom', 'fit', 'center', 'follow', 'reset'])
+defineEmits(['zoom', 'fit', 'center', 'follow', 'reset', 'fullscreen'])
 
 const svg = computed(() => props.plane?.ownerSVGElement)
 const coordinates = ref('')
@@ -61,12 +61,19 @@ onBeforeUnmount(clear)
     <button title="Fit to map" aria-label="Fit to map" @click="$emit('fit')">
       <svg viewBox="0 0 20 20"><path d="M3 8V3h5m4 0h5v5M3 12v5h5m4 0h5v-5"/></svg>
     </button>
-    <button :disabled="!canFollow" :aria-pressed="following" :title="following ? 'Stop following' : 'Follow selected robot'"
+    <button v-if="!fullscreen" :disabled="!canFollow" :aria-pressed="following" :title="following ? 'Stop following' : 'Follow selected robot'"
             aria-label="Follow selected robot" @click="$emit('follow')">
       <svg viewBox="0 0 20 20"><path d="m3 9 14-6-6 14-2-6Z" :fill="following ? 'currentColor' : 'none'" /></svg>
     </button>
-    <button title="Reset view" aria-label="Reset view" @click="$emit('reset')">
+    <button v-if="!fullscreen" title="Reset view" aria-label="Reset view" @click="$emit('reset')">
       <svg viewBox="0 0 20 20"><path d="M3 9a7 7 0 1 1 1.5 5M3 3v6h6"/></svg>
+    </button>
+    <button :title="fullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen monitoring'"
+            :aria-label="fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'" @click="$emit('fullscreen')">
+      <svg viewBox="0 0 20 20">
+        <path v-if="fullscreen" d="M2 8h6V2M8 8 2 2m16 10h-6v6m0-6 6 6"/>
+        <path v-else d="M2 8V2h6M2 2l6 6m4 10h6v-6m0 6-6-6"/>
+      </svg>
     </button>
   </div>
 </template>

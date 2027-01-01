@@ -9,6 +9,7 @@ const props = defineProps({
   alarmCount: { type: Number, default: null },
   fleetReady: { type: Boolean, default: false },
   selected: { type: String, default: 'ALL' },
+  readOnly: Boolean,
 })
 
 const emit = defineEmits(['select'])
@@ -49,18 +50,19 @@ const counters = computed(() => {
 </script>
 
 <template>
-  <div class="fleet-counters" role="group" aria-label="Fleet status filters">
-    <button
+  <div class="fleet-counters" role="group" :aria-label="readOnly ? 'Fleet status' : 'Fleet status filters'">
+    <component
+      :is="readOnly ? 'span' : 'button'"
       v-for="counter in counters"
       :key="counter.key"
       class="fleet-counter"
-      type="button"
+      :type="readOnly ? null : 'button'"
       :aria-label="`${counter.label} (${counter.count ?? 'count unavailable'})`"
       :title="counter.hint"
-      :aria-pressed="selected === counter.key"
-      :aria-controls="controls"
-      :disabled="counter.count == null"
-      @click="emit('select', counter.key)"
+      :aria-pressed="readOnly ? null : selected === counter.key"
+      :aria-controls="readOnly ? null : controls"
+      :disabled="!readOnly && counter.count == null"
+      @click="!readOnly && emit('select', counter.key)"
     >
       <span
         v-if="counter.color"
@@ -70,7 +72,7 @@ const counters = computed(() => {
       ></span>
       {{ counter.label }}
       <span class="count">{{ counter.count ?? '—' }}</span>
-    </button>
+    </component>
   </div>
 </template>
 
@@ -103,6 +105,7 @@ const counters = computed(() => {
 .fleet-counter[aria-pressed='true'] { box-shadow: inset 0 -2px var(--ui-primary); }
 .fleet-counter:focus-visible { outline: 1px solid var(--ui-link); outline-offset: -1px; }
 .fleet-counter:disabled { opacity: .7; cursor: default; }
+span.fleet-counter { cursor: default; padding-inline: 6px; }
 .state-dot { width: 7px; height: 7px; border-radius: 50%; }
 .count { font-size: 14px; font-variant-numeric: tabular-nums; color: var(--ui-text); }
 </style>

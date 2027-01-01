@@ -66,6 +66,15 @@ export function sortByAlarmPriority(robots, summaries) {
     priority(summaries.get(a.id).primary, summaries.get(b.id).primary) || a.id.localeCompare(b.id))
 }
 
+export function monitoringAlarms(mapId, fleet, summaries, open) {
+  const items = open.filter(a => a.active && !a.robotId && (!a.mapId || a.mapId === mapId))
+  for (const robot of fleet) {
+    const summary = summaries.get(robot.id)
+    if (summary) items.push(...summary.items.filter(a => !a.mapId || a.mapId === mapId))
+  }
+  return items.sort((a, b) => priority(a, b) || a.id.localeCompare(b.id))
+}
+
 export function alarmSummaryText({ primary, items, unacknowledged }) {
   const status = primary.acknowledgedAt ? 'Acknowledged' : 'Not acknowledged'
   const counts = items.length > 1 && `${items.length} active, ${unacknowledged} unacknowledged`

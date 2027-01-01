@@ -88,6 +88,8 @@ const actions = item => item.actions?.map(a => a.actionType).join(', ')
         <p v-if="status === 'ready' && !rows.length">No reported routes</p>
         <button v-for="row in rows" :key="row.id" class="robot" @click="$emit('robot', row.id)">
           <span>{{ row.id }}</span><span>{{ row.stale ? 'Last known · ' : '' }}{{ row.roles }}</span>
+          <small v-if="row.name && row.name !== row.id">{{ row.name }}</small>
+          <small v-if="row.missionId">Mission · {{ row.missionId }}</small>
         </button>
       </section>
     </template>
@@ -96,8 +98,10 @@ const actions = item => item.actions?.map(a => a.actionType).join(', ')
 
 <style scoped>
 .inspector { overflow: auto; overflow-wrap: anywhere; background: var(--ui-surface); border-left: 1px solid var(--ui-border); }
-header, .robot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-header { position: sticky; top: 0; background: var(--ui-surface); padding: 6px 9px 6px 14px; border-bottom: 1px solid var(--ui-border); }
+header {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  position: sticky; top: 0; background: var(--ui-surface); padding: 6px 9px 6px 14px; border-bottom: 1px solid var(--ui-border);
+}
 h2 { font-size: 15px; font-weight: 500; }
 h3 { margin: 6px 0; font-weight: 500; }
 header button { font-size: 19px; line-height: 1; }
@@ -108,5 +112,9 @@ dt, p, .robot span + span { color: var(--ui-muted); font-size: 12px; }
 button { padding: 5px 7px; color: var(--ui-link); border-radius: 3px; cursor: pointer; }
 button:hover, button[aria-pressed=true] { background: var(--ui-hover); }
 button:disabled { color: var(--ui-muted); cursor: default; }
-.robot { width: 100%; text-align: left; border-top: 1px solid var(--ui-border); padding: 8px 0; }
+.robot {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 6px;
+  width: 100%; text-align: left; border-top: 1px solid var(--ui-border); padding: 8px 0;
+}
+.robot small { grid-column: 1 / -1; color: var(--ui-muted); font-size: 12px; }
 </style>

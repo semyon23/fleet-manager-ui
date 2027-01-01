@@ -935,6 +935,8 @@ test('Monitor links a confirmed pair, tracks requeue and suppresses stale warnin
 })
 
 test('Monitor persists independent warning limits and restores defaults', async ({ page }) => {
+  // Keep the queued mission overdue while the running step is below its five-minute limit.
+  await page.clock.setFixedTime(new Date(Date.parse(at) + 180_000))
   await page.addInitScript(() => localStorage.setItem('fm.theme', 'dark'))
   const { commands } = await open(page, { count: 1 })
   await expect(button(page, 'Attention 1')).toBeVisible()
