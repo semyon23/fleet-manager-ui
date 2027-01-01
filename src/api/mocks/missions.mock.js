@@ -78,6 +78,7 @@ export function createMission(body) {
   const previous = MOCK_MISSIONS.find(m => m.id === body.id)
   if (previous) {
     if (previous.name === body.name && previous.mapId === body.mapId &&
+        previous.source === (body.source || 'UNKNOWN') &&
         previous.requestedRobotId === (body.requestedRobotId || null) && previous.priority === (body.priority || 'NORMAL') &&
         JSON.stringify(previous.requiredEquipment) === JSON.stringify(body.requiredEquipment) &&
         JSON.stringify(previous.steps) === JSON.stringify(body.steps)) return copy(previous)
@@ -94,6 +95,7 @@ export function createMission(body) {
     id: body.id || 'm-' + Math.random().toString(36).slice(2, 10).padEnd(8, '0'),
     name: body.name,
     mapId: body.mapId,
+    source: body.source || 'UNKNOWN',
     priority: body.priority || 'NORMAL',
     requestedRobotId: body.requestedRobotId || null,
     ...(body.requiredEquipment ? { requiredEquipment: [...body.requiredEquipment] } : {}),

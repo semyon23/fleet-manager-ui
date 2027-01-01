@@ -1,6 +1,7 @@
 import { isFinished, waitingForTraffic } from './missions'
 import { nextMission } from './missionExecution'
 import { diagnoseRobot } from './robotDiagnostics'
+import { statusLabel } from './trafficLabels'
 
 export const defaultLimits = { assignment: 2, start: 3, execution: 15, step: 5 }
 export const limitLabels = {
@@ -20,8 +21,17 @@ export function readLimits(raw) {
   return limits
 }
 
+const systemMoves = { CLEAR_PATH: 'Clear path', PARKING: 'Parking', CHARGING: 'Charging' }
+
+export function systemMoveType(m) {
+  if (m.kind === 'PRODUCTION') return null
+  return (Object.hasOwn(systemMoves, m.kind) && systemMoves[m.kind]) ||
+    (Object.hasOwn(systemMoves, m.service?.type) && systemMoves[m.service.type]) ||
+    (typeof m.yieldFrom === 'string' && m.yieldFrom.trim() ? systemMoves.CLEAR_PATH : null)
+}
+
 export function isSystemMove(m) {
-  return typeof m.yieldFrom === 'string' && !!m.yieldFrom.trim()
+  return !!systemMoveType(m)
 }
 
 function span(from, to) {
@@ -84,15 +94,18 @@ export function monitorMission(m, now, limits, issue = '', link = {}) {
   const failed = !!m.error || m.state === 'FAILED'
   const attention = failed || !!issue || late.length > 0 || m.state === 'PAUSED'
   const action = running && step?.state === 'RUNNING' && step.actions?.find(a => a.status === 'RUNNING')
+  const waitReason = m.wait?.reasonCode
+  const wait = m.wait && !isFinished(m) ? span(m.wait.since, now) : null
   let reason = ''
   if (failed) reason = m.error?.message || 'Mission failed'
-  else if (unassigned) reason = 'Waiting for assignment'
+  else if (unassigned) reason = waitReason ? statusLabel(waitReason) : 'Waiting for assignment'
   else if (waiting) reason = link.previous ? 'Waiting for previous mission' : 'Waiting to start'
   else if (m.state === 'PAUSED') reason = 'Mission paused'
   else if (issue) reason = issue
   else if (traffic) reason = 'Waiting for traffic clearance'
+  else if (waitReason && !isFinished(m)) reason = statusLabel(waitReason)
   else if (action) reason = 'Executing ' + action.actionType
   else if (m.state === 'CANCELING') reason = 'Cancellation requested'
   else if (long) reason = 'Reason unavailable'
-  return { source: m, link, times, unassigned, waiting, traffic, long, attention, failed, reason, late, ...link }
+  return { source: m, link, times, unassigned, waiting, traffic, long, attention, failed, reason, late, wait, ...link }
 }

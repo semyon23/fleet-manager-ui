@@ -114,6 +114,12 @@ const missionWidth = computed(() => 14 + (mission.value?.length || 0) * 6.7)
 
 <style scoped>
 .robot-marker { cursor: pointer; }
+.robot-marker:focus { outline: none; }
+.robot-marker:focus-visible :deep(.robot-bumpers) {
+  stroke: var(--ui-link);
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
+}
 .robot-alarm { --badge: #c4452a; --fill: var(--badge); --symbol: white; --rim: var(--ui-surface); }
 .robot-alarm[data-severity="CRITICAL"] { --badge: #bd2143; }
 .robot-alarm[data-severity="WARNING"] { --badge: #efb343; --symbol: #382706; }

@@ -56,6 +56,7 @@ export function toCreateRequest(form, now = new Date()) {
   const body = {
     name: form.name?.trim() || `Mission ${now.toTimeString().slice(0, 8)}`,   // местное время, как в таблице
     mapId: form.mapId,
+    source: 'UI',
     priority: form.priority || 'NORMAL',
     steps: (form.steps || []).map((step) => ({
       nodeId: step.nodeId,
@@ -186,7 +187,7 @@ export function matchesText(m, text) {
   const q = text.trim().toLowerCase()
   if (!q) return true
   const contains = value => String(value ?? '').toLowerCase().includes(q)
-  return [m.id, m.name, m.robotId, m.requestedRobotId].some(contains) ||
+  return [m.id, m.name, m.externalOrderId, m.robotId, m.requestedRobotId].some(contains) ||
     m.steps.some(step => contains(step.nodeId) || step.actions?.some(action =>
       contains(action.actionType) || action.actionParameters?.some(p => p.key === 'loadId' && contains(p.value))))
 }

@@ -16,7 +16,9 @@ export function useMissionTimeline(mission, open) {
   const cursors = new Set()
   const enabled = computed(() => {
     const m = mission.value
-    return m && (open.value || ['FAILED', 'CANCELED'].includes(m.state)) ? m.state : false
+    if (!m) return false
+    if (open.value) return m.state + ':open'
+    return ['FAILED', 'CANCELED'].includes(m.state) ? m.state : false
   })
   const reason = computed(() => history.value.items.findLast(e => e.source === 'MISSION' &&
     e.type === 'STATE' && e.state === mission.value?.state)?.reason)
@@ -47,7 +49,7 @@ export function useMissionTimeline(mission, open) {
     } catch (e) {
       if (!stopped()) error.value = e.message || 'Timeline unavailable'
     }
-    return !isFinished(mission.value)
+    return !isFinished(mission.value) || (open.value && !legacy.value)
   })
 
   watch(open, () => { olderError.value = '' })

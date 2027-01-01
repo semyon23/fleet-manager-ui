@@ -1,5 +1,6 @@
 import { request, getMockMode, withMockDelay } from './client'
 import { Mission, MissionPage, MissionEventList } from './schemas'
+import { MissionAssignment } from '../schemas/missionAssignment'
 import * as mocks from './mocks/missions.mock'
 
 /**
@@ -25,6 +26,10 @@ export async function getMission(id) {
   return request('GET', path(id), { schema: Mission })
 }
 
+export function getMissionAssignment(id) {
+  return request('GET', `${path(id)}/assignment`, { schema: MissionAssignment })
+}
+
 export async function listMissionEvents(id) {
   if (getMockMode()) return withMockDelay(mocks.listMissionEvents(id))
   const { items } = await request('GET', `${path(id)}/events`, { schema: MissionEventList })
@@ -38,9 +43,9 @@ export async function supportsMissionLoads() {
   return ['OK', 'DEGRADED'].includes(health?.status) && health.capabilities?.missionLoadRequirements === true
 }
 
-export async function createMission(body) {
+export async function createMission(body, query) {
   if (getMockMode()) return withMockDelay(mocks.createMission(body))
-  return request('POST', '/fms/missions', { body, schema: Mission })
+  return request('POST', '/fms/missions', { body, query, schema: Mission })
 }
 
 export async function cancelMission(id) {

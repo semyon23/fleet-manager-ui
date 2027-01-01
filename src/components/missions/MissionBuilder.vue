@@ -198,6 +198,7 @@ function review() {
 
 function robotUnchanged(body, fresh) {
   if (!body.requestedRobotId) return !approval.robot
+  if (robotMapAssignment.value && !approval.robot?.registrationId) return false
   const current = robots.byId.get(body.requestedRobotId)
   return [fresh, current].every(robot => sameRegistration(approval.robot, robot) &&
     canRequestRobot(robot, body.mapId, robotMapAssignment.value))
@@ -234,7 +235,12 @@ async function submit() {
     }
     remember(body)
     submitted = true
-    const result = await createMission(body)
+    const frame = approval.targets.frame
+    const result = await createMission(body, {
+      expectedMapInstanceId: frame.mapInstanceId,
+      expectedMapVersion: frame.version,
+      expectedRegistrationId: body.requestedRobotId ? approval.robot?.registrationId : null,
+    })
     if (result.id !== body.id) throw new Error('FMS returned a different mission ID. Check the queue before retrying.')
     remember(null)
     msg.success('Mission ' + result.id + ' · ' + result.state)

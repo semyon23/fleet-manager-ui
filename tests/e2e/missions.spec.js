@@ -70,7 +70,7 @@ async function open(page, { count = 0, loseResponse = false, extraMap = false, c
     const req = route.request()
     const { pathname, searchParams } = new URL(req.url())
     if (req.method() === 'POST') {
-      commands.push({ pathname, body: req.postDataJSON() })
+      commands.push({ pathname, body: req.postDataJSON(), query: Object.fromEntries(searchParams) })
       if (pathname === '/api/fms/missions/M-2/cancel') {
         current.state = 'CANCELING'
         return route.fulfill({ status: 202, json: current })
@@ -80,7 +80,7 @@ async function open(page, { count = 0, loseResponse = false, extraMap = false, c
       const created = { ...current, ...body, state: 'QUEUED', robotId: null, currentStep: null, stepStates: [], startedAt: null, assignedAt: null }
       responses[pathname + '/' + body.id] = created
       if (loseResponse && commands.length === 1) return route.abort('failed')
-      return route.fulfill({ json: created })
+      return route.fulfill({ status: loseResponse ? 200 : 201, json: created })
     }
     if (pathname === '/api/fms/events') {
       const history = responses['/api/fms/missions/' + searchParams.get('missionId') + '/events']
@@ -467,7 +467,9 @@ test('History loads more rows and copies a completed request with a fresh ID', a
 })
 
 test('Builder validates destinations, moves steps and retries an unknown result after reload', async ({ page }) => {
-  const { commands } = await open(page, { loseResponse: true })
+  const { commands } = await open(page, { loseResponse: true, configure({ responses }) {
+    responses['/api/fms/maps/m1'].mapInstanceId = 'workshop-1'
+  } })
   await button(page, '+ Create mission').click()
   await button(page, 'Review mission').click()
   await expect(page.locator('.builder')).toContainText('Select a destination')
@@ -495,7 +497,85 @@ test('Builder validates destinations, moves steps and retries an unknown result 
   expect(commands[0].body.steps.map(s => s.nodeId)).toEqual(['p2', 'p1'])
   expect(commands[0].body.steps[0].actions[0].actionParameters[0].value).toBe('001')
   expect(commands[0].body.id).toMatch(/^m-[a-f0-9]+$/)
+  expect(commands[0].body.source).toBe('UI')
+  expect(commands[0].query).toEqual({ expectedMapInstanceId: 'workshop-1', expectedMapVersion: '1' })
   expect(commands[1]).toEqual(commands[0])
+})
+
+test('an addressed mission carries the reviewed map and registration and shows server rejection details', async ({ page }) => {
+  const { commands } = await open(page, { count: 1, configure(data) {
+    assignedPair(data)
+    const { responses } = data
+    const robot = responses['/api/fms/robots'][0]
+    Object.assign(robot, { assignedMapId: map.id, registrationId: 'reg-02' })
+    responses['/api/fms/robots/' + robot.id] = robot
+    responses['/api/health'] = { status: 'OK', capabilities: { robotMapAssignment: true } }
+    responses['/api/fms/maps/m1'].mapInstanceId = 'workshop-1'
+  } })
+  const requests = []
+  await page.route('**/api/fms/missions?**', route => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    const req = route.request()
+    requests.push({ query: Object.fromEntries(new URL(req.url()).searchParams), body: req.postDataJSON() })
+    if (requests.length === 1) return route.fulfill({ status: 400, json: {
+      code: 'INVALID_INPUT', message: 'Invalid input', details: { 'steps[0].nodeId': 'Approach closed' },
+    } })
+    return route.fulfill({ status: 409, json: { code: 'ALREADY_EXISTS', message: 'Mission ID already in use' } })
+  })
+  await button(page, '+ Create mission').click()
+  await page.locator('.mission-map [data-node="p1"]').click()
+  await page.getByRole('textbox', { name: /^Robot Automatic/ }).click()
+  await page.locator('.n-base-select-option:visible').filter({ hasText: /^AMR-02$/ }).click()
+  await button(page, 'Review mission').click()
+  await button(page, 'Queue mission').click()
+  await expect(page.getByText('nodeId: Approach closed')).toBeVisible()
+  expect(requests[0].query).toEqual({ expectedMapInstanceId: 'workshop-1', expectedMapVersion: '1', expectedRegistrationId: 'reg-02' })
+  expect(requests[0].body).toMatchObject({ requestedRobotId: 'AMR-02', source: 'UI' })
+  await button(page, 'Review mission').click()
+  await button(page, 'Queue mission').click()
+  await expect(page.getByText('Mission ID already in use')).toBeVisible()
+  await expect(button(page, 'Retry request')).toHaveCount(0)
+  expect(requests).toHaveLength(2)
+  expect(commands).toHaveLength(0)
+})
+
+test('assignment diagnostics match the mission revision and distinguish a lower bound from no estimate', async ({ page }) => {
+  const { current, responses } = await open(page, { configure({ current, responses }) {
+    Object.assign(current, { missionRevision: 7, source: 'MES', externalOrderId: '000394', kind: 'PRODUCTION',
+      assignmentMode: 'AUTOMATIC', assignmentAttemptId: 'assignment-5', registrationId: 'reg-02' })
+    responses['/api/fms/missions/M-2/assignment'] = {
+      missionId: current.id, mapId: current.mapId, missionRevision: 6, robotId: current.robotId,
+      requestedRobotId: null, registrationId: current.registrationId, assignmentAttemptId: current.assignmentAttemptId,
+      assignment: { decision: 'ASSIGNED', reasonCode: 'GROUP_ASSIGNMENT', partial: true,
+        evaluatedAt: at, arrivalNodeId: 'p1', arrivalMs: 0, emptyDistanceM: 0 },
+      candidates: [
+        { robotId: 'AMR-02', status: 'WITH_TRAFFIC', arrivalMs: 0, emptyDistanceM: 0 },
+        { robotId: 'AMR-03', status: 'LOWER_BOUND', lowerBoundMs: 750 },
+        { robotId: 'AMR-04', status: 'EXCLUDED', reasonCode: 'ROBOT_BUSY' },
+      ],
+    }
+  } })
+  const reads = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (/\/M-2(?:\/assignment)?$/.test(path)) reads.push(path)
+  })
+  await button(page, 'M-2').click()
+  const panel = page.getByRole('dialog', { name: 'Mission details' })
+  await expect(panel).toContainText('000394')
+  await panel.getByText('Assignment details', { exact: true }).click()
+  await expect(panel).toContainText('Assignment and mission revisions differ.')
+  await expect(panel.getByRole('table', { name: 'Assignment candidates' })).toHaveCount(0)
+  expect(reads.filter(path => path.endsWith('/M-2')).length).toBeGreaterThanOrEqual(2)
+  expect(reads.filter(path => path.endsWith('/assignment')).length).toBeGreaterThanOrEqual(2)
+  responses['/api/fms/missions/M-2/assignment'].missionRevision = current.missionRevision
+  await button(panel, 'Retry').click()
+  const table = panel.getByRole('table', { name: 'Assignment candidates' })
+  await expect(table.getByRole('row', { name: 'AMR-02 With traffic 0 0' })).toBeVisible()
+  await expect(table.getByRole('row', { name: 'AMR-03 Lower bound 750 —' })).toBeVisible()
+  await expect(table.getByRole('row', { name: 'AMR-04 Excluded Robot busy — —' })).toBeVisible()
+  await expect(panel).toContainText('Partial evaluation')
+  await expect(panel.getByRole('link', { name: 'Robot journal' })).toHaveAttribute('href', /robotId=AMR-02/)
 })
 
 test('Mission interval persists independently of robot polling', async ({ page }) => {
@@ -684,6 +764,26 @@ test('Execution keeps legacy history and identifies missing targets on a modifie
   await expect(report).toContainText('Not on the published map')
   await expect(report.getByRole('link',{name:'Show on map'})).toHaveCount(1)
   await expect(report).toContainText('p1')
+})
+
+test('Execution receives late order and wait events for a finished mission', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('fm.missions.pollSeconds', '1'))
+  const { current, responses, commands } = await open(page)
+  Object.assign(current, { state: 'COMPLETED', finishedAt: at })
+  await page.goto('missions?missionId=M-2')
+  await button(page, 'Execution').click()
+  const report = page.locator('.execution')
+  const lines = report.getByRole('list', { name: 'Execution history' })
+  await expect(lines.locator('li')).toHaveCount(2)
+  responses['/api/fms/missions/M-2/events'].items.push(
+    { id: 3, at, missionId: current.id, robotId: current.robotId, type: 'WAIT_ENDED', waitId: 'w-5', reasonCode: 'TRAFFIC' },
+    { id: 4, at, missionId: current.id, robotId: current.robotId, type: 'ORDER_ACCEPTED',
+      commandId: 'cmd-8', orderId: 'order-2', orderUpdateId: 0, assignmentAttemptId: 'assignment-5' },
+  )
+  await expect(lines.getByText('Wait ended', { exact: true })).toBeVisible()
+  await expect(lines.getByText(/Assignment assignment-5 · Command cmd-8 · Order order-2 · Update 0/)).toBeVisible()
+  await expect(lines.locator('li')).toHaveCount(4)
+  expect(commands).toHaveLength(0)
 })
 
 test('Execution marks interrupted updates and removes stale traffic and next mission hints', async ({page})=>{

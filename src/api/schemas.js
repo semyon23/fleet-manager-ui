@@ -210,6 +210,12 @@ export const Mission = z.object({
   finishedAt: IsoDateTime.nullable(),
   updatedAt: IsoDateTime,
   createdBy: z.string().nullable(),
+  source: z.string().nullish(),
+  externalOrderId: z.string().nullish(),
+  dueAt: IsoDateTime.nullish(),
+  queuedAt: IsoDateTime.nullish(),
+  missionRevision: z.number().int().nonnegative().nullish(),
+  wait: z.object({ since: IsoDateTime, reasonSince: IsoDateTime.nullish(), reasonCode: z.string(), waitId: z.string().nullish() }).nullish(),
 }).passthrough()
 
 export const MissionPage = z.object({ items: z.array(Mission), nextCursor: z.string().nullable() })

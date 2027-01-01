@@ -46,7 +46,7 @@ describe('missions — create request', () => {
 
   it('only contract fields, trimmed, empty parameter keys dropped', () => {
     expect(toCreateRequest(form)).toEqual({
-      name: 'Pallet A3', mapId: 'map', priority: 'HIGH',
+      name: 'Pallet A3', mapId: 'map', priority: 'HIGH', source: 'UI',
       steps: [
         { nodeId: 'a', actions: [{ actionType: 'pick', blockingType: 'HARD', actionParameters: [{ key: 'loadId', value: 'P-1' }] }] },
         { nodeId: 'b', actions: [] },

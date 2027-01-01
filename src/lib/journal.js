@@ -5,6 +5,7 @@
 import { formatEvent } from './missions'
 import { AVAILABILITY } from './availability'
 import { SEVERITY } from './alarms'
+import { statusLabel } from './trafficLabels'
 
 export const SOURCES = ['MISSION', 'ROBOT', 'ALARM', 'SYSTEM']
 
@@ -19,8 +20,57 @@ export function formatEventTime(iso) {
 
 const GRAY = '#94a3b8'
 const CONNECTION = { ONLINE: '#22c55e', HIBERNATING: '#94a3b8' }   // остальное — потеря связи
+const missionTrace = {
+  ASSIGNMENT_DECIDED: ['Assignment evaluated', '#3b82f6'],
+  WAIT_STARTED: ['Wait started', '#b58532'],
+  WAIT_CHANGED: ['Wait reason changed', '#b58532'],
+  WAIT_ENDED: ['Wait ended', '#269b77'],
+  ORDER_SENT: ['Order sent', '#3b82f6'],
+  ORDER_ACCEPTED: ['Order accepted', '#269b77'],
+  ORDER_REJECTED: ['Order rejected', '#dc5454'],
+  ORDER_UNKNOWN: ['Order result unknown', '#b58532'],
+}
+const robotCommands = {
+  COMMAND_ACCEPTED: ['Command accepted', '#3b82f6'],
+  COMMAND_SENT: ['Command sent', '#3b82f6'],
+  COMMAND_ACKNOWLEDGED: ['Command acknowledged', '#3b82f6'],
+  COMMAND_SUCCEEDED: ['Command succeeded', '#269b77'],
+  COMMAND_FAILED: ['Command failed', '#dc5454'],
+  COMMAND_REJECTED: ['Command rejected', '#dc5454'],
+  COMMAND_UNKNOWN: ['Command result unknown', '#b58532'],
+}
+
+function commandContext(e) {
+  return [
+    e.commandId && 'Command ' + e.commandId,
+    e.requestId && 'Request ' + e.requestId,
+    e.orderId && 'Order ' + e.orderId,
+    e.orderUpdateId != null && 'Update ' + e.orderUpdateId,
+    e.actionId && 'Action ' + e.actionId,
+  ]
+}
+
+function tracedMissionLine(e, [title, color]) {
+  const reason = e.assignment?.reasonCode || e.reasonCode
+  const detail = [
+    e.assignment?.decision && statusLabel(e.assignment.decision),
+    reason && statusLabel(reason),
+    Number.isInteger(e.stepIndex) && e.stepIndex >= 0 && 'Step ' + (e.stepIndex + 1),
+    e.assignmentAttemptId && 'Assignment ' + e.assignmentAttemptId,
+    e.waitId && 'Wait ' + e.waitId,
+    ...commandContext(e),
+  ].filter(Boolean).join(' · ')
+  return { title, detail, color }
+}
 
 function robotLine(e) {
+  if (Object.hasOwn(robotCommands, e.type)) {
+    const [title, color] = robotCommands[e.type]
+    return { title, color, detail: [
+      e.operation && statusLabel(e.operation), e.reason || (e.reasonCode && statusLabel(e.reasonCode)),
+      ...commandContext(e),
+    ].filter(Boolean).join(' · ') }
+  }
   switch (e.type) {
     case 'CONNECTION':
       return { title: `Connection ${String(e.state).toLowerCase().replaceAll('_', ' ')}`, detail: '', color: CONNECTION[e.state] || '#ef4444' }
@@ -39,11 +89,11 @@ function robotLine(e) {
         color: e.cleared ? '#22c55e' : (SEVERITY[{ URGENT: 'ERROR', FATAL: 'CRITICAL' }[e.level] || e.level]?.color || '#ef4444'),
       }
     case 'POSITION':
-      return { title: 'Position command sent', detail: `${e.nodeId} · ${e.mapId}`, color: '#3b82f6' }
+      return { title: 'Position command sent', detail: [e.nodeId, e.mapId, ...commandContext(e)].filter(Boolean).join(' · '), color: '#3b82f6' }
     case 'PAUSED':
-      return { title: 'Pause command sent', detail: '', color: '#3b82f6' }
+      return { title: 'Pause command sent', detail: commandContext(e).filter(Boolean).join(' · '), color: '#3b82f6' }
     case 'RESUMED':
-      return { title: 'Resume command sent', detail: '', color: '#3b82f6' }
+      return { title: 'Resume command sent', detail: commandContext(e).filter(Boolean).join(' · '), color: '#3b82f6' }
     case 'REGISTERED':
       return { title: 'Registered', detail: `${e.manufacturer} · ${e.serialNumber}`, color: '#3b82f6' }
     case 'DELETED':
@@ -72,6 +122,7 @@ function systemLine(e) {
 // → { title, detail, color }; кто (робот, миссия) — в отдельных полях события, их показывает лента
 export function formatJournalEvent(e) {
   if (e.source === 'MISSION') {
+    if (Object.hasOwn(missionTrace, e.type)) return tracedMissionLine(e, missionTrace[e.type])
     if (!['STATE', 'STEP', 'ACTION'].includes(e.type)) return { title: e.type, detail: '', color: GRAY }
     const line = formatEvent(e, null)
     return { ...line, title: `Mission ${line.title.toLowerCase()}` }
@@ -84,6 +135,7 @@ export function formatJournalEvent(e) {
 export const EVENT_TYPES = [
   'STATE', 'STEP', 'ACTION', 'CONNECTION', 'AVAILABILITY', 'ERROR', 'POSITION',
   'PAUSED', 'RESUMED', 'REGISTERED', 'DELETED', 'RAISED', 'CLEARED', 'ACKED', 'MAP_SAVED', 'MAP_DELETED',
+  ...Object.keys(missionTrace), ...Object.keys(robotCommands),
 ]
 
 export function journalMatches(line, query) {
