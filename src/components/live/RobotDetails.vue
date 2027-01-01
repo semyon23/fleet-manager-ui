@@ -22,6 +22,7 @@ import { assessmentIssue } from '../../lib/operatorCommand'
 import { getRouteAssessment } from '../../api/operatorCommands'
 import { assignmentLocked, displayMapId, mapMismatch } from '../../lib/robotMaps'
 import PlaceRobotDialog from '../PlaceRobotDialog.vue'
+import TrafficDetails from './TrafficDetails.vue'
 
 const { robotMapAssignment } = useBackendHealth()
 const props = defineProps({
@@ -35,9 +36,10 @@ const props = defineProps({
   positioned: Boolean,
   stale: Boolean,
   routesStale: Boolean,
+  controlReport: Object,
   nodes: Map,
 })
-defineEmits(['locate'])
+defineEmits(['locate', 'robot'])
 const alarms = useAlarmsStore()
 const robots = useRobotsStore()
 const commands = useRobotCommands()
@@ -157,12 +159,13 @@ const placing = ref(false)
 
   <RobotLoads :robot="robot" :mission="mission" :stale="stale" />
 
-  <section v-if="map && robot.mission && !stale" aria-label="Traffic">
-    <h3>Traffic</h3>
-    <div v-if="traffic.next" class="line">
+  <TrafficDetails v-if="controlReport" :report="controlReport" @robot="$emit('robot', $event)" />
+  <section v-if="map && robot.mission && !stale" :aria-label="controlReport ? 'Route destinations' : 'Traffic'">
+    <h3>{{ controlReport ? 'Route destinations' : 'Traffic' }}</h3>
+    <div v-if="!controlReport && traffic.next" class="line">
       <span>{{ traffic.next.pending ? 'Next planned node' : 'Next released node' }}</span><span>{{ traffic.next.id }}</span>
     </div>
-    <div v-if="traffic.end" class="line">
+    <div v-if="!controlReport && traffic.end" class="line">
       <span>Released end</span><span>{{ traffic.end }}</span>
     </div>
     <div v-if="step?.target" class="line"><span>Current goal</span><span>{{ step.target }}</span></div>
@@ -170,7 +173,7 @@ const placing = ref(false)
       <span>{{ traffic.station ? 'Final station' : 'Final goal' }}</span>
       <span>{{ traffic.station?.name || traffic.finalId }}</span>
     </div>
-    <div class="line muted"><span>Progress</span><span>{{ traffic.source }}</span></div>
+    <div v-if="!controlReport" class="line muted"><span>Progress</span><span>{{ traffic.source }}</span></div>
     <details v-if="stops.length" :key="robot.mission" class="stops">
       <summary>Route details · {{ stops.length }} remaining</summary>
       <button v-for="stop in stops" :key="stop.number" :disabled="!stop.object"

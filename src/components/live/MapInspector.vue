@@ -6,7 +6,7 @@ import StationConditions from '../missions/StationConditions.vue'
 import StationActivity from './StationActivity.vue'
 
 const props = defineProps({
-  item: Object, map: Object, index: Object, hits: Array, status: String, users: Function, visits: Object,
+  item: Object, map: Object, index: Object, hits: Array, status: String, users: Function, visits: Object, reservations: Object,
 })
 defineEmits(['close', 'select', 'robot'])
 const road = computed(() => props.item.road)
@@ -47,7 +47,7 @@ const actions = item => item.actions?.map(a => a.actionType).join(', ')
         <dt>Length</dt><dd>{{ (road.length * map.meta.resolution).toFixed(2) }} m</dd>
       </dl>
       <p>Current step routes · all robots</p>
-      <p>Reservations are not reported.</p>
+      <p v-if="!reservations">Reservations are not reported.</p>
     </section>
     <section v-else>
       <h3 v-if="raw.name && !visits">{{ raw.name }}</h3>
@@ -70,6 +70,18 @@ const actions = item => item.actions?.map(a => a.actionType).join(', ')
         <button v-for="id in (item.stations.length ? item.stations : raw.interactionNodeIds)" :key="id"
                 :disabled="!index.nodes.has(id)" @click="$emit('select', index.nodes.get(id))">{{ id }}</button>
       </template>
+    </section>
+    <section v-if="reservations" aria-label="Control reservations">
+      <h3>Control reservations</h3>
+      <p v-if="reservations.status === 'stale'">Last known reservations</p>
+      <p v-if="reservations.status === 'ready' && !reservations.rows.length">No recorded reservations for this object</p>
+      <p v-else-if="!reservations.rows.length && reservations.status !== 'ready'">Reservation data unavailable</p>
+      <p v-for="row in reservations.rows" :key="row.id" class="reservation-row">
+        {{ row.label }} · {{ row.resource }}
+        <span v-if="row.direction"> · {{ row.direction.toLowerCase() }}</span>
+        <button v-if="row.owner.robotId" type="button" @click="$emit('robot', row.owner.robotId)">{{ row.owner.text }}</button>
+        <span v-else> · {{ row.owner.text }}</span>
+      </p>
     </section>
     <p v-if="!item.poly && status !== 'ready'" role="status" class="notice">
       {{ status === 'stale' ? 'Last known routes' : status === 'loading' ? 'Loading routes…' : 'Routes unavailable' }}
@@ -117,4 +129,5 @@ button:disabled { color: var(--ui-muted); cursor: default; }
   width: 100%; text-align: left; border-top: 1px solid var(--ui-border); padding: 8px 0;
 }
 .robot small { grid-column: 1 / -1; color: var(--ui-muted); font-size: 12px; }
+.reservation-row { margin-top: 5px; }
 </style>

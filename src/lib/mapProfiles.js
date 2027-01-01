@@ -4,6 +4,7 @@ export const profiles = {
   Operator: defaultLayers,
   Traffic: {
     ...defaultLayers, grid: false, routeMode: 'all', sharedRoutes: true,
+    reservations: true,
     robotPath: false, intermediate: false, missions: false, stationLabels: false,
   },
   Stations: {

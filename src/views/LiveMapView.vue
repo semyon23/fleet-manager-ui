@@ -9,8 +9,11 @@ import { useRoute, useRouter } from 'vue-router'
 import { useTheme } from '../composables/useTheme'
 import { hasPosition, isLastReported as lastKnown, liveGroups, liveMapId, matchesLiveFilter, robotSearchText, sameRegistration } from '../lib/fleet'
 import { footprintPx } from '../lib/robotLook'
-import { useLiveRoutes } from '../composables/useLiveRoutes'
+import { useMapTraffic } from '../composables/useMapTraffic'
 import { routeGeometry, lastKnownProgress, toPolyline, routeColorFor } from '../lib/robotRoutes'
+import { controlRouteGeometry } from '../lib/controlRoutes'
+import { trafficOwner } from '../lib/controlTrafficView'
+import { reservationLabels, reservationShapes, reservationsAt, resourceName } from '../lib/trafficReservations'
 import { differentInstance, labelLayout, metricGrid, sameMapFrame, wheelFactor, ZOOM_MIN, ZOOM_MAX } from '../lib/liveMap'
 import { compatibleFrame, sameViewRobot } from '../lib/liveMapSession'
 import { sortByAlarmPriority } from '../lib/liveAlarms'
@@ -38,6 +41,7 @@ import { useMapFullscreen } from '../composables/useMapFullscreen'
 import AppClock from '../components/AppClock.vue'
 import MonitoringAlarms from '../components/live/MonitoringAlarms.vue'
 import SharedRoutes from '../components/live/SharedRoutes.vue'
+import TrafficReservations from '../components/live/TrafficReservations.vue'
 import MapLayers from '../components/live/MapLayers.vue'
 import MapNetwork from '../components/live/MapNetwork.vue'
 import MapTools from '../components/live/MapTools.vue'
@@ -90,11 +94,18 @@ const selectedPositionStale = computed(() => selected.value && stalePosition(sel
 const mapFleet = computed(() => robots.robots.filter(r => selectedMapId.value && liveMapId(r) === selectedMapId.value))
 const { activeMap, selection: version, needsReload, routesAllowed: versionAllowsRoutes, positionsAllowed: versionAllowsPositions,
   check: checkMap, reload: reloadMap, retry: retryMap } = useLiveMapVersion(selectedMapId)
-const { state: application, network: appliedNetwork, refresh: checkApplication } = useMapApplication(() => activeMap.value)
+const { state: application, network: appliedNetwork, refresh: checkApplication, verify: verifyApplication } =
+  useMapApplication(() => activeMap.value)
 const applicationReady = computed(() => !activeMap.value?.mapInstanceId ||
   (!!appliedNetwork.value && application.value.data.inputsAvailable))
 const routesAllowed = computed(() => versionAllowsRoutes.value && applicationReady.value)
 const positionsAllowed = computed(() => versionAllowsPositions.value && applicationReady.value)
+const trafficFeed = useMapTraffic({
+  fleet: robots, map: activeMap, published: versionAllowsRoutes, application, applicationReady, staleStates, now,
+  rereadMap: () => Promise.all([checkMap(), verifyApplication()]),
+})
+const { state: controlFeed, snapshot: controlSnapshot, control: trafficIndex, legacyMode,
+  controlStatus, routesStale, compatibleRoutes, routeStatus, routeNotice } = trafficFeed
 const applicationNotice = computed(() => {
   if (applicationReady.value) return ''
   if (application.value.status === 'current' && application.value.data.applicationStatus === 'ACTIVE') {
@@ -131,9 +142,44 @@ const selectedForTraffic = () => {
   const robot = selected.value
   return robot?.lastStateAt && !lastReported.value && (detailsOpen.value || !robot.driving) ? robot : null
 }
-const { waiting, missionFor, snapshot: diagnosticMission, failed: trafficFailed, nextFor, missions, missionStatus } =
+const { waiting: missionWaiting, missionFor, snapshot: diagnosticMission, failed: missionReadFailed, nextFor, missions, missionStatus } =
   useLiveTraffic({ fleet: robots, mapFleet, map: activeMap, selected: selectedForTraffic,
-    needsStationVisits })
+    needsStationVisits, legacyWaiting: legacyMode })
+const waiting = computed(() => legacyMode.value ? missionWaiting.value : trafficFeed.waiting.value)
+const trafficFailed = computed(() => legacyMode.value ? missionReadFailed.value :
+  ['ready', 'stale', 'unavailable'].includes(controlStatus.value) && !waiting.value)
+
+function routeFor(robot) {
+  return trafficFeed.routeFor(robot, robot && missionFor(robot))
+}
+
+function owner(registrationId) {
+  return trafficOwner(trafficIndex.value, registrationId, robots.byId)
+}
+
+const selectedTraffic = computed(() => {
+  const report = trafficFeed.reportFor(selected.value, diagnosticMission.value.mission)
+  if (!report || (!report.route && !report.decision && !report.wait && report.participant.reconciliation === 'CURRENT')) return null
+  const current = controlStatus.value === 'ready' && !lastReported.value && report.participant.reconciliation === 'CURRENT' &&
+    (!report.route || !lastKnownProgress(report.route, diagnosticMission.value.mission))
+  return {
+    ...report, current, capturedAt: controlSnapshot.value.capturedAt,
+    blockers: report.wait?.blockerIds?.map(owner) || [],
+    cycleMembers: report.wait?.cycleMembers?.map(owner),
+  }
+})
+
+const inspectedReservations = computed(() => {
+  if (!item.value || legacyMode.value) return null
+  const reservations = controlSnapshot.value?.reservations
+  const rows = reservations ? reservationsAt(reservations, item.value).map(r => ({
+    id: r.reservationId, label: reservationLabels[r.kind] || r.kind,
+    owner: owner(r.ownerRegistrationId ?? r.requesterRegistrationId),
+    resource: resourceName(r.resourceId && { type: r.resourceType, id: r.resourceId }),
+    direction: r.laneDirection ?? r.direction,
+  })) : []
+  return { rows, status: controlStatus.value }
+})
 
 const stationStatus = computed(() => routesAllowed.value ? missionStatus.value : 'map')
 const stationVisits = computed(() => {
@@ -147,8 +193,16 @@ const visits = computed(() => station.value
   ? stationVisits.value?.get(station.value.id) ?? { status: stationStatus.value }
   : null)
 
-const diagnosis = computed(() => diagnoseRobot(selected.value, diagnosticMission.value.mission,
-  { pollError: !!robots.lastPollError, stale: lastReported.value }))
+const diagnosis = computed(() => {
+  const result = diagnoseRobot(selected.value, diagnosticMission.value.mission, {
+    pollError: !!robots.lastPollError, stale: lastReported.value, missionTraffic: legacyMode.value,
+  })
+  if (result.kind === 'unexplained' && selectedTraffic.value?.current && selectedTraffic.value.wait) {
+    return { ...result, kind: 'reported', title: 'Waiting for traffic clearance', source: 'Control traffic',
+      waitingForTraffic: true, at: selectedTraffic.value.wait.since }
+  }
+  return result
+})
 
 const alarmFilter = computed(() => fleetFilter.value === 'WITH_ALARMS')
 const alarmsStale = computed(() => alarms.staleAt(now.value.getTime()))
@@ -267,7 +321,7 @@ watch(() => {
   if (fleetFilter.value === 'WAITING' && !waiting.value) return false
   if (fleetFilter.value === 'WITH_ALARMS' && !alarms.hasLoaded) return false
   if (attention.value && (!alarms.hasLoaded || (selected.value?.mission && !waiting.value))) return false
-  if (search.value && selected.value?.mission && (!waiting.value || ['idle', 'loading'].includes(routeData.value.status))) return false
+  if (search.value && selected.value?.mission && (!waiting.value || ['idle', 'loading'].includes(routeStatus.value))) return false
   return !selected.value || !matchesStatus(selected.value)
 }, (outsideGroup) => {
   if (!outsideGroup) return
@@ -362,8 +416,8 @@ const { profile, layers: preferences } = useMapLayers()
 const layers = computed(() => fullscreen.value ? profiles.Monitoring : preferences.value)
 const showRobotRoutes = computed(() => layers.value.routes || layers.value.planned || layers.value.goals)
 
-const { routeData, compatibleRoutes, routesStale, routeNotice, routeFor } =
-  useLiveRoutes(robots, activeMap, routesAllowed, now)
+const controlContours = computed(() => layers.value.reservations && controlSnapshot.value
+  ? reservationShapes(controlSnapshot.value.reservations, activeMap.value, PADDING) : [])
 const staleStarts = new Map()
 
 const ZOOM_STEP = 1.25
@@ -616,7 +670,7 @@ function endPan(e) {
 }
 
 function isWaiting(id) {
-  return waiting.value?.has(id) || (id === selectedId.value && diagnosis.value.waitingForTraffic)
+  return waiting.value?.has(id) || (legacyMode.value && id === selectedId.value && diagnosis.value.waitingForTraffic)
 }
 
 const markers = computed(() => positionedRobots.value.map(robot => {
@@ -634,7 +688,7 @@ const selectedRoute = computed(() => routeFor(selected.value))
 // A stale line must stop following the next MQTT pose.
 watch(routesStale, stale => {
   staleStarts.clear()
-  if (!stale) return
+  if (!stale || !legacyMode.value) return
   for (const marker of markers.value) {
     if (marker.route) staleStarts.set(marker.id, { x: marker.px, y: marker.py })
   }
@@ -709,23 +763,37 @@ const robotPaths = computed(() => {
     }))
 })
 
-const shapes = computed(() => new Map(compatibleRoutes.value.map(route =>
-  [route, routeGeometry(route, position)])))
+const directedEdges = computed(() => new Map((activeMap.value?.edges || []).map(edge => [edge.id, edge])))
+function hasDirectedEdge(id, from, to) {
+  const edge = directedEdges.value.get(id)
+  return edge?.from === from && edge.to === to
+}
+const shapes = computed(() => new Map(compatibleRoutes.value.map(route => [route,
+  route.control ? controlRouteGeometry(route, position, hasDirectedEdge) : routeGeometry(route, position)])))
+
+const routeRobots = computed(() => {
+  if (legacyMode.value) return markersInDrawOrder.value
+  const entries = (fullscreen.value ? mapFleet.value : matchingFleet.value)
+    .map(robot => ({ id: robot.id, robot, route: routeFor(robot), routeColor: routeColorFor(robot.id) }))
+  const chosen = entries.findIndex(entry => entry.id === selectedId.value)
+  if (chosen >= 0) entries.push(entries.splice(chosen, 1)[0])
+  return entries
+})
 
 // Выбранный маршрут рисуется последним; неизвестные узлы образуют разрыв.
 const routeLines = computed(() => {
   if (!showRobotRoutes.value) return []
-  return markersInDrawOrder.value.filter(m => m.route && (layers.value.routeMode !== 'selected' || m.id === selectedId.value)).map(m => {
+  return routeRobots.value.filter(m => m.route && (layers.value.routeMode !== 'selected' || m.id === selectedId.value)).map(m => {
     const geometry = shapes.value.get(m.route)
     const historical = lastKnownProgress(m.route, missionFor(m.robot))
     const start = routesStale.value ? staleStarts.get(m.id) : { x: m.px, y: m.py }
     const selected = !fullscreen.value && m.id === selectedId.value
     const stale = historical || stalePosition(m.robot) || routesStale.value
     return {
-      id: m.id, color: m.routeColor, selected, stale,
+      id: m.id, color: m.routeColor, selected, stale, control: !!m.route.control,
       opacity: (stale ? .42 : 1) * (layers.value.routeMode === 'highlight' && selectedRoute.value && !selected ? .28 : 1),
       released: geometry.releasedFrom(historical || stalePosition(m.robot) ? undefined : start),
-      planned: geometry.planned, goals: geometry.goals, numbered: m.route.stepIndex >= 0,
+      pending: geometry.pending || [], planned: geometry.planned, goals: geometry.goals, numbered: m.route.stepIndex >= 0,
       next: selected && !stale ? geometry.next : null,
       end: selected && !stale && layers.value.routes ? geometry.end : null,
     }
@@ -764,8 +832,10 @@ const routeLines = computed(() => {
           </template>
           <div v-else-if="application.data">{{ applicationLabel(application) }} · Last reported result</div>
           <div v-else-if="application.status === 'legacy'">Legacy map · application unverified</div>
+          <div v-if="legacyMode">Limited traffic · route data only</div>
+          <div v-else-if="controlStatus === 'ready'">Control traffic · revision {{ controlSnapshot.revision }}</div>
           <div v-if="checkedAt">Last checked {{ checkedAt }}</div>
-          <NButton size="tiny" :disabled="!!version.busy" @click="versionOpen = false; checkMap(); checkApplication()">Check now</NButton>
+          <NButton size="tiny" :disabled="!!version.busy" @click="versionOpen = false; checkMap(); checkApplication(); trafficFeed.retry()">Check now</NButton>
         </div>
       </NPopover>
       <FleetStatusCounters :by-state="counts" :fleet-ready="!!robots.lastPollAt" :read-only="fullscreen"
@@ -819,6 +889,7 @@ const routeLines = computed(() => {
             <rect v-if="grid && layers.grid" :x="viewport.x - grid.size" :y="viewport.y - grid.size"
                   :width="viewport.width + 2 * grid.size" :height="viewport.height + 2 * grid.size" fill="url(#live-map-grid)" />
             <MapNetwork v-if="activeMap" :map="activeMap" :layers="layers" :unit="perScreenPx" :padding="PADDING" />
+            <TrafficReservations v-if="controlContours.length" :shapes="controlContours" :stale="routesStale" />
             <g v-if="highlight && !fullscreen" class="object-focus" :transform="`translate(${PADDING} ${PADDING})`" pointer-events="none">
               <path v-if="highlight.road" :d="highlight.road.d" stroke-width="13" stroke-opacity=".5" stroke-linecap="round" vector-effect="non-scaling-stroke" />
               <polygon v-else-if="highlight.poly" :points="highlight.poly.map(p => p.x+','+p.y).join(' ')" stroke-width="3" vector-effect="non-scaling-stroke" />
@@ -841,27 +912,31 @@ const routeLines = computed(() => {
                 <template v-if="layers.routes">
                   <polyline v-for="(points, i) in r.released" :key="i" class="route-released" :points="points"
                             :stroke-width="r.selected ? 4.5 : 3" vector-effect="non-scaling-stroke" />
-                  <rect v-if="r.end && (!layers.goals || (r.end.id !== r.next?.id && !r.goals.some(g => g.id === r.end.id)))"
-                        class="route-released-end" :data-node="r.end.id" :transform="`translate(${r.end.x} ${r.end.y}) scale(${perScreenPx})`"
+                  <polyline v-for="(points, i) in r.pending" :key="'pending-' + i" class="route-pending" :points="points"
+                            :stroke-width="r.selected ? 4.5 : 3" stroke-dasharray="8 4" vector-effect="non-scaling-stroke" />
+                  <rect v-if="r.end && (r.control || !layers.goals || (r.end.id !== r.next?.id && !r.goals.some(g => g.id === r.end.id)))"
+                        class="route-released-end" :data-node="r.end.id" :data-sequence-id="r.end.sequenceId"
+                        :transform="`translate(${r.end.x} ${r.end.y}) scale(${perScreenPx})`"
                         x="-5" y="-5" width="10" height="10" rx="1" stroke-width="2" fill="var(--ui-surface)">
-                    <title>Released end · {{ r.end.id }}</title>
+                    <title>{{ r.control ? 'Confirmed end' : 'Released end' }} · {{ r.end.id }}</title>
                   </rect>
                 </template>
                 <template v-if="layers.planned">
                   <polyline v-for="(points, i) in r.planned" :key="i" class="route-planned" :points="points"
-                            :stroke-width="r.selected ? 3.2 : 2.4" stroke-dasharray="6 5" vector-effect="non-scaling-stroke" />
+                            :stroke-width="r.control ? 1.8 : r.selected ? 3.2 : 2.4" :stroke-opacity="r.control ? .63 : 1"
+                            stroke-dasharray="6 5" vector-effect="non-scaling-stroke" />
                 </template>
               </g>
             </g>
 
             <g v-if="layers.goals" pointer-events="none">
               <g v-for="r in routeLines" :key="r.id" :stroke="r.color" :opacity="r.opacity">
-                <circle v-if="r.next" class="route-next" :class="{pending:r.next.pending, 'route-released-end': r.end?.id === r.next.id}"
-                        :data-node="r.next.id"
+                <circle v-if="r.next" class="route-next" :class="{pending:r.next.pending, 'route-released-end': !r.control && r.end?.id === r.next.id}"
+                        :data-node="r.next.id" :data-sequence-id="r.next.sequenceId"
                         :cx="r.next.x" :cy="r.next.y" :r="4 * perScreenPx" stroke-width="2"
                         vector-effect="non-scaling-stroke" fill="var(--ui-surface)" />
                 <g v-for="(goal, index) in r.goals" :key="index" class="route-goal" :data-node="goal.id"
-                   :class="{'route-released-end': r.end?.id === goal.id && r.next?.id !== goal.id}"
+                   :class="{'route-released-end': !r.control && r.end?.id === goal.id && r.next?.id !== goal.id}"
                    :transform="`translate(${goal.x} ${goal.y}) scale(${perScreenPx})`"
                    fill="none" :stroke-width="r.selected ? 2 : 1.5">
                   <circle v-if="r.selected && goal.current" class="current-goal" r="10" />
@@ -916,6 +991,9 @@ const routeLines = computed(() => {
           <span v-if="missingPoint">{{ missingPoint }} is not on the published map</span>
           <span v-if="trafficFailed">Waiting count unavailable</span>
           <span v-if="routeNotice">{{ routeNotice }}</span>
+          <span v-if="activeMap && legacyMode && (profile === 'Traffic' || controlFeed.status === 'legacy')">Limited traffic · route data only</span>
+          <span v-if="profile === 'Traffic' && !legacyMode && showRobotRoutes && controlSnapshot"
+                class="traffic-legend">Confirmed · <i>Pending confirmation</i> · <small>Planned</small></span>
           <span v-if="attention?.unavailable && !listOpen">Robot updates unavailable</span>
           <span v-else-if="robots.lastPollError && !attention">{{ robots.lastPollAt ? 'Showing last known fleet counts.' : 'Fleet counts unavailable.' }}</span>
           <span v-if="alarmsStale">{{ alarms.hasLoaded ? 'Last known alarms · ' + formatEventTime(alarms.checkedAt) : 'Alarm count unavailable.' }}</span>
@@ -933,7 +1011,8 @@ const routeLines = computed(() => {
                   @zoom="changeZoom" @fit="zoomReset" @center="centerMap" @follow="followRobot" @reset="resetView" />
       </div>
       <MapInspector v-if="item" v-show="!fullscreen" :item="item" :map="activeMap" :index="index" :hits="hits" :users="objectUsers" :visits="visits"
-                    :status="routesStale ? 'stale' : routeData.status" @close="mode(false)" @select="pick" @robot="selectRobot" />
+                    :status="routesStale ? 'stale' : routeStatus" :reservations="inspectedReservations"
+                    @close="mode(false)" @select="pick" @robot="selectRobot" />
       <aside v-else-if="detailsOpen" v-show="!fullscreen" id="live-map-robot-details" aria-label="Robot details" @keydown.esc="closeDetails">
         <div class="detail-title">
           <h2>{{ selectedId || 'Robot details' }}</h2>
@@ -942,8 +1021,9 @@ const routeLines = computed(() => {
         <RobotDetails v-if="selected" :key="selectedId" :robot="selected" :route="selectedRoute"
                       :attention="attention?.issues.get(selectedId)"
                       :snapshot="diagnosticMission" :diagnosis="diagnosis"
-                      :positioned="hasPosition(selected)" :stale="lastReported"
-                      :map="routesAllowed ? activeMap : null" :nodes="routesAllowed ? index?.nodes : null" @locate="locate"
+                      :positioned="hasPosition(selected)" :stale="lastReported" :control-report="selectedTraffic"
+                      :map="(routesAllowed || controlSnapshot) ? activeMap : null" :nodes="(routesAllowed || controlSnapshot) ? index?.nodes : null"
+                      @locate="locate" @robot="selectRobot"
                       :routes-stale="routesStale || lastKnownProgress(selectedRoute, diagnosticMission.mission)"
                       :next-mission="!routesStale && !lastReported ? nextFor(selectedRoute) : null" />
         <p v-else role="status" class="p-4 text-(color:--ui-muted)">
@@ -997,6 +1077,9 @@ const routeLines = computed(() => {
 .inspecting :deep(.robot-marker) { pointer-events: none; }
 .object-focus { stroke: var(--ui-link); fill: var(--ui-link); fill-opacity: .12; }
 .step-number { font-size: 12px; font-variant-numeric: tabular-nums; }
+.route-pending { stroke: light-dark(#a26926, #dca35f); }
+.traffic-legend i { font-style: normal; color: light-dark(#8a5412, #edb16d); }
+.traffic-legend small { color: var(--ui-muted); font-size: inherit; }
 .map.dragging { cursor: grabbing; }
 .empty { position: absolute; inset: 0; display: flex; justify-content: center; align-items: center; gap: 12px; color: var(--ui-muted); }
 .notices {

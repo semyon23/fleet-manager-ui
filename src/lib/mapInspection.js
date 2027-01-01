@@ -99,7 +99,8 @@ export function routeReferences(routes) {
   }
   for (const route of routes) {
     for (const id of route.goals) record(nodes, id, route, 'Goal')
-    for (const [part, role] of [[route.released, 'Released'], [route.planned, 'Planned']]) {
+    for (const [part, role] of [[route.released, 'Released'], [route.pending, 'Pending confirmation'], [route.planned, 'Planned']]) {
+      if (!part) continue
       const shared = part === route.planned && part.nodes[0] === route.released.nodes.at(-1)
       for (let i = shared ? 1 : 0; i < part.nodes.length; i++) record(nodes, part.nodes[i], route, role)
       for (const id of part.edges) record(edges, id, route, role)

@@ -11,10 +11,13 @@ export function useMapApplication(getMap) {
   let context
   let timer
 
-  async function refresh() {
+  function refresh() {
     const read = context
-    if (!read?.map.mapInstanceId || read.pending || document.hidden) return
-    read.pending = true
+    if (!read?.map.mapInstanceId || document.hidden) return
+    return read.pending ??= readApplication(read).finally(() => { read.pending = null })
+  }
+
+  async function readApplication(read) {
     try {
       const data = await getMapApplication(read.map)
       if (read !== context) return
@@ -27,7 +30,13 @@ export function useMapApplication(getMap) {
         status: error.status === 409 ? 'conflict' : 'unavailable',
         data: state.value.data, error: error.message,
       }
-    } finally { read.pending = false }
+    }
+  }
+
+  async function verify() {
+    const read = context
+    if (read?.pending) await read.pending
+    if (read === context) return refresh()
   }
 
   watch(() => {
@@ -49,5 +58,5 @@ export function useMapApplication(getMap) {
     document.removeEventListener('visibilitychange', refresh)
     context = null
   })
-  return { state, network, refresh }
+  return { state, network, refresh, verify }
 }

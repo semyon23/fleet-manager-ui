@@ -12,7 +12,7 @@ import { usePositionStatus } from './usePositionStatus'
 import { useSelectedRobotMission } from './useSelectedRobotMission'
 
 // One paged list for the selected map. Queued work cannot explain a robot's current stop.
-export function useLiveTraffic({ fleet, mapFleet, map, selected, needsStationVisits }) {
+export function useLiveTraffic({ fleet, mapFleet, map, selected, needsStationVisits, legacyWaiting }) {
   const { now, staleStates } = usePositionStatus()
   const visible = useDocumentVisibility()
   // Use one poller even when the station has assigned visits but no running robot.
@@ -20,7 +20,7 @@ export function useLiveTraffic({ fleet, mapFleet, map, selected, needsStationVis
   const enabled = computed(() => {
     // Capture robot registrations only after the initial fleet snapshot.
     if (visible.value !== 'visible' || !fleet.lastPollAt || fleet.lastPollError || !map.value) return null
-    const active = mapFleet.value.some(r => r.mission && !staleStates.value.has(r.id))
+    const active = legacyWaiting.value ? mapFleet.value.some(r => r.mission && !staleStates.value.has(r.id)) : selected()?.mission
     return active || needsStationVisits.value ? map.value : null
   })
   const list = shallowRef(null)

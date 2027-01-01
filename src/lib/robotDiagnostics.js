@@ -1,7 +1,7 @@
 import { actionResults } from './actionResults'
 
 // Only the running step of this robot's current mission can explain its present stop.
-function missionStop(robot, mission) {
+function missionStop(robot, mission, missionTraffic) {
   if (!robot.mission || mission?.id !== robot.mission || mission.robotId !== robot.id) return null
   if (mission.state === 'PAUSED') return { title: 'Mission paused', detail: `Mission ${mission.id}` }
   if (mission.state !== 'RUNNING' || !Number.isInteger(mission.currentStep)) return null
@@ -11,7 +11,7 @@ function missionStop(robot, mission) {
   const state = mission.stepStates[index]
   if (!step || state?.state !== 'RUNNING') return null
   const detail = `Mission ${mission.id} · step ${index + 1} · ${step.nodeId}`
-  if (state.waitingForTraffic === true) return { title: 'Waiting for traffic clearance', waitingForTraffic: true, detail }
+  if (missionTraffic && state.waitingForTraffic === true) return { title: 'Waiting for traffic clearance', waitingForTraffic: true, detail }
 
   // The order can also contain actions attached to map nodes or edges.
   if (!state.actions?.length || !step.actions?.length) return null
@@ -30,7 +30,7 @@ export const connectionLost = robot =>
 export const emergencyStop = robot => ['MANUAL', 'REMOTE'].includes(robot.safety?.emergencyStop)
 export const criticalError = robot => robot.errors?.some(error => ['CRITICAL', 'FATAL'].includes(error.level))
 
-export function diagnoseRobot(robot, mission = null, { pollError = false, stale = false } = {}) {
+export function diagnoseRobot(robot, mission = null, { pollError = false, stale = false, missionTraffic = true } = {}) {
   const at = robot?.lastStateAt ?? null
   let errors = []
   const report = (title, source, detail = '') => ({ kind: 'reported', title, detail, source, at, errors })
@@ -73,7 +73,7 @@ export function diagnoseRobot(robot, mission = null, { pollError = false, stale 
   }
   if (availability === 'NOT_READY') return report('Robot is not ready for work', 'FMS availability', reasonText)
 
-  const step = missionStop(robot, mission)
+  const step = missionStop(robot, mission, missionTraffic)
   if (step) return { kind: 'reported', ...step, source: 'FMS mission', at: mission.updatedAt, errors }
   if (robot.charging) return report('Robot is charging', 'Robot telemetry')
   if (!robot.mission && availability === 'IDLE') return report('Idle · no mission assigned', 'FMS availability')

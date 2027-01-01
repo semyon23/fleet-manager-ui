@@ -6,7 +6,8 @@ function participants(entries, active, layers) {
   for (const [route, roles] of entries || []) {
     if (!active.has(route)) continue
     const issued = layers.routes && roles.has('Released')
-    if (!issued && !(layers.planned && roles.has('Planned'))) continue
+    const pending = layers.routes && roles.has('Pending confirmation')
+    if (!issued && !pending && !(layers.planned && roles.has('Planned'))) continue
     all.add(route.robotId)
     if (issued) released.add(route.robotId)
   }

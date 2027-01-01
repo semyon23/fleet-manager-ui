@@ -13,8 +13,9 @@ import FleetOverview from '../components/statistics/FleetOverview.vue'
 import ReportChart from '../components/statistics/ReportChart.vue'
 import Breakdown from '../components/statistics/Breakdown.vue'
 import ReportTable from '../components/statistics/ReportTable.vue'
+import PlanningPanel from '../components/statistics/PlanningPanel.vue'
 
-const tabs = ['Overview', 'Robots', 'Missions', 'Alarms']
+const tabs = ['Overview', 'Robots', 'Missions', 'Alarms', 'Planning']
 const tab = ref('Overview')
 const robots = useRobotsStore()
 const periods = Object.entries(PERIODS).map(([value, label]) => ({ value, label }))
@@ -104,16 +105,20 @@ function download() {
       <div class="report-tabs">
         <button v-for="name in tabs" :key="name" :aria-pressed="tab === name" @click="open(name)">{{ name }}</button>
       </div>
-      <NSelect v-model:value="period" aria-label="Report period" :options="periods" size="small" />
-      <template v-if="period === 'custom'">
-        <NDatePicker v-model:value="custom[0]" type="datetime" size="small" placeholder="From" clearable />
-        <NDatePicker v-model:value="custom[1]" type="datetime" size="small" placeholder="To" clearable />
+      <template v-if="tab !== 'Planning'">
+        <NSelect v-model:value="period" aria-label="Report period" :options="periods" size="small" />
+        <template v-if="period === 'custom'">
+          <NDatePicker v-model:value="custom[0]" type="datetime" size="small" placeholder="From" clearable />
+          <NDatePicker v-model:value="custom[1]" type="datetime" size="small" placeholder="To" clearable />
+        </template>
+        <NSelect v-model:value="robotId" aria-label="Report robot" :options="robotOptions" filterable tag clearable placeholder="All robots" size="small" />
+        <NButton size="small" :loading="loading" @click="apply">Apply</NButton>
+        <NButton size="small" style="margin-left:auto" :disabled="!report || pending || loading || !!error || !rows.length" @click="download">Export CSV</NButton>
       </template>
-      <NSelect v-model:value="robotId" aria-label="Report robot" :options="robotOptions" filterable tag clearable placeholder="All robots" size="small" />
-      <NButton size="small" :loading="loading" @click="apply">Apply</NButton>
-      <NButton size="small" style="margin-left:auto" :disabled="!report || pending || loading || !!error || !rows.length" @click="download">Export CSV</NButton>
     </div>
 
+    <PlanningPanel v-if="tab === 'Planning'" />
+    <template v-else>
     <p v-if="report && pending && !loading && !error" class="stats-note" role="status">Filters changed. Select Apply to update the report.</p>
     <FleetOverview v-if="tab === 'Overview'" />
     <p v-else-if="robots.lastPollError && tab === 'Robots'" class="stats-note">Fleet updates unavailable. Battery readings may be outdated.</p>
@@ -180,6 +185,7 @@ function download() {
           <template #sort="{ field }"><span v-if="sortKey === field">{{ direction === 1 ? '↑' : '↓' }}</span></template>
         </ReportTable>
       </template>
+    </template>
     </template>
   </div>
 </template>
